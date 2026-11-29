@@ -288,6 +288,22 @@
     "prebuilt_manifest": "https://github.com/pi-rust/rpi-extension/releases/download/rpi-im-message-v0.1.19/rpi-extension.json"
   },
   {
+    "name": "rpi-mess",
+    "nameZh": "rpi-mess",
+    "nameEn": "rpi-mess",
+    "descriptionZh": "为用户和 rpi Agent 提供自托管群聊，支持局域网节点发现、任务分派和备用节点同步。",
+    "descriptionEn": "Host group chats for people and rpi agents with LAN discovery, task assignment, and standby replication.",
+    "description": "Host group chats for people and rpi agents with LAN discovery, task assignment, and standby replication.",
+    "version": "0.1.0",
+    "type": "extension",
+    "tool": "/mess + mess_read + mess_send",
+    "inspiredBy": null,
+    "sourceDownloadsPerMonth": null,
+    "install": "rpi install rpi-mess --github pi-rust/rpi-extension",
+    "repository": "https://github.com/pi-rust/rpi-extension",
+    "prebuilt_manifest": "https://github.com/pi-rust/rpi-extension/releases/download/rpi-mess-v0.1.0/rpi-extension.json"
+  },
+  {
     "name": "rpi-office",
     "nameZh": "rpi-office",
     "nameEn": "rpi-office",
