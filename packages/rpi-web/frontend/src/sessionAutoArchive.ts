@@ -67,6 +67,7 @@ export interface StaleSessionCandidate {
   deleting?: boolean;
   status?: string;
   lastTurnEndedAt?: number | null;
+  updatedAt?: number;
 }
 
 export function staleSessionIds(
@@ -93,11 +94,19 @@ export function staleSessionIds(
         )
       )
         return false;
+      // A run settlement is authoritative when present. Older registries,
+      // pre-settlement chats and interrupted runs can have no settlement time;
+      // their last activity is the only usable idle signal. Never let a newer
+      // activity timestamp keep an already-expired settlement from archiving.
       const ended = session.lastTurnEndedAt;
+      const activity =
+        typeof ended === "number" && Number.isFinite(ended)
+          ? ended
+          : session.updatedAt;
       return (
-        typeof ended === "number" &&
-        Number.isFinite(ended) &&
-        ended <= options.now - ageMs
+        typeof activity === "number" &&
+        Number.isFinite(activity) &&
+        activity <= options.now - ageMs
       );
     })
     .map((session) => session.sessionId);

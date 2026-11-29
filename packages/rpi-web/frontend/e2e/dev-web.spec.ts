@@ -73,14 +73,20 @@ const capabilities = {
   parityComplete: false,
 };
 
+// Fixture clock for session metadata. It must stay inside the startup
+// auto-archive window (enabled by default at 15 days), otherwise the sweep
+// archives fixture sessions before a test can interact with them. A fixed
+// anchor keeps the specs deterministic while remaining recent.
+const FIXTURE_NOW = 1_800_000_000_000;
+
 const session = {
   sessionId,
   projectId: "project-a",
   title: "Mock session",
   tags: ["frontend"],
   status: "ready",
-  createdAt: 1_700_000_000_000,
-  updatedAt: 1_700_000_000_100,
+  createdAt: FIXTURE_NOW,
+  updatedAt: FIXTURE_NOW + 100,
   lastSeq: 4,
   error: null,
   relation: null,
@@ -1435,8 +1441,8 @@ test("recent chats sort by last completed turn, not recent activity", async ({
         title: "Mock session",
         tags: ["frontend"],
         status: "ready",
-        createdAt: 1_700_000_000_000,
-        updatedAt: 1_700_000_000_100,
+        createdAt: FIXTURE_NOW,
+        updatedAt: FIXTURE_NOW + 100,
         lastSeq: 4,
         error: null,
         relation: null,
@@ -1452,8 +1458,8 @@ test("recent chats sort by last completed turn, not recent activity", async ({
         title: "Recent session 1",
         tags: [],
         status: "ready",
-        createdAt: 1_700_000_000_000,
-        updatedAt: 1_700_000_000_101,
+        createdAt: FIXTURE_NOW,
+        updatedAt: FIXTURE_NOW + 101,
         lastSeq: 4,
         error: null,
         relation: null,
@@ -1469,8 +1475,8 @@ test("recent chats sort by last completed turn, not recent activity", async ({
         title: "Recent session 2",
         tags: [],
         status: "ready",
-        createdAt: 1_700_000_000_000,
-        updatedAt: 1_700_000_000_102,
+        createdAt: FIXTURE_NOW,
+        updatedAt: FIXTURE_NOW + 102,
         lastSeq: 4,
         error: null,
         relation: null,
@@ -1508,14 +1514,14 @@ test("recent chats pin running sessions above completed-turn recency", async ({
       // Oldest finished turn: without the pin this row would sort last.
       status: "running",
       lastTurnEndedAt: 1_000,
-      updatedAt: 1_700_000_000_100,
+      updatedAt: FIXTURE_NOW + 100,
     },
     {
       sessionId: "session-2",
       title: "Finished session",
       status: "ready",
       lastTurnEndedAt: 9_000,
-      updatedAt: 1_700_000_000_101,
+      updatedAt: FIXTURE_NOW + 101,
     },
   ];
   await mockHost(page);
@@ -1529,7 +1535,7 @@ test("recent chats pin running sessions above completed-turn recency", async ({
         sessions: rows.map((row) => ({
           projectId: "project-a",
           tags: [],
-          createdAt: 1_700_000_000_000,
+          createdAt: FIXTURE_NOW,
           lastSeq: 4,
           error: null,
           relation: null,
@@ -5070,8 +5076,8 @@ test("an empty session is reused instead of creating another one", async ({
     lastSeq: 0,
     lastTurnEndedAt: null,
     latestSettlement: null,
-    createdAt: 1_700_000_000_000,
-    updatedAt: 1_700_000_000_000,
+    createdAt: FIXTURE_NOW,
+    updatedAt: FIXTURE_NOW,
   };
   await mockHost(page);
   await page.route("**/api/v1/sessions", async (route: Route) => {
@@ -5116,14 +5122,14 @@ test("an untouched session in another project is not reused", async ({
     lastSeq: 0,
     lastTurnEndedAt: null,
     latestSettlement: null,
-    createdAt: 1_700_000_000_000,
-    updatedAt: 1_700_000_000_000,
+    createdAt: FIXTURE_NOW,
+    updatedAt: FIXTURE_NOW,
   };
   const createdInB = {
     ...emptyInA,
     sessionId: "empty-b",
     projectId: "project-b",
-    createdAt: 1_700_000_000_500,
+    createdAt: FIXTURE_NOW + 500,
   };
   await mockHost(page);
   let created = 0;
@@ -19060,6 +19066,12 @@ test("startup auto-archives stale sessions by last completed turn", async ({
     },
     {
       ...session,
+      sessionId: "legacy-stale-chat",
+      title: "Legacy stale chat",
+      updatedAt: now - 20 * 86_400_000,
+    },
+    {
+      ...session,
       sessionId: "recent-chat",
       title: "Recent chat",
       lastTurnEndedAt: now - 2 * 86_400_000,
@@ -19093,7 +19105,9 @@ test("startup auto-archives stale sessions by last completed turn", async ({
     return route.fallback();
   });
   await page.goto("/?session=recent-chat");
-  await expect.poll(() => archived).toEqual(["stale-chat"]);
+  await expect
+    .poll(() => archived)
+    .toEqual(["stale-chat", "legacy-stale-chat"]);
   await expect(page.locator(".toolbar .breadcrumb h1")).toHaveText(
     "Recent chat",
   );

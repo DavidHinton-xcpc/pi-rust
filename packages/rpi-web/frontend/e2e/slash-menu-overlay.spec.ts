@@ -21,8 +21,8 @@ const session = {
   projectId: "project-a",
   title: "Mock session",
   status: "ready",
-  createdAt: 1_700_000_000_000,
-  updatedAt: 1_700_000_000_100,
+  createdAt: 1_800_000_000_000,
+  updatedAt: 1_800_000_000_100,
 };
 const response = (data: unknown, command = "mock") => ({
   type: "response",

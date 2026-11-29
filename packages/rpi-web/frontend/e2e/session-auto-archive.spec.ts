@@ -17,6 +17,7 @@ const session = (
 ): StaleSessionCandidate => ({
   sessionId,
   lastTurnEndedAt,
+  updatedAt: now,
   status: "ready",
   ...extra,
 });
@@ -38,6 +39,12 @@ test("only completed turns older than the configured threshold are archived", ()
     session("stale", now - 15 * DAY),
     session("very-stale", now - 90 * DAY),
     session("no-turn", null),
+    session("legacy-stale", null, {
+      updatedAt: now - 20 * DAY,
+    }),
+    session("legacy-fresh", null, {
+      updatedAt: now - 14 * DAY,
+    }),
     session("running", now - 30 * DAY, { status: "running" }),
     session("archived", now - 30 * DAY, { archived: true }),
     session("deleting", now - 30 * DAY, { deleting: true }),
@@ -49,8 +56,8 @@ test("only completed turns older than the configured threshold are archived", ()
       now,
       protectedIds: ["protected"],
     }),
-  ).toEqual(["stale", "very-stale"]);
+  ).toEqual(["stale", "very-stale", "legacy-stale"]);
   expect(
     staleSessionIds(sessions, { days: 1, now, protectedIds: ["protected"] }),
-  ).toEqual(["fresh", "stale", "very-stale"]);
+  ).toEqual(["fresh", "stale", "very-stale", "legacy-stale", "legacy-fresh"]);
 });

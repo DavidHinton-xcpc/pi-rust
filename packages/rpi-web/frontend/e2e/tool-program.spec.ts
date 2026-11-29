@@ -213,8 +213,10 @@ async function fixture(page: Page, status = 200, transcriptToolName = "program")
       projectId: "p",
       title: "Child fixture",
       status: "ready",
-      createdAt: 1,
-      updatedAt: 1,
+      // Inside the default auto-archive window; capability-less hosts skip
+      // the sweep today, but a fixture clock is not the place to rely on it.
+      createdAt: 1_800_000_000_000,
+      updatedAt: 1_800_000_000_100,
       lastSeq: 77,
       error: null,
     };

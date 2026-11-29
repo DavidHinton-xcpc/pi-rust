@@ -45,8 +45,10 @@ class Host {
       projectId: this.projects[sessionId],
       title: `Session ${sessionId}`,
       status: "ready",
-      createdAt: 1,
-      updatedAt: 2,
+      // Inside the default 15-day auto-archive window; a tiny epoch would
+      // make the boot sweep archive this fixture before the test runs.
+      createdAt: 1_800_000_000_000,
+      updatedAt: 1_800_000_000_100,
       lastSeq: 0,
       pinned: false,
       archived: false,

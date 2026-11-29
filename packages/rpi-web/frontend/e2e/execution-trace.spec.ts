@@ -17,7 +17,13 @@ const A = "trace-a",
   B = "trace-b",
   projectId = "trace-project";
 const titles = { [A]: "Trace Alpha", [B]: "Trace Beta" };
-const epoch = 1_700_000_000_000;
+// Fixture clock for session metadata. It must stay inside the startup
+// auto-archive window (enabled by default at 15 days), otherwise the page's
+// boot sweep archives fixture sessions — through `session_bulk_metadata` when
+// the host advertises it, or the per-session `session_metadata` fallback —
+// before a test can interact with them. A fixed anchor keeps the specs
+// deterministic while remaining recent.
+const epoch = 1_800_000_000_000;
 type Json = Record<string, unknown>;
 type Call = { id: string; kind: string; body: Json };
 type Bridge = Window & {
