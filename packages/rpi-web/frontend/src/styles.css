@@ -601,7 +601,7 @@ code {
 .workspace--immersive .chat-layout > :not(.conversation-column) {
   display: none;
 }
-.workspace--immersive .transcript {
+.workspace.workspace--immersive .transcript {
   padding-top: 74px;
 }
 .workspace--immersive .message-list {
