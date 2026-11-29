@@ -427,6 +427,8 @@ test("conversation supports immersive full-screen viewing and Escape exit", asyn
     .getByRole("button", { name: "Immersive view", exact: true })
     .click();
   await expect(workspace).toHaveClass(/workspace--immersive/);
+  await expect(rows(page)).toHaveText(`History ${A}`);
+  await expect(page.locator(".transcript")).toHaveCSS("padding-top", "74px");
   await expect(page.locator(".toolbar")).toBeHidden();
   await expect(page.locator(".composer-area")).toBeHidden();
   await expect(page.locator(".sidebar")).toHaveCount(0);
