@@ -1788,11 +1788,6 @@
   }
 }
 @media (max-width: 767px) {
-  .workspace--browser-fullscreen .message-search {
-    top: 74px;
-  }
-}
-@media (max-width: 767px) {
   .message-search {
     top: calc(60px + env(safe-area-inset-top));
     right: 8px;
@@ -2224,12 +2219,17 @@
 /* Recent rows intentionally match .project-session-link visually; the extra
    class only gives tests and ARIA consumers a stable, scoped selector. */
 
-/* Mobile browser fullscreen floors the transcript top padding (styles.css)
-   so content never starts under the Dynamic Island / camera cutout. The
-   empty-conversation rule above pins the transcript to 60px at higher
-   specificity, so this alias restores the floor for that state too. */
+/* Element Fullscreen hides the browser chrome, so `env(safe-area-inset-top)`
+   collapses to 0 on a phone while the display cutout stays on screen. The
+   sticky toolbar then sits flush with the top edge and its controls land under
+   the Dynamic Island / camera cutout, where taps cannot reach them (#141).
+   Floor the top padding in that state only: the ordinary mobile layout still
+   honours the real inset, and the desktop immersive state keeps its own
+   padding. This rule outranks `.workspace .toolbar { padding: 0 17px }` by
+   carrying both the workspace and toolbar class plus the fullscreen state, so
+   it does not depend on source order against that shorthand. */
 @media (max-width: 767px) {
-  .workspace--browser-fullscreen .empty-conversation .transcript {
-    padding-top: 74px;
+  .workspace.workspace--browser-fullscreen .toolbar {
+    padding-top: max(32px, env(safe-area-inset-top));
   }
 }

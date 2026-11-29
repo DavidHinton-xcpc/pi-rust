@@ -513,22 +513,48 @@ test("mobile fullscreen hides browser chrome but keeps the composer visible", as
               .fullscreenProbe.entered,
         ),
       ).toBe(1);
-      // The page itself must stay intact: no CSS immersive state, composer present.
+      // Fullscreen hides only the browser chrome; the page UI and the
+      // composer must stay intact. The toolbar's own toggle remains reachable
+      // because no floating button covers it.
       await expect(workspace).not.toHaveClass(/workspace--immersive/);
       await expect(workspace).toHaveClass(/workspace--browser-fullscreen/);
       await expect(page.locator(".composer-area")).toBeVisible();
-      // The toolbar sits flush with the screen top in real browser fullscreen
-      // (safe-area inset collapses to 0), so it lands under the Dynamic Island
-      // and its controls cannot be tapped. The fullscreen state hides it and
-      // the floating exit button takes over (#141).
-      await expect(page.locator(".toolbar")).toBeHidden();
-      await expect(
-        page.getByRole("button", { name: "Exit fullscreen", exact: true }),
-      ).toBeVisible();
+      await expect(page.locator(".toolbar")).toBeVisible();
+      await expect(page.locator(".immersive-exit")).toHaveCount(0);
 
-      await page
-        .getByRole("button", { name: "Exit fullscreen", exact: true })
-        .click();
+      // Element Fullscreen zeroes `env(safe-area-inset-top)` while the display
+      // cutout remains, so the sticky toolbar must keep a floor or its controls
+      // land under the Dynamic Island (#141). The dev browser reports no
+      // cutout, which is exactly the failing case: the floor is what keeps the
+      // toolbar controls tappable.
+      expect(
+        await page.locator(".toolbar").evaluate((element) => ({
+          paddingTop: parseFloat(getComputedStyle(element).paddingTop),
+          top: element.getBoundingClientRect().top,
+        })),
+      ).toMatchObject({ top: 0 });
+      expect(
+        await page
+          .locator(".toolbar")
+          .evaluate((element) => parseFloat(getComputedStyle(element).paddingTop)),
+      ).toBeGreaterThanOrEqual(32);
+
+      const sidebarToggle = page.getByRole("button", {
+        name: "Toggle sidebar",
+        exact: true,
+      });
+      await expect(sidebarToggle).toBeVisible();
+      await sidebarToggle.click();
+      await expect(page.locator("aside.sidebar.open")).toBeVisible();
+
+      const fullscreenToggle = page.locator(".toolbar").getByRole("button", {
+        name: "Exit fullscreen",
+        exact: true,
+      });
+      await expect(fullscreenToggle).toBeVisible();
+      await fullscreenToggle.evaluate((button: HTMLButtonElement) =>
+        button.click(),
+      );
       expect(
         await page.evaluate(
           () =>

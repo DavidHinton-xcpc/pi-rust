@@ -6812,17 +6812,13 @@ export default function App() {
       )}
 
       <section className="main-shell">
-        {(immersive || browserFullscreen) && (
+        {immersive && (
           <button
             type="button"
             className="icon-button immersive-exit"
-            aria-label={t(
-              browserFullscreen ? "exitFullscreenView" : "exitImmersiveView",
-            )}
-            title={t(
-              browserFullscreen ? "exitFullscreenView" : "exitImmersiveView",
-            )}
-            onClick={browserFullscreen ? toggleBrowserFullscreen : exitImmersive}
+            aria-label={t("exitImmersiveView")}
+            title={t("exitImmersiveView")}
+            onClick={exitImmersive}
           >
             <Minimize2 size={17} aria-hidden="true" />
           </button>
