@@ -128,7 +128,10 @@ impl<'a> Discovery<'a> {
                     let description = tool["description"].as_str().unwrap_or_default();
                     let schema = &tool["inputSchema"];
                     if self.selected.is_some() {
-                        Ok(signature(name, description, schema))
+                        signature(name, description, schema).ok_or_else(|| {
+                            "MCP tool name exceeds the compact signature budget. Request detail=\"full\"."
+                                .into()
+                        })
                     } else {
                         Ok(summary(name, description, schema))
                     }
@@ -194,7 +197,7 @@ fn summary(name: &str, description: &str, schema: &Value) -> Value {
     result
 }
 
-fn signature(name: &str, description: &str, schema: &Value) -> Value {
+fn signature(name: &str, description: &str, schema: &Value) -> Option<Value> {
     let mut result = summary(name, description, schema);
     let mut input = json!({"type":"object"});
     if let Some(names) = result
@@ -204,18 +207,30 @@ fn signature(name: &str, description: &str, schema: &Value) -> Value {
         input["required"] = names;
     }
     result["inputSchema"] = input;
-    let Some(properties) = schema["properties"].as_object() else {
-        return result;
-    };
+    // Reserve room for the marker while sizing the complete serialized object.
+    result["schemaTruncated"] = json!(true);
+    let mut truncated = false;
+    if result.to_string().len() > SIGNATURE_BYTES {
+        truncated |= result
+            .as_object_mut()
+            .unwrap()
+            .remove("description")
+            .is_some();
+    }
+    if result.to_string().len() > SIGNATURE_BYTES {
+        truncated |= result["inputSchema"]
+            .as_object_mut()
+            .unwrap()
+            .remove("required")
+            .is_some();
+    }
+
+    let properties = schema["properties"].as_object().into_iter().flatten();
     let required: HashSet<_> = required(schema).collect();
     let fields = properties
-        .iter()
+        .clone()
         .filter(|(key, _)| required.contains(key.as_str()))
-        .chain(
-            properties
-                .iter()
-                .filter(|(key, _)| !required.contains(key.as_str())),
-        );
+        .chain(properties.filter(|(key, _)| !required.contains(key.as_str())));
     for (key, property) in fields {
         let mut projected = json!({});
         for field in ["type", "enum"] {
@@ -224,13 +239,20 @@ fn signature(name: &str, description: &str, schema: &Value) -> Value {
             }
         }
         result["inputSchema"]["properties"][key] = projected;
-        if result.to_string().len() > SIGNATURE_BYTES - 24 {
-            let output = result["inputSchema"]["properties"].as_object_mut().unwrap();
+        if result.to_string().len() > SIGNATURE_BYTES {
+            let input = result["inputSchema"].as_object_mut().unwrap();
+            let output = input["properties"].as_object_mut().unwrap();
             output.remove(key);
-            result["schemaTruncated"] = json!(true);
+            if output.is_empty() {
+                input.remove("properties");
+            }
+            truncated = true;
         }
     }
-    result
+    if !truncated {
+        result.as_object_mut().unwrap().remove("schemaTruncated");
+    }
+    (result.to_string().len() <= SIGNATURE_BYTES).then_some(result)
 }
 
 pub(crate) fn validate_arguments(tool: &Tool, arguments: &Value) -> Result<(), String> {
@@ -329,6 +351,57 @@ fn enum_value_eq(left: &Value, right: &Value) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn selected_signatures_bound_the_base_fields_before_adding_properties() {
+        let name = "n".repeat(200);
+        let field = "r".repeat(75);
+        let params = json!({"server":"fixture","tools":[name]});
+        for schema in [
+            json!({"type":"object","required":[field]}),
+            json!({"type":"object","required":[field],"properties":{(&field):{"type":"string"}}}),
+        ] {
+            let catalog = json!({"tools":[{
+                "name":name, "description":"d".repeat(80), "inputSchema":schema
+            }]});
+            let result = Discovery::new(&params).unwrap().project(catalog).unwrap();
+            let tool = &result["tools"][0];
+            assert!(tool.to_string().len() <= SIGNATURE_BYTES, "{tool}");
+            assert_eq!(tool["name"], name);
+            assert_eq!(tool["inputSchema"]["required"], json!([field]));
+            assert_eq!(tool["schemaTruncated"], true);
+            assert!(tool["inputSchema"].get("properties").is_none());
+        }
+    }
+
+    #[test]
+    fn selected_identity_that_exceeds_the_budget_is_available_with_full_detail() {
+        let name = "\"".repeat(200);
+        let mut params = json!({"server":"fixture","tools":[name]});
+        let catalog = json!({"tools":[{
+            "name":name, "inputSchema":{"type":"object","required":["id"]}
+        }]});
+        let error = Discovery::new(&params)
+            .unwrap()
+            .project(catalog.clone())
+            .unwrap_err();
+        assert!(error.contains("detail"), "{error}");
+        params["detail"] = json!("full");
+        let full = Discovery::new(&params).unwrap().project(catalog).unwrap();
+        assert_eq!(full["tools"][0]["name"], name);
+        let invalid = validate_arguments(
+            &Tool {
+                name,
+                description: String::new(),
+                input_schema: json!({"type":"object","required":["id"]}),
+            },
+            &json!({}),
+        )
+        .unwrap_err();
+        let invalid: Value = serde_json::from_str(&invalid).unwrap();
+        assert_eq!(invalid["field"], "id");
+        assert!(invalid["signature"].is_null());
+    }
 
     #[test]
     fn argument_enum_uses_numeric_values_instead_of_json_number_representations() {

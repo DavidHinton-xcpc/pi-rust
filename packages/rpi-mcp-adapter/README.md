@@ -131,9 +131,13 @@ against the host workspace when relative. A stdio server starts in that workspac
 | `{"server":"playwright","tools":["browser_tabs"],"detail":"full"}` | The original schema for the selected tool. |
 
 Use `nextOffset` as `offset` for the next catalog or probe page. Compact results
-may flag truncated fields. Rust library discovery helpers continue to return the
-full catalog. On supporting hosts, schema results remain visible for the first
-model request and then expire by default. Set `retainSchemaTurns` (0–20) to
+may flag truncated fields. Each selected compact signature uses at most 360
+UTF-8 bytes of serialized JSON. Use `detail: "full"` if the exact encoded tool
+name cannot fit. For that tool, a local argument error still reports the field
+and reason and sets `signature` to `null`. Rust library discovery helpers
+continue to return the full catalog. On supporting hosts, schema results remain
+visible for the first model request and then expire by default. Set
+`retainSchemaTurns` (0–20) to
 keep them for additional turns. `mcp_forget {"server":"playwright"}` expires
 earlier schema results for that target. Supplying `tool` matches results
 containing the named schema. Direct URL selectors use the same normalization
