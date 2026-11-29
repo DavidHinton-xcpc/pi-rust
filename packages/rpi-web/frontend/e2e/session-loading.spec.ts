@@ -515,8 +515,13 @@ test("mobile fullscreen hides browser chrome but keeps the composer visible", as
       ).toBe(1);
       // The page itself must stay intact: no CSS immersive state, composer present.
       await expect(workspace).not.toHaveClass(/workspace--immersive/);
+      await expect(workspace).toHaveClass(/workspace--browser-fullscreen/);
       await expect(page.locator(".composer-area")).toBeVisible();
-      await expect(page.locator(".toolbar")).toBeVisible();
+      // The toolbar sits flush with the screen top in real browser fullscreen
+      // (safe-area inset collapses to 0), so it lands under the Dynamic Island
+      // and its controls cannot be tapped. The fullscreen state hides it and
+      // the floating exit button takes over (#141).
+      await expect(page.locator(".toolbar")).toBeHidden();
       await expect(
         page.getByRole("button", { name: "Exit fullscreen", exact: true }),
       ).toBeVisible();
@@ -531,6 +536,8 @@ test("mobile fullscreen hides browser chrome but keeps the composer visible", as
               .fullscreenProbe.exited,
         ),
       ).toBe(1);
+      await expect(workspace).not.toHaveClass(/workspace--browser-fullscreen/);
+      await expect(page.locator(".toolbar")).toBeVisible();
       await expect(page.locator(".composer-area")).toBeVisible();
     } finally {
       await embeddedHost.dispose();

@@ -657,6 +657,31 @@ code {
   background: var(--surface);
   box-shadow: var(--shadow);
 }
+
+/* Browser fullscreen (mobile immersive toggle) hides the browser chrome, so
+   `env(safe-area-inset-top)` collapses to 0 and the sticky toolbar ends up
+   flush with the screen top — behind the Dynamic Island / camera cutout, where
+   taps cannot reach it (#141). Hide the page toolbar in this state too: the
+   browser chrome it used to complement is gone, and the floating exit button
+   below becomes the way out. The floor keeps the button below the cutout row
+   even if a device reports no inset while still covering the top of the screen
+   with hardware. */
+.workspace--browser-fullscreen .toolbar {
+  display: none;
+}
+/* Same rationale as the desktop immersive state: any panel except the
+   conversation column is opened from the toolbar, which this state hides —
+   leaving them open would orphan their controls and their pinned top offset
+   would also sit under the cutout. */
+.workspace--browser-fullscreen .chat-layout > :not(.conversation-column) {
+  display: none;
+}
+.workspace--browser-fullscreen .transcript {
+  padding-top: max(74px, calc(38px + env(safe-area-inset-top)));
+}
+.workspace--browser-fullscreen .immersive-exit {
+  top: max(16px, calc(10px + env(safe-area-inset-top)));
+}
 .toolbar {
   height: 69px;
   flex-shrink: 0;

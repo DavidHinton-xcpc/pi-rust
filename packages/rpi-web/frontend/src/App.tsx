@@ -6158,7 +6158,9 @@ export default function App() {
 
   return (
     <div
-      className={`workspace${immersive ? " workspace--immersive" : ""}`}
+      className={`workspace${immersive ? " workspace--immersive" : ""}${
+        browserFullscreen ? " workspace--browser-fullscreen" : ""
+      }`}
       style={
         {
           "--sidebar-width": `${sidebarWidth}px`,
@@ -6809,13 +6811,17 @@ export default function App() {
       )}
 
       <section className="main-shell">
-        {immersive && (
+        {(immersive || browserFullscreen) && (
           <button
             type="button"
             className="icon-button immersive-exit"
-            aria-label={t("exitImmersiveView")}
-            title={t("exitImmersiveView")}
-            onClick={exitImmersive}
+            aria-label={t(
+              browserFullscreen ? "exitFullscreenView" : "exitImmersiveView",
+            )}
+            title={t(
+              browserFullscreen ? "exitFullscreenView" : "exitImmersiveView",
+            )}
+            onClick={browserFullscreen ? toggleBrowserFullscreen : exitImmersive}
           >
             <Minimize2 size={17} aria-hidden="true" />
           </button>

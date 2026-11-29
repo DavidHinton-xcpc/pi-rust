@@ -1788,6 +1788,11 @@
   }
 }
 @media (max-width: 767px) {
+  .workspace--browser-fullscreen .message-search {
+    top: 74px;
+  }
+}
+@media (max-width: 767px) {
   .message-search {
     top: calc(60px + env(safe-area-inset-top));
     right: 8px;
@@ -2218,3 +2223,13 @@
 }
 /* Recent rows intentionally match .project-session-link visually; the extra
    class only gives tests and ARIA consumers a stable, scoped selector. */
+
+/* Mobile browser fullscreen floors the transcript top padding (styles.css)
+   so content never starts under the Dynamic Island / camera cutout. The
+   empty-conversation rule above pins the transcript to 60px at higher
+   specificity, so this alias restores the floor for that state too. */
+@media (max-width: 767px) {
+  .workspace--browser-fullscreen .empty-conversation .transcript {
+    padding-top: 74px;
+  }
+}
