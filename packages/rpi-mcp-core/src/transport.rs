@@ -7,10 +7,12 @@ use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::process::{Command, Stdio};
 use std::sync::{
+    atomic::{AtomicU64, Ordering},
     mpsc::{self, Receiver, SyncSender},
     Arc, Mutex,
 };
 use std::thread::JoinHandle;
+use std::time::Instant;
 
 pub use crate::http::http_request;
 
@@ -22,7 +24,9 @@ pub struct StdioTransport {
     stdout: Option<Receiver<Result<String, String>>>,
     workers: Vec<JoinHandle<()>>,
     stderr: Arc<Mutex<Vec<u8>>>,
+    catalog_revision: Arc<AtomicU64>,
     timeout: u64,
+    startup_deadline: Option<Instant>,
 }
 
 fn receive<T>(receiver: &Receiver<T>, deadline: &Deadline) -> Result<T, String> {
@@ -116,6 +120,8 @@ impl StdioTransport {
         });
         let (sender, receiver) = mpsc::sync_channel(16);
         let replies = writes.clone();
+        let catalog_revision = Arc::new(AtomicU64::new(0));
+        let reader_revision = catalog_revision.clone();
         let reader = std::thread::spawn(move || {
             let mut reader = BufReader::new(stdout);
             loop {
@@ -143,6 +149,9 @@ impl StdioTransport {
                                     // full queue drops the notification rather than stalling
                                     // every response behind it.
                                     None => {
+                                        if value["method"] == "notifications/tools/list_changed" {
+                                            reader_revision.fetch_add(1, Ordering::Release);
+                                        }
                                         if let Some(notifications) = &notifications {
                                             let _ = notifications.try_send(value);
                                         }
@@ -184,8 +193,14 @@ impl StdioTransport {
             stdout: Some(receiver),
             workers: vec![writer, reader, logger],
             stderr,
+            catalog_revision,
             timeout: 60,
+            startup_deadline: None,
         })
+    }
+
+    pub(crate) fn catalog_revision(&self) -> u64 {
+        self.catalog_revision.load(Ordering::Acquire)
     }
 
     fn write(&mut self, value: &Value, deadline: &Deadline) -> Result<(), String> {
@@ -211,7 +226,8 @@ impl StdioTransport {
         notification: &Notification,
         control: &Control,
     ) -> Result<(), String> {
-        let deadline = Deadline::new(self.timeout, &notification.method, control);
+        let deadline = Deadline::new(self.timeout, &notification.method, control)
+            .bounded_by(self.startup_deadline);
         let result = self.write(
             &serde_json::to_value(notification).map_err(|e| e.to_string())?,
             &deadline,
@@ -226,7 +242,8 @@ impl StdioTransport {
         request: &Request,
         control: &Control,
     ) -> Result<Response, String> {
-        let deadline = Deadline::new(self.timeout, &request.method, control);
+        let deadline =
+            Deadline::new(self.timeout, &request.method, control).bounded_by(self.startup_deadline);
         let result = (|| {
             self.write(
                 &serde_json::to_value(request).map_err(|e| e.to_string())?,
@@ -272,6 +289,11 @@ impl StdioTransport {
     }
     pub fn set_timeout(&mut self, seconds: u64) {
         self.timeout = seconds.clamp(1, 300);
+        self.startup_deadline = None;
+    }
+    pub(crate) fn set_startup_deadline(&mut self, seconds: u64, end: Instant) {
+        self.set_timeout(seconds);
+        self.startup_deadline = Some(end);
     }
     pub fn stop(&mut self) {
         self.writer.take();

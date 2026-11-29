@@ -64,8 +64,19 @@ pub(crate) fn list(
                     match probe_runtime.list(context, &target, &probe_control) {
                         Ok(result) => {
                             server["status"] = json!("ready");
-                            server["toolCount"] =
-                                json!(result["tools"].as_array().map_or(0, Vec::len));
+                            if let Some(tools) = result["tools"].as_array() {
+                                server["toolCount"] = json!(tools.len());
+                                let names: Vec<_> = tools
+                                    .iter()
+                                    .filter_map(|tool| tool["name"].as_str())
+                                    .filter(|name| !name.trim().is_empty() && name.len() <= 200)
+                                    .take(30)
+                                    .collect();
+                                if names.len() < tools.len() {
+                                    server["toolsTruncated"] = json!(true);
+                                }
+                                server["tools"] = json!(names);
+                            }
                         }
                         Err(error) => {
                             server["status"] = json!("failed");

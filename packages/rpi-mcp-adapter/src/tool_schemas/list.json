@@ -9,7 +9,8 @@
     "tools": {"type": "array", "items": {"type": "string", "minLength": 1, "maxLength": 200}, "minItems": 1, "maxItems": 20, "description": "Exact tool names to describe. Omit for a compact catalog. Only selected tools get projected schemas."},
     "detail": {"type": "string", "enum": ["full"], "description": "Return original schemas for the requested tools or current page."},
     "offset": {"type": "integer", "minimum": 0, "maximum": 16384, "description": "Continue a tool catalog or probe using nextOffset."},
-    "probe": {"type": "boolean", "default": false, "description": "Probe configured servers concurrently for tool counts and failures. Omit for a configuration-only listing that starts no servers."}
+    "probe": {"type": "boolean", "description": "Probe for tool names, counts and failures. Defaults to true for an implicit config-only target. Set false to list server names without starting them."},
+    "retainSchemaTurns": {"type": "integer", "minimum": 0, "maximum": 20, "default": 0, "description": "For selected or full schemas, keep them visible for this many extra model turns. The first model request can always use them."}
   },
   "oneOf": [
     {"not": {"required": ["url"]}},

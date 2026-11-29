@@ -5,7 +5,8 @@ use crate::transport::{client_reply, decode_response, validate_message};
 use crate::{HttpServer, McpServerConfig};
 use reqwest::{Client, StatusCode};
 use serde_json::{json, Value};
-use std::time::Duration;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, Instant};
 
 pub fn validate_mcp_url(input: &str) -> Result<url::Url, String> {
     let url = url::Url::parse(input).map_err(|e| format!("invalid MCP URL: {e}"))?;
@@ -89,6 +90,8 @@ pub struct HttpTransport {
     session: Option<String>,
     pub(crate) version: Option<String>,
     timeout: u64,
+    startup_deadline: Option<Instant>,
+    catalog_revision: AtomicU64,
     configured: bool,
 }
 
@@ -143,11 +146,18 @@ impl HttpTransport {
             session: None,
             version: None,
             timeout: server.timeout.clamp(1, 300),
+            startup_deadline: None,
+            catalog_revision: AtomicU64::new(0),
             configured,
         })
     }
     pub fn set_timeout(&mut self, seconds: u64) {
         self.timeout = seconds.clamp(1, 300);
+        self.startup_deadline = None;
+    }
+    pub(crate) fn set_startup_deadline(&mut self, seconds: u64, end: Instant) {
+        self.set_timeout(seconds);
+        self.startup_deadline = Some(end);
     }
     fn post(&self, value: &Value) -> reqwest::RequestBuilder {
         let mut request = self
@@ -184,7 +194,8 @@ impl HttpTransport {
             .and_then(Value::as_str)
             .unwrap_or("reply")
             .to_string();
-        let deadline = Deadline::new(self.timeout, &method, control);
+        let deadline =
+            Deadline::new(self.timeout, &method, control).bounded_by(self.startup_deadline);
         let id = value.get("id").cloned();
         let is_initialize = method == "initialize";
         let mut provisional_session = None;
@@ -306,6 +317,11 @@ impl HttpTransport {
                     .map_err(|e| format!("decode MCP SSE event: {e}"))?;
                 validate_message(&message)?;
                 if message.get("method").is_some() {
+                    if message.get("id").is_none()
+                        && message["method"] == "notifications/tools/list_changed"
+                    {
+                        self.catalog_revision.fetch_add(1, Ordering::Release);
+                    }
                     if let Some(reply) = client_reply(&message) {
                         let mut reply_request = self.post(&reply);
                         // A server may ping during initialization after assigning
@@ -331,6 +347,10 @@ impl HttpTransport {
         }
         Err("MCP SSE stream ended before matching response".into())
     }
+    pub(crate) fn catalog_revision(&self) -> u64 {
+        self.catalog_revision.load(Ordering::Acquire)
+    }
+
     pub fn request(&mut self, request: &Request, control: &Control) -> Result<Response, String> {
         let value = self.raw(
             serde_json::to_value(request).map_err(|e| e.to_string())?,

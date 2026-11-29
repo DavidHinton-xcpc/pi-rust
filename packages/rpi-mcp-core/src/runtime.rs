@@ -17,7 +17,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, SyncSender};
 use std::sync::{Arc, Mutex, MutexGuard, TryLockError, Weak};
 use std::thread::JoinHandle;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct DiscoveredServer {
@@ -44,6 +44,20 @@ impl Transport {
             Self::Http(t) => t.notify(&initialized_notification(), control),
         }
     }
+    fn catalog_revision(&self) -> u64 {
+        match self {
+            Self::Stdio(transport) => transport.catalog_revision(),
+            Self::Http(transport) => transport.catalog_revision(),
+        }
+    }
+
+    fn startup_deadline(&mut self, timeout: u64, end: Instant) {
+        match self {
+            Self::Stdio(transport) => transport.set_startup_deadline(timeout, end),
+            Self::Http(transport) => transport.set_startup_deadline(timeout, end),
+        }
+    }
+
     fn timeout(&mut self, timeout: u64) {
         match self {
             Self::Stdio(t) => t.set_timeout(timeout),
@@ -57,9 +71,17 @@ struct Session {
     info: ServerInfo,
     next_id: u64,
     failed: bool,
+    catalog: Option<ToolCatalog>,
     // Opaque identity only: targets never own a Session, Entry, or runtime.
     generation: Arc<()>,
 }
+#[derive(Debug)]
+struct ToolCatalog {
+    tools: Vec<Tool>,
+    revision: u64,
+    saved: Instant,
+}
+
 impl Session {
     fn start(
         config: &McpServerConfig,
@@ -70,6 +92,7 @@ impl Session {
         access: &SessionAccess<'_>,
     ) -> Result<Self, String> {
         control.check()?;
+        let end = Instant::now() + Duration::from_secs(timeout);
         let mut transport = match config {
             McpServerConfig::Stdio(s) => Transport::Stdio(StdioTransport::start(
                 &s.command,
@@ -79,11 +102,17 @@ impl Session {
                 Some(notifications.clone()),
             )?),
             McpServerConfig::Http(s) => Transport::Http(match access {
-                SessionAccess::Legacy => HttpTransport::with_user_agent(s, &identity.user_agent())?,
+                SessionAccess::Legacy { .. } => {
+                    HttpTransport::with_user_agent(s, &identity.user_agent())?
+                }
                 _ => HttpTransport::configured(s, &identity.user_agent())?,
             }),
         };
-        transport.timeout(timeout);
+        if matches!(access, SessionAccess::Legacy { .. }) {
+            transport.startup_deadline(timeout, end);
+        } else {
+            transport.timeout(timeout);
+        }
         let info = parse_initialize(transport.request(
             &initialize_request(1, &identity.name, &identity.version),
             control,
@@ -97,6 +126,7 @@ impl Session {
             info,
             next_id: 2,
             failed: false,
+            catalog: None,
             generation: Arc::new(()),
         })
     }
@@ -119,17 +149,52 @@ impl Session {
         }
         response
     }
+    fn refresh_catalog(&mut self, control: &Control) -> Result<(), String> {
+        let revision = self.transport.catalog_revision();
+        self.catalog = None;
+        let tools = self.tools(control)?;
+        self.catalog = Some(ToolCatalog {
+            tools,
+            revision,
+            saved: Instant::now(),
+        });
+        Ok(())
+    }
+
+    fn checked_tool(&mut self, name: &str, control: &Control) -> Result<&Tool, String> {
+        let fresh = self.catalog.as_ref().is_some_and(|catalog| {
+            catalog.revision == self.transport.catalog_revision()
+                && catalog.saved.elapsed() < Duration::from_secs(30)
+                && catalog.tools.iter().any(|tool| tool.name == name)
+        });
+        if !fresh {
+            self.refresh_catalog(control)?;
+        }
+        self.catalog
+            .as_ref()
+            .and_then(|catalog| catalog.tools.iter().find(|tool| tool.name == name))
+            .ok_or_else(|| format!("MCP server does not expose tool {name:?}"))
+    }
+
     fn tools(&mut self, control: &Control) -> Result<Vec<Tool>, String> {
         let mut tools = Vec::new();
         let mut cursor = None;
         let mut seen = HashSet::new();
+        let mut bytes = 0;
         for _ in 0..100 {
             let params = cursor
                 .as_ref()
                 .map(|v| json!({"cursor":v}))
                 .unwrap_or_else(|| json!({}));
             let result = response_result(self.request("tools/list", params, control)?)?;
-            tools.extend(crate::tool_list(&result)?);
+            let page = crate::tool_list(&result)?;
+            bytes += serde_json::to_vec(&page)
+                .map_err(|e| format!("encode MCP tool catalog: {e}"))?
+                .len();
+            if bytes > crate::control::MAX_MESSAGE {
+                return Err("MCP tool catalog exceeded the combined 16 MiB limit".into());
+            }
+            tools.extend(page);
             if tools.len() > 16_384 {
                 return Err("MCP tool list exceeded 16384 tools".into());
             }
@@ -177,8 +242,14 @@ impl<'a> From<&'a ConfiguredHttp> for TypedTarget<'a> {
     }
 }
 
+#[derive(Clone, Copy)]
+struct ServerTimeouts {
+    startup: u64,
+    request: u64,
+}
+
 enum SessionAccess<'a> {
-    Legacy,
+    Legacy { startup_timeout: u64 },
     Discover,
     Existing(&'a Arc<()>),
 }
@@ -681,7 +752,7 @@ impl State {
             if action != "list" {
                 return Err("close requires a server or url".into());
             }
-            let (_, config) = self.load_config(context, params, None)?;
+            let (_, config, _) = self.load_config(context, params, None)?;
             let servers: Vec<Value> = config
                 .servers
                 .iter()
@@ -707,10 +778,13 @@ impl State {
         control,
         None,
         |session, control, _| {
-            let tools = session.tools(control)?;
-            Ok(
-                json!({"server":name, "serverInfo":{"name":session.info.name,"version":session.info.version},"protocolVersion":session.info.protocol_version,"tools":tools}),
-            )
+            session.refresh_catalog(control)?;
+            Ok(json!({
+                "server":name,
+                "serverInfo":{"name":session.info.name,"version":session.info.version},
+                "protocolVersion":session.info.protocol_version,
+                "tools":session.catalog.as_ref().map(|catalog| catalog.tools.as_slice()).unwrap_or_default()
+            }))
         },
     )
     }
@@ -721,7 +795,7 @@ impl State {
         params: &Value,
         control: &Control,
     ) -> Result<Value, String> {
-        self.call_checked(context, params, control, |_, _| Ok(()))
+        self.call_with_catalog(context, params, control, false, |_, _| Ok(()))
     }
 
     fn call_checked(
@@ -729,6 +803,17 @@ impl State {
         context: &CoreRequestContext,
         params: &Value,
         control: &Control,
+        validate: impl FnOnce(&Tool, &Value) -> Result<(), String>,
+    ) -> Result<Value, String> {
+        self.call_with_catalog(context, params, control, true, validate)
+    }
+
+    fn call_with_catalog(
+        self: &Arc<Self>,
+        context: &CoreRequestContext,
+        params: &Value,
+        control: &Control,
+        use_cached: bool,
         validate: impl FnOnce(&Tool, &Value) -> Result<(), String>,
     ) -> Result<Value, String> {
         control.check()?;
@@ -751,12 +836,10 @@ impl State {
             control,
             None,
             |session, control, _| {
-                let tools = session.tools(control)?;
-                let selected = tools
-                    .iter()
-                    .find(|candidate| candidate.name == tool)
-                    .ok_or_else(|| format!("MCP server does not expose tool {tool:?}"))?;
-                validate(selected, &arguments)?;
+                if !use_cached {
+                    session.catalog = None;
+                }
+                validate(session.checked_tool(&tool, control)?, &arguments)?;
                 let request = tools_call_request(0, &tool, arguments);
                 response_result(session.request(
                     "tools/call",
@@ -772,41 +855,43 @@ impl State {
         context: &CoreRequestContext,
         params: &Value,
         tool: Option<&str>,
-    ) -> Result<(String, String, McpServerConfig, u64), String> {
+    ) -> Result<(String, String, McpServerConfig, ServerTimeouts), String> {
         let scope = context.scope.clone();
-        let (name, identity, mut config, config_path) = if params.get("configPath").is_some() {
-            if params.get("url").is_some() {
-                return Err("specify configPath/server or url, not both".into());
-            }
-            let name = crate::kit::string_param(params, "server")?;
-            let (path, config) =
-                self.load_config(context, params, tool.map(|tool| (name.as_str(), tool)))?;
-            let server = config
-                .servers
-                .get(&name)
-                .ok_or_else(|| format!("MCP server {name:?} is not configured"))?
-                .clone();
-            (
-                name,
-                path.to_string_lossy().into_owned(),
-                server,
-                Some(path),
-            )
-        } else {
-            if params.get("server").is_some() {
-                return Err("server requires configPath".into());
-            }
-            let url = crate::http::validate_mcp_url(&crate::kit::string_param(params, "url")?)?
-                .to_string();
-            let config = McpServerConfig::Http(crate::HttpServer {
-                url: url.clone(),
-                headers: Default::default(),
-                enabled: true,
-                timeout: 60,
-                exposure: Default::default(),
-            });
-            ("http".into(), url, config, None)
-        };
+        let (name, identity, mut config, config_path, startup_timeout) =
+            if params.get("configPath").is_some() {
+                if params.get("url").is_some() {
+                    return Err("specify configPath/server or url, not both".into());
+                }
+                let name = crate::kit::string_param(params, "server")?;
+                let (path, config, startup_timeout) =
+                    self.load_config(context, params, Some((&name, tool)))?;
+                let server = config
+                    .servers
+                    .get(&name)
+                    .ok_or_else(|| format!("MCP server {name:?} is not configured"))?
+                    .clone();
+                (
+                    name,
+                    path.to_string_lossy().into_owned(),
+                    server,
+                    Some(path),
+                    startup_timeout,
+                )
+            } else {
+                if params.get("server").is_some() {
+                    return Err("server requires configPath".into());
+                }
+                let url = crate::http::validate_mcp_url(&crate::kit::string_param(params, "url")?)?
+                    .to_string();
+                let config = McpServerConfig::Http(crate::HttpServer {
+                    url: url.clone(),
+                    headers: Default::default(),
+                    enabled: true,
+                    timeout: 60,
+                    exposure: Default::default(),
+                });
+                ("http".into(), url, config, None, None)
+            };
         let key = serde_json::to_string(&(scope, identity, &name)).map_err(|e| e.to_string())?;
         let (enabled, default_timeout) = match &config {
             McpServerConfig::Stdio(s) => (s.enabled, s.timeout),
@@ -841,22 +926,31 @@ impl State {
                 .filter(|v| (1..=300).contains(v))
                 .ok_or("timeoutSeconds must be an integer from 1 to 300")?,
         };
-        Ok((key, name, config, timeout))
+        Ok((
+            key,
+            name,
+            config,
+            ServerTimeouts {
+                startup: startup_timeout.unwrap_or(15).min(timeout),
+                request: timeout,
+            },
+        ))
     }
 
     fn load_config(
         self: &Arc<Self>,
         context: &CoreRequestContext,
         params: &Value,
-        call: Option<(&str, &str)>,
-    ) -> Result<(PathBuf, McpConfig), String> {
+        target: Option<(&str, Option<&str>)>,
+    ) -> Result<(PathBuf, McpConfig, Option<u64>), String> {
         let path = self.config_file(context, params)?;
         let text = std::fs::read_to_string(&path).map_err(|e| format!("read MCP config: {e}"))?;
         let config = McpConfig::parse(&text)?;
-        if let Some((server, tool)) = call {
-            crate::config::check_tool_policy(&text, server, tool)?;
-        }
-        Ok((path, config))
+        let startup_timeout = match target {
+            Some((server, tool)) => crate::config::server_controls(&text, server, tool)?,
+            None => None,
+        };
+        Ok((path, config, startup_timeout))
     }
 
     fn config_file(
@@ -952,7 +1046,7 @@ impl State {
         self: &Arc<Self>,
         key: String,
         config: McpServerConfig,
-        timeout: u64,
+        timeouts: ServerTimeouts,
         control: &Control,
         skip_restore_uri: Option<&str>,
         run: impl FnOnce(&mut Session, &Control, bool) -> Result<T, String>,
@@ -960,10 +1054,12 @@ impl State {
         self.with_session_access(
             key,
             config,
-            timeout,
+            timeouts.request,
             control,
             skip_restore_uri,
-            SessionAccess::Legacy,
+            SessionAccess::Legacy {
+                startup_timeout: timeouts.startup,
+            },
             run,
         )
     }
@@ -1037,18 +1133,23 @@ impl State {
         }
         let new_connection = state.session.is_none();
         if new_connection {
+            let startup_timeout = match access {
+                SessionAccess::Legacy { startup_timeout } => startup_timeout,
+                _ => timeout,
+            };
             let mut session = Session::start(
                 &config,
-                timeout,
+                startup_timeout,
                 &control,
                 &entry.notifications,
                 &self.identity,
                 &access,
             )
             .map_err(|error| match access {
-                SessionAccess::Legacy => error,
+                SessionAccess::Legacy { .. } => error,
                 _ => "MCP configured initialization failed".into(),
             })?;
+            session.transport.timeout(timeout);
             if let Err(error) =
                 self.restore_subscriptions(&key, &mut session, &control, skip_restore_uri)
             {
@@ -1065,7 +1166,7 @@ impl State {
         let result = run(session, &control, new_connection);
         if session.failed
             || (result.is_err()
-                && !matches!(access, SessionAccess::Legacy)
+                && !matches!(access, SessionAccess::Legacy { .. })
                 && matches!(config, McpServerConfig::Http(_)))
         {
             // Typed HTTP also retires on decoded JSON-RPC/protocol errors from

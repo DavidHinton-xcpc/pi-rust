@@ -59,6 +59,7 @@ mod tests {
             "langfuse_score",
             "langfuse_trace",
             "mcp_call",
+            "mcp_forget",
             "mcp_list",
             "mcp_request",
             "mcp_resource",

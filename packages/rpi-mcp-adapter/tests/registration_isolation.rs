@@ -340,7 +340,7 @@ fn compact_discovery_validation_and_policy_cross_plugin_abi() {
         "bad": {
             "command": executable,
             "args": ["--hang"],
-            "timeout": 1,
+            "startupTimeout": 1,
         },
         "guarded": {
             "command": executable,
@@ -401,12 +401,13 @@ fn compact_discovery_validation_and_policy_cross_plugin_abi() {
     assert!(tool["inputSchema"].get("$schema").is_none());
     assert!(tool.to_string().len() <= 360);
 
-    let calls = || {
+    let requests = |method| {
         std::fs::read_to_string(&log)
             .unwrap()
-            .matches("tools/call")
+            .matches(method)
             .count()
     };
+    let catalog_reads = requests("tools/list");
     for (arguments, field) in [
         (json!({"table_name":"inventory"}), "table"),
         (json!({"table":false}), "table"),
@@ -425,20 +426,25 @@ fn compact_discovery_validation_and_policy_cross_plugin_abi() {
             error["signature"]["inputSchema"]["required"],
             json!(["table"])
         );
-        assert_eq!(calls(), 1);
+        assert_eq!(requests("tools/call"), 1);
+        assert_eq!(requests("tools/list"), catalog_reads);
     }
 
     let (_, probed) = listing(json!({"probe":true,"timeoutSeconds":2}));
     let servers = probed["servers"].as_array().unwrap();
     assert_eq!(servers[0]["server"], "bad");
     assert_eq!(servers[0]["status"], "failed");
-    assert!(servers[0]["error"].as_str().unwrap().contains("timed out"));
+    assert!(servers[0]["error"]
+        .as_str()
+        .unwrap()
+        .contains("timed out after 1 seconds"));
     assert!(servers[0]["stderr"]
         .as_str()
         .unwrap()
         .contains("deliberately blocked"));
     assert_eq!(servers[1]["toolCount"], 23);
     assert_eq!(servers[1]["status"], "ready");
+    assert_eq!(servers[1]["tools"].as_array().unwrap().len(), 23);
     let after_probe = run(
         "mcp_call",
         json!({"server":"dbx","tool":"dbx_list_connections"}),

@@ -55,6 +55,13 @@ impl Deadline {
             control: control.clone(),
         }
     }
+    pub(crate) fn bounded_by(mut self, end: Option<Instant>) -> Self {
+        if let Some(end) = end {
+            self.end = self.end.min(end);
+        }
+        self
+    }
+
     pub fn check(&self) -> Result<(), String> {
         self.control.check()?;
         if Instant::now() >= self.end {

@@ -1,0 +1,10 @@
+{
+  "type": "object",
+  "properties": {
+    "server": {"type": "string", "description": "Configured server name whose displayed schemas should expire."},
+    "url": {"type": "string", "description": "Direct MCP URL whose displayed schemas should expire; exclusive with server."},
+    "tool": {"type": "string", "description": "Exact tool name. With server or url it matches that target; alone it matches across targets."}
+  },
+  "anyOf": [{"required": ["server"]}, {"required": ["url"]}, {"required": ["tool"]}],
+  "not": {"required": ["server", "url"]}
+}

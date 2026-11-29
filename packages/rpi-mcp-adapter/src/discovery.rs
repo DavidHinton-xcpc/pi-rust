@@ -10,6 +10,7 @@ pub(crate) struct Discovery<'a> {
     selected: Option<&'a [Value]>,
     pub(crate) offset: usize,
     pub(crate) probe: bool,
+    pub(crate) retain_schema_turns: u64,
     full: bool,
 }
 
@@ -48,11 +49,23 @@ impl<'a> Discovery<'a> {
             })
             .transpose()?
             .unwrap_or(0);
+        let has_target = params.get("server").is_some() || params.get("url").is_some();
         let probe = match params.get("probe") {
-            None => false,
+            None => {
+                !has_target && params.get("configPath").is_none() && params["action"] != "close"
+            }
             Some(value) => value.as_bool().ok_or("probe must be a boolean")?,
         };
-        let has_target = params.get("server").is_some() || params.get("url").is_some();
+        let retain_schema_turns = match params.get("retainSchemaTurns") {
+            None => 0,
+            Some(value) if selected.is_some() || full => value
+                .as_u64()
+                .filter(|n| *n <= 20)
+                .ok_or("retainSchemaTurns must be an integer from 0 to 20")?,
+            Some(_) => {
+                return Err("retainSchemaTurns requires selected or full tool schemas".into())
+            }
+        };
         if probe && (has_target || selected.is_some() || full || params["action"] == "close") {
             return Err("probe is only available when listing configured servers".into());
         }
@@ -71,6 +84,7 @@ impl<'a> Discovery<'a> {
             offset,
             full,
             probe,
+            retain_schema_turns,
         })
     }
 

@@ -1,10 +1,11 @@
 # rpi-mcp-adapter
 
 MCP tools for the RPI Rust extension ABI, with persistent stdio and Streamable
-HTTP connections. The host registers four stable tools:
+HTTP connections. The host registers five tools:
 
 - `mcp_list`: list configured servers, discover tools, or fetch selected signatures;
 - `mcp_call`: call a known tool directly, preserving text/images and structured results;
+- `mcp_forget`: expire catalog schemas by server, URL or tool name on supporting hosts;
 - `mcp_resource`: list, read, subscribe to, or unsubscribe from a server's resources;
 - `mcp_request`: send a raw HTTP JSON-RPC request for compatibility/diagnostics.
   This low-level tool does not manage initialization; use the other tools for normal MCP calls.
@@ -16,7 +17,7 @@ It owns MCP connections, resource subscriptions, bounded queues, cancellation an
 process-tree cleanup without depending on the plugin SDK or ACP. Its
 `McpRuntime` instances are caller-owned and use explicit scope/cwd context.
 
-This adapter retains its four tools, ABI callbacks and public library helpers.
+The adapter owns ABI callbacks and public library helpers.
 Its compatibility facade owns a default core runtime; SDK host/session context,
 active-session fallback, tool-result projection and TurnEnd message formatting
 remain here. The adapter explicitly supplies its existing MCP client identity
@@ -28,7 +29,7 @@ separate interface and is not connected by this package change.
 
 ## Model-facing tool contract
 
-The four registered schemas live in `src/tool_schemas/*.json` and are included
+The registered schemas live in `src/tool_schemas/*.json` and are included
 verbatim by the registrar in `src/lib.rs`. All fields have guidance; optional
 fields remain optional and top-level objects remain open for host-injected
 `__rpi` context. Defaults describe omission behavior, not runtime insertion of
@@ -36,8 +37,9 @@ missing values by a schema validator.
 
 | Tool | Required target / parameters | Omission defaults |
 | --- | --- | --- |
-| `mcp_list` | No target lists configured names. `server` or `url` discovers tools and is required for `action: "close"`. | `action: "list"`, `probe: false` |
+| `mcp_list` | `{}` probes configured servers for names and status. `server` or `url` discovers tools and is required for `action: "close"`. | `action: "list"`. `probe` defaults to true for implicit config-only listing. |
 | `mcp_call` | `server` or `url`, plus `tool` | `arguments: {}` |
+| `mcp_forget` | `server`, `url`, or `tool` | A tool-only request matches all targets. |
 | `mcp_resource` | `server` or `url`, even for list. `uri` for read/subscribe/unsubscribe. | `action: "list"` |
 | `mcp_request` | `url`, `method` | `params: {}`, `id: 1`, `timeoutSeconds: 60` |
 
@@ -45,16 +47,21 @@ Configured targets accept an optional `configPath`. `url` is exclusive with
 `configPath` and `server`. `timeoutSeconds` accepts integers from 1 to 300.
 A targeted operation uses the server's `timeout` (default 60 seconds) or
 60 seconds for a direct URL unless overridden. This deadline applies per
-protocol request. A probe uses a 15-second budget for the whole page by default.
-A listing without a target or probe reads configuration only.
+protocol request. Each server can set `startupTimeout` in seconds (default 15),
+capped by the effective request timeout. This budget covers connection
+initialization. A probe independently uses a 15-second budget for the whole
+page by default. A listing with `probe: false` and no target reads configuration
+only.
 
 `tool` and raw `method` must be nonblank and at most 200 UTF-8 bytes; schema string
 length limits are character-based, so runtime byte validation remains authoritative.
 `arguments` must be an object. Before sending `tools/call`, the adapter checks
 top-level required fields, types, enum values, and unknown fields for simple
 closed object schemas. Invalid arguments return an error with the field and
-projected signature. The managed connection still fetches the tool catalog
-before the check. The server validates the full schema. Raw `params` may be any
+projected signature. A fresh catalog on the active connection lets the adapter
+reject invalid arguments without contacting the server. The connection caches
+the catalog for up to 30 seconds and refreshes on a cache miss or an observed
+catalog-change notification. The server validates the full schema. Raw `params` may be any
 JSON value. Raw `id` is a string or signed/unsigned 64-bit integer. Resource URIs
 are opaque strings, not locally validated URLs or local filesystem paths; use the
 exact URI returned by the server. `uri` is ignored for resource listing. Resource
@@ -105,24 +112,31 @@ The adapter resolves omitted `configPath` in this order:
 1. `RPI_MCP_CONFIG`, resolved against the host workspace when relative.
 2. `mcp.configPath` in the agent's `settings.json`. Relative paths resolve
    against that file's directory.
-3. `mcp.json` in the agent directory (`RPI_CODING_AGENT_DIR` or `~/.rpi/agent`).
+3. `.rpi/mcp.json` in the workspace when the native host authorizes project
+   resources. The adapter falls back to the agent's `mcp.json` in
+   `RPI_CODING_AGENT_DIR` or `~/.rpi/agent`.
 
-Select a trusted workspace config explicitly through `configPath` or
-`RPI_MCP_CONFIG`. Explicit `configPath` takes precedence and resolves
+A host that omits the project-resource decision uses agent discovery. A trusted
+workspace config can also be selected through `configPath` or `RPI_MCP_CONFIG`. Explicit `configPath` takes precedence and resolves
 against the host workspace when relative. A stdio server starts in that workspace unless
 `cwd` is configured. A relative server `cwd` uses the config file's directory.
 
 | Example parameters | Result |
 | --- | --- |
-| `{}` | Configured server names and enabled flags. Starts no servers. |
-| `{"probe":true}` | Status and tool counts for up to eight servers per page. Probes run concurrently on temporary connections and return a failure reason and the first available stderr line. |
+| `{}` | Status, counts and up to 30 tool names each for up to eight configured servers. Probes run concurrently on temporary connections and report failures with the first available stderr line. |
+| `{"probe":false}` | Configured server names and enabled flags. Starts no servers. |
 | `{"server":"playwright"}` | Up to 30 tool names, short descriptions and required argument names. |
 | `{"server":"playwright","tools":["browser_tabs"]}` | The selected tool's projected signature, including argument types and enums. |
 | `{"server":"playwright","tools":["browser_tabs"],"detail":"full"}` | The original schema for the selected tool. |
 
 Use `nextOffset` as `offset` for the next catalog or probe page. Compact results
 may flag truncated fields. Rust library discovery helpers continue to return the
-full catalog. A model that knows the tool name can call it directly with
+full catalog. On supporting hosts, schema results remain visible for the first
+model request and then expire by default. Set `retainSchemaTurns` (0–20) to
+keep them for additional turns. `mcp_forget {"server":"playwright"}` expires
+earlier schema results for that target. Supplying `tool` matches results
+containing the named schema. The transcript retains the original results.
+ A model that knows the tool name can call it directly with
 `mcp_call`:
 
 ```json
@@ -147,8 +161,10 @@ Configured stdio and HTTP servers can set `toolPolicy`:
 ```
 
 `readOnly` is an optional allowlist of tool names or globs. `deny` takes
-precedence. The opt-in `database` preset also denies `*_execute_*`,
-`*_open_table`, and `*_rollback_*`. The adapter checks the policy before
+precedence. The `database` preset also denies `*_execute_*`,
+`*_open_table`, and `*_rollback_*`. It is the default for a configured
+`dbx-mcp` executable or a server declared with `"kind":"database"`.
+Use `"preset":"off"` to override the preset for a trusted configuration. The adapter checks the policy before
 connecting for a configured call. Policies are scoped to the selected server
 configuration. Direct URLs and raw requests operate outside that policy, and a
 name-based rule cannot establish whether an allowed tool is read-only.
@@ -236,7 +252,10 @@ with `unsubscribe` or `mcp_list` `action: "close"` when updates are no longer ne
 Connections are isolated by host session ID and canonical config path/server name
 (or HTTP URL). Library callers without host context use a library-scoped fallback.
 Initialization occurs once per connection. Config changes replace the connection.
-Tool discovery refreshes before each call, so tool-list changes are reflected.
+Explicit discovery refreshes the catalog. Model-facing calls use the current
+connection's catalog for up to 30 seconds. The stdio reader and HTTP SSE
+responses invalidate it when they receive a `notifications/tools/list_changed`
+notification. Replaced and closed connections discard their catalogs.
 `mcp_list` with `action: "close"` releases an individual connection. Session shutdown
 releases all connections in the extension instance. The host's reload flow must
 finish old extension shutdown handlers before unloading DLLs.
@@ -244,8 +263,8 @@ finish old extension shutdown handlers before unloading DLLs.
 The ABI executes on a background worker; `poll` is nonblocking. Cancellation and
 per-request deadlines cover stdin writes, stdout reads, connection lock waits and
 HTTP exchanges. The configured `timeout` defaults to 60 seconds; `timeoutSeconds`
-overrides it for a call/list operation (1-300 seconds). Each handshake/list/call
-request has its own deadline. Timed-out/cancelled stdio connections are stopped,
+overrides it for a call/list operation (1-300 seconds). A shared 15-second
+initialization budget can be adjusted with `startupTimeout` in the server config. Timed-out/cancelled stdio connections are stopped,
 including their process tree and owned pipe workers. HTTP cancellations send a
 best-effort cancellation notification. Failed transports are discarded and the
 next invocation reinitializes; tool calls are never automatically replayed.
@@ -303,4 +322,13 @@ also tests the built DLL through the real host ABI:
 $env:RPI_MCP_DLL = 'C:\path\to\rpi_mcp_adapter.dll'
 $env:RPI_FAKE_MCP_SERVER = 'C:\path\to\fake_mcp_server.exe'
 cargo test --manifest-path tools/rpi-package-smoke/Cargo.toml mcp_dll -- --ignored
+```
+
+
+The fixture-based native smoke test uses an isolated agent home and loopback
+provider. Use a native build that supports project authorization and tool
+result retention, plus the built adapter and `fake_mcp_server`:
+
+```sh
+python3 packages/rpi-mcp-adapter/tests/mcp_native_smoke.py /path/to/rpi /path/to/adapter /path/to/fake_mcp_server
 ```

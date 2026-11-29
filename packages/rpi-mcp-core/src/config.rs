@@ -84,11 +84,12 @@ impl McpConfig {
     }
 }
 
-#[derive(Deserialize)]
+#[derive(Default, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct ToolPolicy {
     #[serde(default)]
     deny: Vec<String>,
+    #[serde(alias = "readonly")]
     read_only: Option<Vec<String>>,
     preset: Option<PolicyPreset>,
 }
@@ -97,10 +98,11 @@ struct ToolPolicy {
 #[serde(rename_all = "lowercase")]
 enum PolicyPreset {
     Database,
+    Off,
 }
 
 impl ToolPolicy {
-    fn check(&self, server: &str, tool: &str) -> Result<(), String> {
+    fn check(&self, server: &str, tool: &str, database: bool) -> Result<(), String> {
         let matches = |patterns: &[String]| -> Result<bool, String> {
             let mut matched = false;
             for pattern in patterns {
@@ -115,7 +117,12 @@ impl ToolPolicy {
             Some(patterns) => matches(patterns)?,
             None => true,
         };
-        let database_write = self.preset.is_some()
+        let database_preset = match self.preset {
+            Some(PolicyPreset::Database) => true,
+            Some(PolicyPreset::Off) => false,
+            None => database,
+        };
+        let database_write = database_preset
             && ["*_execute_*", "*_open_table", "*_rollback_*"]
                 .iter()
                 .any(|pattern| {
@@ -132,15 +139,42 @@ impl ToolPolicy {
     }
 }
 
-pub(crate) fn check_tool_policy(text: &str, server: &str, tool: &str) -> Result<(), String> {
+pub(crate) fn server_controls(
+    text: &str,
+    server: &str,
+    tool: Option<&str>,
+) -> Result<Option<u64>, String> {
     let document: Value =
         serde_json::from_str(text).map_err(|e| format!("invalid mcp config: {e}"))?;
-    let Some(policy) = document["mcpServers"][server].get("toolPolicy") else {
-        return Ok(());
-    };
-    let policy: ToolPolicy = serde_json::from_value(policy.clone())
-        .map_err(|e| format!("invalid MCP toolPolicy for {server:?}: {e}"))?;
-    policy.check(server, tool)
+    let config = &document["mcpServers"][server];
+    if let Some(tool) = tool {
+        let policy: ToolPolicy = match config.get("toolPolicy") {
+            Some(policy) => serde_json::from_value(policy.clone())
+                .map_err(|e| format!("invalid MCP toolPolicy for {server:?}: {e}"))?,
+            None => ToolPolicy::default(),
+        };
+        // Recognize the configured dbx binary without starting the server or
+        // guessing from model-controlled names. Other databases can be declared.
+        let database = config["kind"] == "database"
+            || config["command"]
+                .as_str()
+                .and_then(|command| command.rsplit(['/', '\\']).next())
+                .is_some_and(|name| {
+                    name.eq_ignore_ascii_case("dbx-mcp") || name.eq_ignore_ascii_case("dbx-mcp.exe")
+                });
+        policy.check(server, tool, database)?;
+    }
+    config
+        .get("startupTimeout")
+        .map(|value| {
+            value
+                .as_u64()
+                .filter(|n| (1..=300).contains(n))
+                .ok_or_else(|| {
+                    format!("MCP startupTimeout for {server:?} must be an integer from 1 to 300")
+                })
+        })
+        .transpose()
 }
 
 fn validate_name(name: &str) -> Result<(), String> {
@@ -172,6 +206,22 @@ mod tests {
         assert_eq!(config.servers.len(), 2);
         assert!(matches!(config.servers["docs"], McpServerConfig::Stdio(_)));
         assert!(matches!(config.servers["remote"], McpServerConfig::Http(_)));
+    }
+
+    #[test]
+    fn database_defaults_cover_dbx_executables_and_declared_database_servers() {
+        let config = r#"{"mcpServers":{
+            "windows":{"command":"C:\\tools\\dbx-mcp.exe"},
+            "unix":{"command":"/usr/local/bin/dbx-mcp"},
+            "declared":{"url":"https://example.com/mcp","kind":"database"},
+            "override":{"command":"dbx-mcp","toolPolicy":{"preset":"off"}}
+        }}"#;
+        for server in ["windows", "unix", "declared"] {
+            let error = server_controls(config, server, Some("dbx_execute_query")).unwrap_err();
+            assert!(error.contains("denied by toolPolicy"));
+            assert!(server_controls(config, server, Some("dbx_list_connections")).is_ok());
+        }
+        assert!(server_controls(config, "override", Some("dbx_execute_query")).is_ok());
     }
 
     #[test]

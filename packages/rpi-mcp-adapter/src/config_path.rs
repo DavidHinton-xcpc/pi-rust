@@ -24,6 +24,11 @@ pub(crate) fn with_config_path<'a>(
         &cwd,
         agent_dir.as_deref(),
         std::env::var_os("RPI_MCP_CONFIG").as_deref().map(Path::new),
+        params
+            .get(rpi_plugin_sdk::HOST_CONTEXT_KEY)
+            .and_then(|context| context.get("projectResourcesAllowed"))
+            .and_then(Value::as_bool)
+            == Some(true),
     )?;
     let mut params = params.clone();
     let path = std::path::absolute(path).map_err(|e| format!("resolve MCP config: {e}"))?;
@@ -35,6 +40,7 @@ fn discover(
     cwd: &Path,
     agent_dir: Option<&Path>,
     override_path: Option<&Path>,
+    project_allowed: bool,
 ) -> Result<PathBuf, String> {
     if let Some(path) = override_path {
         if path.as_os_str().is_empty() {
@@ -42,35 +48,49 @@ fn discover(
         }
         return Ok(cwd.join(path));
     }
-    // The current plugin ABI doesn't provide the host's project trust decision.
-    // A checkout must not be able to shadow the user's default executable config.
-    let agent_dir = agent_dir.ok_or("MCP config not found; set RPI_MCP_CONFIG or configPath")?;
-    let settings = agent_dir.join("settings.json");
-    let settings_value = read_settings(&settings)?;
-    if let Some(path) = settings_value
-        .as_ref()
-        .and_then(|value| value["mcp"].get("configPath"))
-    {
-        let path = path
-            .as_str()
-            .filter(|path| !path.trim().is_empty())
-            .ok_or_else(|| {
-                format!(
-                    "mcp.configPath in {} must name a configuration file",
-                    settings.display()
-                )
-            })?;
-        return Ok(agent_dir.join(path));
-    }
-    let path = agent_dir.join("mcp.json");
-    match path.metadata() {
-        Ok(metadata) if metadata.is_file() => Ok(path),
-        Ok(_) => Err(format!("MCP config {} is not a file", path.display())),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            Err(format!("MCP config not found; tried {}", path.display()))
+    if let Some(agent_dir) = agent_dir {
+        let settings = agent_dir.join("settings.json");
+        let settings_value = read_settings(&settings)?;
+        if let Some(path) = settings_value
+            .as_ref()
+            .and_then(|value| value["mcp"].get("configPath"))
+        {
+            let path = path
+                .as_str()
+                .filter(|path| !path.trim().is_empty())
+                .ok_or_else(|| {
+                    format!(
+                        "mcp.configPath in {} must name a configuration file",
+                        settings.display()
+                    )
+                })?;
+            return Ok(agent_dir.join(path));
         }
-        Err(e) => Err(format!("read MCP config {}: {e}", path.display())),
     }
+    let project = cwd.join(".rpi");
+    let mut attempted = Vec::new();
+    for directory in project_allowed
+        .then_some(project.as_path())
+        .into_iter()
+        .chain(agent_dir)
+    {
+        let path = directory.join("mcp.json");
+        match path.metadata() {
+            Ok(metadata) if metadata.is_file() => return Ok(path),
+            Ok(_) => return Err(format!("MCP config {} is not a file", path.display())),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                attempted.push(path.display().to_string())
+            }
+            Err(e) => return Err(format!("read MCP config {}: {e}", path.display())),
+        }
+    }
+    if attempted.is_empty() {
+        return Err("MCP config not found; set RPI_MCP_CONFIG or configPath".into());
+    }
+    Err(format!(
+        "MCP config not found; tried {}",
+        attempted.join(", ")
+    ))
 }
 
 fn read_settings(path: &Path) -> Result<Option<Value>, String> {
@@ -134,11 +154,15 @@ mod tests {
             r#"{"mcp":{"configPath":"shadow.json"}}"#,
         )
         .unwrap();
-        let error = discover(&cwd, Some(&agent), None).unwrap_err();
+        let error = discover(&cwd, Some(&agent), None, false).unwrap_err();
         assert!(error.contains(&agent.join("mcp.json").display().to_string()));
+        assert_eq!(
+            discover(&cwd, Some(&agent), None, true).unwrap(),
+            project.join("mcp.json")
+        );
         std::fs::write(agent.join("mcp.json"), "{}").unwrap();
         assert_eq!(
-            discover(&cwd, Some(&agent), None).unwrap(),
+            discover(&cwd, Some(&agent), None, false).unwrap(),
             agent.join("mcp.json")
         );
         std::fs::write(
@@ -150,12 +174,12 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            discover(&cwd, Some(&agent), None).unwrap(),
+            discover(&cwd, Some(&agent), None, false).unwrap(),
             agent.join("sub//other.json")
         );
         let forced = Some(Path::new("override.json"));
         assert_eq!(
-            discover(&cwd, Some(&agent), forced).unwrap(),
+            discover(&cwd, Some(&agent), forced, true).unwrap(),
             cwd.join("override.json")
         );
         std::fs::remove_dir_all(root).unwrap();

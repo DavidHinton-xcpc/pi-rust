@@ -211,8 +211,13 @@ fn main() {
                                 "properties": {},
                             });
                             if name == "dbx_describe_table" {
-                                schema["required"] = json!(["table"]);
-                                schema["properties"]["table"] = json!({"type":"string"});
+                                let required = if mode("--change-catalog-after-call") && calls > 0 {
+                                    "relation"
+                                } else {
+                                    "table"
+                                };
+                                schema["required"] = json!([required]);
+                                schema["properties"][required] = json!({"type":"string"});
                                 schema["properties"]["format"] =
                                     json!({"type":"string","enum":["brief","full"]});
                             }
@@ -258,12 +263,23 @@ fn main() {
                     stdout.flush().unwrap();
                 }
                 calls += 1;
+                if mode("--change-catalog-after-call") {
+                    let changed =
+                        json!({"jsonrpc":"2.0","method":"notifications/tools/list_changed"});
+                    writeln!(stdout, "{changed}").unwrap();
+                    stdout.flush().unwrap();
+                }
                 match request["params"]["name"].as_str().unwrap_or("") {
                     "typed_raw" if mode("--typed-raw") => {
                         json!({"isError":true,"content":[{"type":"text","text":"raw error","annotations":{"priority":0.5}}],"structuredContent":{"arguments":request["params"]["arguments"]},"opaqueMetadata":{"retained":true}})
                     }
                     "dbx_list_connections" if mode("--discovery-catalog") => {
-                        json!({"content":[{"type":"text","text":"[fixture-db]"}]})
+                        let result = if mode("--workspace-fixture") {
+                            "[workspace-db]"
+                        } else {
+                            "[fixture-db]"
+                        };
+                        json!({"content":[{"type":"text","text":result}]})
                     }
                     "counter" => {
                         json!({"content":[{"type":"text","text":format!("{}:{calls}", std::process::id())}]})
