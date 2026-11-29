@@ -14,6 +14,10 @@ cargo run --locked -p rpi-httpcore -- --project /path/to/project --rpi-bin /path
 
 This serves `/api/v1`, including projects, sessions, commands, snapshots, SSE, model/provider operations and file/Git previews. `/` and `/assets/*` return 404. Use `rpi --webserver` from the `rpi-web` extension when you want the bundled browser workspace.
 
+Capability requests share a bounded native version probe per backend instance.
+The probe retains its result if a caller disconnects. A missing binary or
+failed probe leaves `hostVersion` absent.
+
 `--help` lists the supported options. `--port 0` selects an available port and startup output shows the actual address. An explicit JSON file is optional:
 
 ```json

@@ -42,7 +42,7 @@ use serde_json::{json, Value};
 use std::{
     collections::HashMap,
     path::PathBuf,
-    sync::Arc,
+    sync::{Arc, OnceLock},
     time::{Duration, Instant},
 };
 use tokio::{
@@ -164,7 +164,7 @@ pub struct Service {
     closing: Arc<std::sync::atomic::AtomicBool>,
     resource_storage_failed: Arc<std::sync::Mutex<std::collections::HashSet<String>>>,
     /// Native host version, probed once from `<rpi_bin> --version`.
-    host_version: Arc<tokio::sync::OnceCell<Option<String>>>,
+    host_version: Arc<OnceLock<tokio::sync::watch::Receiver<Option<String>>>>,
 }
 impl Service {
     pub fn new(
@@ -246,7 +246,7 @@ impl Service {
             resource_storage_failed: Arc::new(std::sync::Mutex::new(
                 std::collections::HashSet::new(),
             )),
-            host_version: Arc::new(tokio::sync::OnceCell::new()),
+            host_version: Arc::new(OnceLock::new()),
         }))
     }
     async fn start_native_session(
@@ -275,13 +275,27 @@ impl Service {
     ///
     /// The RPC `ready` frame carries no version, and a client cannot tell an
     /// old host from an old extension without one, so the configured binary is
-    /// probed once per service process. A missing or failing binary is cached
-    /// as `None`; callers then simply omit the field.
+    /// probed once per service instance. A missing or failing binary is cached
+    /// as `None`, so callers omit the field.
     pub async fn host_version(&self) -> Option<String> {
-        self.host_version
-            .get_or_init(|| probe_host_version(&self.config.rpi_bin, HOST_VERSION_TIMEOUT))
-            .await
-            .clone()
+        let mut probe = self
+            .host_version
+            .get_or_init(|| {
+                let (result, receiver) = tokio::sync::watch::channel(None);
+                let bin = self.config.rpi_bin.clone();
+                // Publish the receiver immediately. The worker owns the child
+                // and its result even if all current callers disconnect.
+                tokio::task::spawn_blocking(move || {
+                    result.send_replace(probe_host_version(&bin, HOST_VERSION_TIMEOUT));
+                });
+                receiver
+            })
+            .clone();
+        // The stored receiver retains its initial watch version. A published
+        // result, including None, wakes both current and later subscribers.
+        let _ = probe.changed().await;
+        let result = probe.borrow().clone();
+        result
     }
 
     /// Join a native area using the same entry point as the terminal. This
@@ -1821,32 +1835,24 @@ pub fn replay_gap(after: Option<u64>, first: Option<u64>, latest: u64) -> bool {
     })
 }
 
-/// A version probe must answer quickly: a hung or scripted binary cannot stall
-/// the capabilities response longer than this.
+/// Limit how long the version probe can wait on the native child.
 const HOST_VERSION_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 const HOST_VERSION_OUTPUT_LIMIT: usize = 16 * 1024;
 
-async fn probe_host_version(bin: &std::path::Path, budget: Duration) -> Option<String> {
+fn probe_host_version(bin: &std::path::Path, budget: Duration) -> Option<String> {
     let cwd = std::env::current_dir().ok()?;
-    let bin = bin.to_owned();
-    // The blocking owner retains the native process and its cleanup even if
-    // the request waiting for the probe is dropped.
-    tokio::task::spawn_blocking(move || {
-        let (ok, stdout, _) = crate::resources::local::invoke(
-            &bin,
-            &cwd,
-            &["--version".into()],
-            HOST_VERSION_OUTPUT_LIMIT,
-            budget,
-        )
-        .ok()?;
-        if !ok {
-            return None;
-        }
-        parse_host_version(&String::from_utf8_lossy(&stdout))
-    })
-    .await
-    .ok()?
+    let (ok, stdout, _) = crate::resources::local::invoke(
+        bin,
+        &cwd,
+        &["--version".into()],
+        HOST_VERSION_OUTPUT_LIMIT,
+        budget,
+    )
+    .ok()?;
+    if !ok {
+        return None;
+    }
+    parse_host_version(&String::from_utf8_lossy(&stdout))
 }
 
 /// `rpi 0.24.0` becomes `0.24.0`. Only the first non-empty line counts, and the
@@ -1898,7 +1904,49 @@ mod tests {
 
     #[cfg(unix)]
     #[tokio::test]
-    async fn host_version_probes_the_binary_and_ignores_failures() {
+    async fn cancelled_host_version_waiter_does_not_start_a_second_probe() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = tempfile::tempdir().unwrap();
+        let bin = root.path().join("rpi-probe");
+        std::fs::write(
+            &bin,
+            "#!/bin/sh\nprintf 'started\\n' >> \"$0.calls\"\nwhile [ ! -f \"$0.release\" ]; do sleep 0.01; done\nprintf 'rpi 9.9.9\\n'\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let service = Service::new(BackendConfig {
+            project: root.path().to_path_buf(),
+            registry: root.path().join("registry.json"),
+            rpi_bin: bin,
+            ..BackendConfig::default()
+        })
+        .unwrap();
+        let first = tokio::spawn({
+            let service = service.clone();
+            async move { service.host_version().await }
+        });
+        let calls = root.path().join("rpi-probe.calls");
+        tokio::time::timeout(Duration::from_secs(3), async {
+            while !calls.exists() {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .unwrap();
+        first.abort();
+        assert!(first.await.unwrap_err().is_cancelled());
+        let next = service.host_version();
+        tokio::pin!(next);
+        assert!(futures_util::poll!(&mut next).is_pending());
+        std::fs::write(root.path().join("rpi-probe.release"), "").unwrap();
+        assert_eq!(next.await.as_deref(), Some("9.9.9"));
+        assert_eq!(service.host_version().await.as_deref(), Some("9.9.9"));
+        assert_eq!(std::fs::read_to_string(calls).unwrap().lines().count(), 1);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn host_version_probes_the_binary_and_ignores_failures() {
         use std::os::unix::fs::PermissionsExt;
         let root = std::env::temp_dir().join(format!("rpi-host-version-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&root).unwrap();
@@ -1910,34 +1958,25 @@ mod tests {
         };
         let good = script("rpi-good", "#!/bin/sh\nprintf 'rpi 9.9.9\\n'\n");
         assert_eq!(
-            probe_host_version(&good, HOST_VERSION_TIMEOUT).await,
+            probe_host_version(&good, HOST_VERSION_TIMEOUT),
             Some("9.9.9".to_string())
         );
         let failing = script("rpi-failing", "#!/bin/sh\nexit 3\n");
-        assert_eq!(
-            probe_host_version(&failing, HOST_VERSION_TIMEOUT).await,
-            None
-        );
+        assert_eq!(probe_host_version(&failing, HOST_VERSION_TIMEOUT), None);
         let oversized = script(
             "rpi-oversized",
             "#!/bin/sh\nprintf 'rpi 9.9.9\\n'\ndd if=/dev/zero bs=1024 count=32 2>/dev/null\n",
         );
+        assert_eq!(probe_host_version(&oversized, HOST_VERSION_TIMEOUT), None);
         assert_eq!(
-            probe_host_version(&oversized, HOST_VERSION_TIMEOUT).await,
-            None
-        );
-        assert_eq!(
-            probe_host_version(&root.join("missing"), HOST_VERSION_TIMEOUT).await,
+            probe_host_version(&root.join("missing"), HOST_VERSION_TIMEOUT),
             None
         );
         let stalled = script(
             "rpi-stalled",
             "#!/bin/sh\nprintf '%s\\n' \"$$\" > \"$0.pid\"\nexec sleep 30\n",
         );
-        assert_eq!(
-            probe_host_version(&stalled, Duration::from_secs(2)).await,
-            None
-        );
+        assert_eq!(probe_host_version(&stalled, Duration::from_secs(2)), None);
         let pid = std::fs::read_to_string(root.join("rpi-stalled.pid")).unwrap();
         let signal = |flag: &str| {
             std::process::Command::new("kill")
@@ -1953,6 +1992,25 @@ mod tests {
         }
         let _ = std::fs::remove_dir_all(&root);
         assert!(!still_running, "timed-out version probe survived cleanup");
+    }
+
+    #[tokio::test]
+    async fn host_version_publishes_missing_binary_result_to_each_waiter() {
+        let root = tempfile::tempdir().unwrap();
+        let service = Service::new(BackendConfig {
+            project: root.path().to_path_buf(),
+            registry: root.path().join("registry.json"),
+            rpi_bin: root.path().join("not-installed"),
+            ..BackendConfig::default()
+        })
+        .unwrap();
+        let versions = tokio::time::timeout(Duration::from_secs(3), async {
+            let (first, second) = tokio::join!(service.host_version(), service.host_version());
+            (first, second, service.host_version().await)
+        })
+        .await
+        .unwrap();
+        assert_eq!(versions, (None, None, None));
     }
 
     #[tokio::test]
