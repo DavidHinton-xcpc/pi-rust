@@ -31,6 +31,7 @@ use crate::{
     reply::{IntoReply, ReplyKind, ServiceReply, ServiceResult},
     workspace::{self, Project},
 };
+use futures_util::{stream, StreamExt};
 pub use message_queries::{
     message_summaries, message_window, MessageSummary, MessageSummaryPage, MessageSummaryQuery,
     MessageWindowPage, MessageWindowQuery,
@@ -48,6 +49,9 @@ use tokio::{
     process::Command,
     sync::{Mutex, RwLock},
 };
+
+const PROJECT_WORKTREE_CONCURRENCY: usize = 8;
+
 /// Query persisted native run elapsed metadata without starting a native child.
 /// A conflict invalidates the client's accumulated timings and cursor.
 pub async fn run_timings(state: &Service, id: String, query: RunTimingsQuery) -> ServiceReply {
@@ -140,6 +144,8 @@ pub struct Service {
     pub config: BackendConfig,
     local_host_socket: Option<PathBuf>,
     projects: Arc<RwLock<Projects>>,
+    project_worktree_workers: Arc<tokio::sync::Semaphore>,
+    project_creation: Arc<Mutex<()>>,
     default_project_id: String,
     sessions: Arc<RwLock<HashMap<String, Arc<HostSession>>>>,
     /// Monotonic Web/API activity used only for optional idle host retirement.
@@ -221,6 +227,10 @@ impl Service {
             config,
             local_host_socket,
             projects: Arc::new(RwLock::new(projects)),
+            project_worktree_workers: Arc::new(tokio::sync::Semaphore::new(
+                PROJECT_WORKTREE_CONCURRENCY,
+            )),
+            project_creation: Arc::new(Mutex::new(())),
             default_project_id,
             sessions: Arc::new(RwLock::new(HashMap::new())),
             session_activity: Arc::new(RwLock::new(HashMap::new())),
@@ -468,10 +478,24 @@ pub async fn list_projects(state: &Service) -> Value {
         let projects = state.projects.read().await;
         (projects.entries.clone(), projects.root.clone())
     };
-    let mut payload = Vec::with_capacity(entries.len());
-    for project in &entries {
-        let worktrees = workspace::worktree_paths(project).await;
-        payload.push(json!(ProjectPayload { project, worktrees }));
+    let mut payload = vec![Value::Null; entries.len()];
+    let mut reads = stream::iter(entries.into_iter().enumerate())
+        .map(|(index, project)| async move {
+            let worktrees = match state.project_worktree_workers.acquire().await {
+                Ok(_permit) => workspace::worktree_paths(&project).await,
+                Err(_) => Vec::new(),
+            };
+            (
+                index,
+                json!(ProjectPayload {
+                    project: &project,
+                    worktrees
+                }),
+            )
+        })
+        .buffer_unordered(PROJECT_WORKTREE_CONCURRENCY);
+    while let Some((index, result)) = reads.next().await {
+        payload[index] = result;
     }
 
     json!({"projects":payload, "defaultProjectId":state.default_project_id,"projectsRoot":root.to_string_lossy().trim_start_matches(r"\\?\")})
@@ -526,17 +550,22 @@ pub struct CreateProjectRequest {
 }
 
 pub async fn create_project(state: &Service, request: CreateProjectRequest) -> (ReplyKind, Value) {
-    let mut projects = state.projects.write().await;
-    if projects.entries.len() >= 200 {
-        return (
-            ReplyKind::InvalidInput,
-            json!({"error":"workspace supports up to 200 projects"}),
-        );
+    let _creation = state.project_creation.lock().await;
+    let result = async {
+        let prepared = {
+            let projects = state.projects.read().await;
+            if projects.entries.len() >= 200 {
+                return Err("workspace supports up to 200 projects".into());
+            }
+            projects.prepare_add(&request.name, request.path.as_deref(), request.init_git)
+        }?;
+        // Serialize additions so capacity and duplicate checks remain valid.
+        // Git can run while readers and metadata changes use the catalog.
+        let project = prepared.initialize().await?;
+        state.projects.write().await.publish_add(project)
     }
-    match projects
-        .add(&request.name, request.path.as_deref(), request.init_git)
-        .await
-    {
+    .await;
+    match result {
         Ok(project) => (ReplyKind::Created, json!({"project":project})),
         Err(error) => (ReplyKind::InvalidInput, json!({"error":error})),
     }

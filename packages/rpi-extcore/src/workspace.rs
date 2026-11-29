@@ -5,7 +5,7 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{
     path::{Component, Path, PathBuf},
-    process::Stdio,
+    process::{ExitStatus, Stdio},
     time::Duration,
 };
 use tokio::io::AsyncReadExt;
@@ -132,18 +132,37 @@ fn display_root(path: &Path) -> String {
 /// a stale list would hide exactly the files the run was asked to produce.
 /// Errors fail closed (no extra root), matching the read-only boundary.
 pub async fn worktrees(project: &Project) -> Vec<PathBuf> {
-    let Ok((true, output)) = git(project, &["worktree", "list", "--porcelain"]).await else {
-        return Vec::new();
-    };
+    let (separator, output) =
+        match git_bytes(project, &["worktree", "list", "--porcelain", "-z"]).await {
+            Ok((status, output)) if status.success() => (b'\0', output),
+            // Git before 2.36 rejects -z with a usage error. Keep support for
+            // ordinary absolute paths reported by its line-based format.
+            Ok((status, _)) if status.code() == Some(129) => {
+                match git_bytes(project, &["worktree", "list", "--porcelain"]).await {
+                    Ok((status, output)) if status.success() => (b'\n', output),
+                    _ => return Vec::new(),
+                }
+            }
+            _ => return Vec::new(),
+        };
     let mut roots: Vec<PathBuf> = Vec::new();
-    for line in output.lines() {
-        let Some(raw) = line.strip_prefix("worktree ") else {
+    for record in output.split(|byte| *byte == separator) {
+        let record = if separator == b'\n' {
+            record.strip_suffix(b"\r").unwrap_or(record)
+        } else {
+            record
+        };
+        let Some(raw) = record
+            .strip_prefix(b"worktree ")
+            .and_then(|path| std::str::from_utf8(path).ok())
+        else {
             continue;
         };
-        let Some(canonical) = std::fs::canonicalize(raw.trim())
-            .ok()
-            .filter(|p| p.is_dir())
-        else {
+        let path = Path::new(raw);
+        if !path.is_absolute() {
+            continue;
+        }
+        let Some(canonical) = path.canonicalize().ok().filter(|p| p.is_dir()) else {
             continue;
         };
         // The main checkout is listed too. It is already browsable when it is
@@ -627,6 +646,17 @@ pub async fn file_at(project: &Project, root: &str, relative: &str) -> Reply {
 }
 
 async fn git(project: &Project, args: &[&str]) -> Result<(bool, String), (ReplyKind, Value)> {
+    let (status, bytes) = git_bytes(project, args).await?;
+    Ok((
+        status.success(),
+        String::from_utf8_lossy(&bytes).into_owned(),
+    ))
+}
+
+async fn git_bytes(
+    project: &Project,
+    args: &[&str],
+) -> Result<(ExitStatus, Vec<u8>), (ReplyKind, Value)> {
     let mut child = crate::process::background_command("git")
         .args([
             "--no-pager",
@@ -657,10 +687,7 @@ async fn git(project: &Project, args: &[&str]) -> Result<(bool, String), (ReplyK
             return Ok::<_, std::io::Error>(None);
         }
         let status = child.wait().await?;
-        Ok(Some((
-            status.success(),
-            String::from_utf8_lossy(&bytes).into_owned(),
-        )))
+        Ok(Some((status, bytes)))
     })
     .await
     .map_err(|_| failure(ReplyKind::Timeout, "Git request timed out"))?
@@ -1479,6 +1506,54 @@ mod tests {
         );
         assert!(worktrees(&project).await.is_empty());
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn linked_worktree_records_preserve_whitespace_in_paths() {
+        let temporary = tempfile::tempdir().unwrap();
+        let root = temporary.path().join("repo");
+        std::fs::create_dir(&root).unwrap();
+        let project = Project::new(&root).unwrap();
+        for args in [
+            vec!["init"],
+            vec!["config", "user.email", "test@example.com"],
+            vec!["config", "user.name", "Test"],
+            vec!["commit", "--allow-empty", "-m", "initial"],
+        ] {
+            assert!(git(&project, &args).await.unwrap().0);
+        }
+        let mut expected = Vec::new();
+        let mut paths = vec![("space", "linked trailing ")];
+        if git(&project, &["worktree", "list", "--porcelain", "-z"])
+            .await
+            .is_ok_and(|(ok, _)| ok)
+        {
+            paths.push(("newline", "linked\nnewline"));
+        }
+        for (branch, name) in paths {
+            let checkout = temporary.path().join(name);
+            assert!(
+                git(
+                    &project,
+                    &["worktree", "add", "-b", branch, checkout.to_str().unwrap()]
+                )
+                .await
+                .unwrap()
+                .0
+            );
+            expected.push(checkout.canonicalize().unwrap());
+        }
+        expected.sort();
+        let mut discovered = worktrees(&project).await;
+        discovered.sort();
+        assert_eq!(discovered, expected);
+        for root in expected {
+            assert_eq!(
+                browse_root(&project, &display_root(&root)).await.unwrap(),
+                root
+            );
+        }
     }
 
     #[tokio::test]

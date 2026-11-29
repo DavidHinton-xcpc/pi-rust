@@ -18,6 +18,33 @@ pub struct Projects {
     saved: Vec<SavedProject>,
 }
 
+pub(crate) struct ProjectCreation {
+    project: Project,
+    init_git: bool,
+}
+
+impl ProjectCreation {
+    pub(crate) async fn initialize(self) -> Result<Project, String> {
+        if self.init_git {
+            let result = tokio::time::timeout(
+                std::time::Duration::from_secs(15),
+                crate::process::background_command("git")
+                    .args(["-c", "core.fsmonitor=false", "init", "--quiet"])
+                    .arg(&self.project.root)
+                    .stdin(std::process::Stdio::null())
+                    .stdout(std::process::Stdio::null())
+                    .stderr(std::process::Stdio::null())
+                    .status(),
+            )
+            .await;
+            if !matches!(result, Ok(Ok(status)) if status.success()) {
+                return Err("Git initialization failed after creating the folder. Use Open folder to add it.".into());
+            }
+        }
+        Ok(self.project)
+    }
+}
+
 impl Projects {
     pub fn load(configured: Vec<Project>, root: PathBuf, file: PathBuf) -> Result<Self, String> {
         std::fs::create_dir_all(&root)
@@ -58,6 +85,19 @@ impl Projects {
         existing: Option<&str>,
         init_git: bool,
     ) -> Result<Project, String> {
+        let project = self
+            .prepare_add(name, existing, init_git)?
+            .initialize()
+            .await?;
+        self.publish_add(project)
+    }
+
+    pub(crate) fn prepare_add(
+        &self,
+        name: &str,
+        existing: Option<&str>,
+        init_git: bool,
+    ) -> Result<ProjectCreation, String> {
         let name = project_name(name)?;
         let path = if let Some(existing) = existing {
             let path = Path::new(existing);
@@ -87,23 +127,14 @@ impl Projects {
         if self.entries.iter().any(|p| p.id == project.id) {
             return Err("this project is already in the workspace".into());
         }
-        if existing.is_none() && init_git {
-            let result = tokio::time::timeout(
-                std::time::Duration::from_secs(15),
-                crate::process::background_command("git")
-                    .args(["-c", "core.fsmonitor=false", "init", "--quiet"])
-                    .arg(&path)
-                    .stdin(std::process::Stdio::null())
-                    .stdout(std::process::Stdio::null())
-                    .stderr(std::process::Stdio::null())
-                    .status(),
-            )
-            .await;
-            if !matches!(result,Ok(Ok(status)) if status.success()) {
-                return Err("project folder was created, but Git initialization failed; open the folder or retry without Git".into());
-            }
-        }
         project.name = name;
+        Ok(ProjectCreation {
+            project,
+            init_git: existing.is_none() && init_git,
+        })
+    }
+
+    pub(crate) fn publish_add(&mut self, project: Project) -> Result<Project, String> {
         self.saved.push(SavedProject {
             name: project.name.clone(),
             path: project.root.clone(),

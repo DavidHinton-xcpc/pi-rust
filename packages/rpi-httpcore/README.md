@@ -43,6 +43,16 @@ The public `access` module contains transport-neutral lifecycle primitives for H
 
 For compatibility the default registry remains `~/.rpi-web/sessions.json`. Run one backend writer per registry. Separate standalone instances can select their own `--registry` paths.
 
+## Project catalog
+
+`GET /api/v1/projects` keeps project catalog order when expanding linked
+worktrees. Each service shares up to eight concurrent Git probes across
+catalog requests. A failed probe contributes an empty worktree list for that
+project. Worktree paths retain whitespace when reported by Git 2.36 or later.
+Older Git uses line-based discovery for ordinary paths.
+Readers can access existing projects during Git initialization. A new project
+enters the catalog after initialization and persistence succeed.
+
 ## Project images
 
 `GET /api/v1/projects/{id}/image?path=artifacts/example.png` returns raw image bytes
