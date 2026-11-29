@@ -46,7 +46,23 @@ fn retirement_permit(state: &Service) -> ServiceResult<tokio::sync::OwnedSemapho
     ))
 }
 
-async fn idle_close(state: &Service, id: &str) -> ServiceResult<()> {
+async fn lock_idle_activity<'a>(
+    state: &'a Service,
+    id: &str,
+    timeout: Duration,
+) -> Option<tokio::sync::RwLockReadGuard<'a, HashMap<String, Instant>>> {
+    let activity = state.session_activity.read().await;
+    let expired = activity
+        .get(id)
+        .is_some_and(|last| last.elapsed() >= timeout);
+    expired.then_some(activity)
+}
+
+async fn idle_close(
+    state: &Service,
+    id: &str,
+    idle_timeout: Option<Duration>,
+) -> ServiceResult<()> {
     let session = state.sessions.read().await.get(id).cloned();
     if let Some(session) = session {
         if session.is_shared_area() {
@@ -55,10 +71,19 @@ async fn idle_close(state: &Service, id: &str) -> ServiceResult<()> {
                 json!({"error":"Session lifetime belongs to its native Host area", "code":"shared_host_session"}),
             ));
         }
-        session.shutdown_if_idle().await.map_err(|error| match error {
+        let close_guard = async {
+            let Some(timeout) = idle_timeout else {
+                return Some(None);
+            };
+            lock_idle_activity(state, id, timeout).await.map(Some)
+        };
+        let closed = session.shutdown_if_idle_when(close_guard).await.map_err(|error| match error {
             crate::host::IdleCloseError::Busy => (ReplyKind::Conflict, json!({"error":"Session is busy", "code":"session_busy"})),
             crate::host::IdleCloseError::Unavailable(_) => (ReplyKind::Unavailable, json!({"error":"Session idle state could not be confirmed", "code":"session_idle_unknown"})),
         })?;
+        if !closed {
+            return Ok(());
+        }
         // The host has confirmed child exit, not merely accepted stop.
         state.sessions.write().await.remove(id);
         state.session_activity.write().await.remove(id);
@@ -79,14 +104,12 @@ pub(super) async fn reap_idle(state: &Service, timeout: Duration) {
         .filter(|(_, last)| now.duration_since(**last) >= timeout)
         .map(|(id, _)| id.clone())
         .collect::<Vec<_>>();
-    if candidates.is_empty() {
-        return;
-    }
-    // Do not make ordinary requests wait behind a long native idle probe.
-    let Ok(_lifecycle) = state.session_lifecycle.try_lock() else {
-        return;
-    };
     for id in candidates {
+        // Serialize each host's retirement with its lifecycle operations.
+        // Release the lock between hosts so queued requests can take it.
+        let Ok(_lifecycle) = state.session_lifecycle.try_lock() else {
+            return;
+        };
         if state.closing.load(std::sync::atomic::Ordering::Acquire) {
             return;
         }
@@ -104,7 +127,7 @@ pub(super) async fn reap_idle(state: &Service, timeout: Duration) {
         {
             continue;
         }
-        match idle_close(state, &id).await {
+        match idle_close(state, &id, Some(timeout)).await {
             Ok(()) => {}
             // A session can stay `awaiting_input` indefinitely when a
             // `ui_dialog_request` (ask_user/permission gate) is never
@@ -121,15 +144,11 @@ pub(super) async fn reap_idle(state: &Service, timeout: Duration) {
                 let Some(session) = state.sessions.read().await.get(&id).cloned() else {
                     continue;
                 };
-                // Only a session that is actually waiting on a projected
-                // dialog is eligible. `cancel_stale_dialogs` itself is a no-op
-                // for other states, but checking here keeps ordinary Busy
-                // sessions (active run, held lease) off this path entirely.
-                let snapshot = session.snapshot().await;
-                if snapshot.status != "awaiting_input" || snapshot.pending_dialogs.is_empty() {
-                    continue;
-                }
-                if session.cancel_stale_dialogs().await.is_err() {
+                if session
+                    .cancel_stale_dialogs_when(|| lock_idle_activity(state, &id, timeout))
+                    .await
+                    .is_err()
+                {
                     // Back off when the cancellation itself could not be
                     // delivered; retrying every tick against a broken native
                     // host would just spin.
@@ -192,7 +211,7 @@ pub(super) async fn metadata(
             }
         }
         if request.archived == Some(true) {
-            if let Err(error) = idle_close(&owner, &id).await {
+            if let Err(error) = idle_close(&owner, &id, None).await {
                 return error;
             }
         }
@@ -303,7 +322,7 @@ pub(super) async fn bulk_metadata(
                 .cloned()
                 .collect();
             for id in close_ids {
-                if let Err(error) = idle_close(&owner, &id).await {
+                if let Err(error) = idle_close(&owner, &id, None).await {
                     skipped_ids.insert(id.clone());
                     skipped.push(bulk_skip(&id, error));
                 }
@@ -389,7 +408,7 @@ async fn delete_owned(state: &Service, id: String) -> ServiceReply {
             )
                 .into_reply();
         }
-        if let Err(error) = idle_close(state, &id).await {
+        if let Err(error) = idle_close(state, &id, None).await {
             return error.into_reply();
         }
         // Normally publication remembers every live host. Retain the legacy

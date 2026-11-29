@@ -363,6 +363,104 @@ async fn idle_reaper_closes_expired_host_but_keeps_saved_session() {
 }
 
 #[tokio::test]
+async fn idle_reaper_keeps_a_session_touched_during_native_idle_proof() {
+    let f = Fixture::new().await;
+    let (host, events, peer) = f.connect().await;
+    let mut lines = BufReader::new(peer).lines();
+    f.service
+        .session_activity
+        .write()
+        .await
+        .insert(f.id.clone(), Instant::now() - Duration::from_secs(60));
+    let reaper = tokio::spawn({
+        let service = f.service.clone();
+        async move { service.reap_idle_sessions(Duration::from_secs(30)).await }
+    });
+    let state: Value =
+        serde_json::from_str(&bounded(lines.next_line()).await.unwrap().unwrap()).unwrap();
+    assert_eq!(state["type"], "get_state");
+    respond(
+        &events,
+        &state,
+        json!({"activeOperation":null,"queue":{"steering":[],"followUp":[]}}),
+    );
+    let history: Value =
+        serde_json::from_str(&bounded(lines.next_line()).await.unwrap().unwrap()).unwrap();
+    assert_eq!(history["type"], "get_history");
+    assert_eq!(history["limit"], 1);
+    f.service.touch_session(&f.id).await;
+    respond(&events, &history, json!({"openOperations":[]}));
+    bounded(reaper).await.unwrap();
+
+    assert!(!*host.closed_receiver().borrow());
+    assert!(f.service.live_session(&f.id).await.is_some());
+    drop(lines);
+    f.finish().await;
+}
+
+#[tokio::test]
+async fn idle_reaper_yields_lifecycle_to_requests_between_hosts() {
+    let a = Fixture::new().await;
+    let b = Fixture::new().await;
+    let (_, a_events, a_peer) = a.connect().await;
+    let (b_host, b_events, b_peer) = b.connect().await;
+    a.service.test_register_host(&b.id, b_host).await;
+    {
+        let mut activity = a.service.session_activity.write().await;
+        let expired = Instant::now() - Duration::from_secs(60);
+        activity.insert(a.id.clone(), expired);
+        activity.insert(b.id.clone(), expired);
+    }
+    let reaper = tokio::spawn({
+        let service = a.service.clone();
+        async move { service.reap_idle_sessions(Duration::from_secs(30)).await }
+    });
+    let mut a_lines = BufReader::new(a_peer).lines();
+    let mut b_lines = BufReader::new(b_peer).lines();
+    let (line, a_first) = bounded(async {
+        tokio::select! {
+            line = a_lines.next_line() => (line, true),
+            line = b_lines.next_line() => (line, false),
+        }
+    })
+    .await;
+    let (first, second, events) = if a_first {
+        (&mut a_lines, &mut b_lines, &a_events)
+    } else {
+        (&mut b_lines, &mut a_lines, &b_events)
+    };
+    let state: Value = serde_json::from_str(&line.unwrap().unwrap()).unwrap();
+    assert_eq!(state["type"], "get_state");
+    // Queue an ordinary lifecycle caller during the first host's idle proof.
+    let service = a.service.clone();
+    let lifecycle = service.session_lifecycle.lock();
+    tokio::pin!(lifecycle);
+    assert!(futures_util::poll!(&mut lifecycle).is_pending());
+    respond(
+        events,
+        &state,
+        json!({"activeOperation":null,"queue":{"steering":[],"followUp":[]}}),
+    );
+    let history: Value =
+        serde_json::from_str(&bounded(first.next_line()).await.unwrap().unwrap()).unwrap();
+    assert_eq!(history["type"], "get_history");
+    respond(events, &history, json!({"openOperations":[]}));
+    let guard = bounded(async {
+        tokio::select! {
+            guard = &mut lifecycle => guard,
+            line = second.next_line() => panic!("reaper probed another host before queued work: {line:?}"),
+        }
+    })
+    .await;
+    bounded(reaper).await.unwrap();
+    drop(guard);
+    drop(a_lines);
+    drop(b_lines);
+    a.finish().await;
+    b.finish().await;
+}
+
+#[tokio::test]
 async fn idle_reaper_cancels_stale_dialogs_without_interrupting_running_sessions() {
     let f = Fixture::new().await;
     let (host, events, peer) = f.connect().await;
@@ -423,6 +521,88 @@ async fn idle_reaper_cancels_stale_dialogs_without_interrupting_running_sessions
         "a running session must not receive a cancellation"
     );
 
+    drop(lines);
+    f.finish().await;
+}
+
+#[tokio::test]
+async fn idle_reaper_leaves_dialog_open_when_a_request_arrives_during_the_probe() {
+    let f = Fixture::new().await;
+    let (host, events, peer) = f.connect().await;
+    let mut lines = BufReader::new(peer).lines();
+    f.service
+        .session_activity
+        .write()
+        .await
+        .insert(f.id.clone(), Instant::now() - Duration::from_secs(60));
+    let reaper = tokio::spawn({
+        let service = f.service.clone();
+        async move { service.reap_idle_sessions(Duration::from_secs(30)).await }
+    });
+    let probe: Value =
+        serde_json::from_str(&bounded(lines.next_line()).await.unwrap().unwrap()).unwrap();
+    assert_eq!(probe["type"], "get_state");
+    events
+        .send_projected(json!({"type":"ui_dialog_request","requestId":"new-dialog"}))
+        .await;
+    bounded(f.service.touch_session(&f.id)).await;
+    respond(&events, &probe, json!({"activeOperation":{"id":"run"}}));
+    bounded(async {
+        tokio::select! {
+            biased;
+            line = lines.next_line() => panic!("unexpected cancellation: {line:?}"),
+            result = reaper => result.unwrap(),
+        }
+    })
+    .await;
+    assert_eq!(
+        host.snapshot().await.pending_dialogs[0]["requestId"],
+        "new-dialog"
+    );
+    drop(lines);
+    f.finish().await;
+}
+
+#[tokio::test]
+async fn idle_reaper_rechecks_activity_between_dialog_cancellations() {
+    let f = Fixture::new().await;
+    let (host, events, peer) = f.connect().await;
+    let mut lines = BufReader::new(peer).lines();
+    for id in ["first", "second"] {
+        events
+            .send_projected(json!({"type":"ui_dialog_request","requestId":id}))
+            .await;
+    }
+    f.service
+        .session_activity
+        .write()
+        .await
+        .insert(f.id.clone(), Instant::now() - Duration::from_secs(60));
+    let reaper = tokio::spawn({
+        let service = f.service.clone();
+        async move { service.reap_idle_sessions(Duration::from_secs(30)).await }
+    });
+    let first: Value =
+        serde_json::from_str(&bounded(lines.next_line()).await.unwrap().unwrap()).unwrap();
+    assert_eq!(first["type"], "ui_dialog_response");
+    assert_eq!(first["requestId"], "first");
+    assert_eq!(first["cancelled"], true);
+    bounded(f.service.touch_session(&f.id)).await;
+    events
+        .send_projected(json!({"type":"ui_dialog_closed","requestId":"first"}))
+        .await;
+    respond(&events, &first, json!({}));
+    bounded(async {
+        tokio::select! {
+            biased;
+            line = lines.next_line() => panic!("unexpected second cancellation: {line:?}"),
+            result = reaper => result.unwrap(),
+        }
+    })
+    .await;
+    let snapshot = host.snapshot().await;
+    assert_eq!(snapshot.pending_dialogs.len(), 1);
+    assert_eq!(snapshot.pending_dialogs[0]["requestId"], "second");
     drop(lines);
     f.finish().await;
 }

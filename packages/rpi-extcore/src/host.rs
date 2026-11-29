@@ -143,7 +143,7 @@ impl FileIOCommands {
             biased;
             _ = closed.wait_for(|v| *v) => return,
             _ = cancel.cancelled() => return,
-            result = dispatch_inner(&self.commands, &self.pending, value, Duration::from_secs(5), None, Some(cancel.clone()), None) => result,
+            result = dispatch_inner(&self.commands, &self.pending, value, Duration::from_secs(5), Some(CommandControl::FileIO(cancel.clone())), None) => result,
         };
         if !cancel.is_cancelled()
             && !result.is_ok_and(|r| r["success"] == true && r["data"]["accepted"].is_boolean())
@@ -185,18 +185,47 @@ async fn dispatch_control(
     timeout: Duration,
     control: Option<rpi_mcp_core::Control>,
 ) -> Result<Value, String> {
-    dispatch_inner(commands, pending, value, timeout, control, None, None).await
+    dispatch_inner(
+        commands,
+        pending,
+        value,
+        timeout,
+        control.map(CommandControl::Tools),
+        None,
+    )
+    .await
 }
 
 async fn dispatch_inner(
     commands: &mpsc::Sender<Outbound>,
     pending: &Pending,
-    mut value: Value,
+    value: Value,
     timeout: Duration,
-    control: Option<rpi_mcp_core::Control>,
-    file_cancel: Option<crate::file_io::FileIOCancellation>,
+    control: Option<CommandControl>,
     execution_state: Option<Arc<StdMutex<ExecutionAdmission>>>,
 ) -> Result<Value, String> {
+    dispatch_when(
+        commands,
+        pending,
+        value,
+        timeout,
+        control,
+        execution_state,
+        std::future::ready(Some(())),
+    )
+    .await?
+    .ok_or_else(|| "native rpi command admission was declined".into())
+}
+
+async fn dispatch_when<G>(
+    commands: &mpsc::Sender<Outbound>,
+    pending: &Pending,
+    mut value: Value,
+    timeout: Duration,
+    control: Option<CommandControl>,
+    execution_state: Option<Arc<StdMutex<ExecutionAdmission>>>,
+    admission: impl std::future::Future<Output = Option<G>>,
+) -> Result<Option<Value>, String> {
     let original_id = value.get("id").cloned();
     let id = uuid::Uuid::new_v4().to_string();
     value["id"] = json!(id);
@@ -221,30 +250,38 @@ async fn dispatch_inner(
         id: id.clone(),
         pending: pending.clone(),
     };
-    let mut response = tokio::time::timeout(timeout, async {
-        commands
-            .send(Outbound {
-                value,
-                pending_id: Some(id),
-                control: control
-                    .map(CommandControl::Tools)
-                    .or_else(|| file_cancel.map(CommandControl::FileIO))
-                    .or_else(|| execution.clone().map(CommandControl::Execution)),
-            })
+    let response = tokio::time::timeout(timeout, async {
+        let permit = commands
+            .reserve()
             .await
             .map_err(|_| "native rpi host command channel closed".to_string())?;
+        // Check policy after waiting for queue capacity. Commit the command
+        // under the guard, then release it before awaiting the native reply.
+        let Some(guard) = admission.await else {
+            return Ok(None);
+        };
+        permit.send(Outbound {
+            value,
+            pending_id: Some(id),
+            control: control.or_else(|| execution.clone().map(CommandControl::Execution)),
+        });
+        drop(guard);
         receive
             .await
             .map_err(|_| "native rpi host response channel closed".to_string())?
+            .map(Some)
     })
     .await
     .map_err(|_| "native rpi host response timed out".to_string())??;
+    let Some(mut response) = response else {
+        return Ok(None);
+    };
     if let Some(id) = original_id {
         response["id"] = id;
     } else if let Some(object) = response.as_object_mut() {
         object.remove("id");
     }
-    Ok(response)
+    Ok(Some(response))
 }
 
 async fn write_commands(
@@ -1726,8 +1763,19 @@ impl HostSession {
     /// Callers that must survive request cancellation should retain their task;
     /// this method does not create a second request-lifetime wrapper.
     pub async fn shutdown_if_idle(&self) -> Result<(), IdleCloseError> {
+        self.shutdown_if_idle_when(std::future::ready(Some(())))
+            .await
+            .map(|_| ())
+    }
+
+    /// After native probing, obtain the caller's guard for committing an idle
+    /// close. A refused guard leaves a live host open and returns false.
+    pub(crate) async fn shutdown_if_idle_when<G>(
+        &self,
+        close_guard: impl std::future::Future<Output = Option<G>>,
+    ) -> Result<bool, IdleCloseError> {
         if *self.runtime.closed_signal.borrow() {
-            return self.shutdown_idle_child().await;
+            return self.shutdown_idle_child().await.map(|()| true);
         }
         let _admission = self
             .admission_gate
@@ -1736,14 +1784,14 @@ impl HostSession {
             .map_err(|_| IdleCloseError::Busy)?;
         // Closure can race acquisition. Closed sessions need no idle proof.
         if *self.runtime.closed_signal.borrow() {
-            return self.shutdown_idle_child().await;
+            return self.shutdown_idle_child().await.map(|()| true);
         }
         let _run = self.try_run_lease().map_err(|_| IdleCloseError::Busy)?;
-        self.check_idle_projection().await?;
+        drop(self.idle_projection().await?);
 
         // Do not call send(): we already own exclusive admission. The closed
         // signal still cancels these bounded, directly dispatched probes.
-        let state = self.idle_close_probe("get_state").await?;
+        let state = self.idle_close_probe("get_state", json!({})).await?;
         match state.get("activeOperation") {
             Some(Value::Null) => {}
             Some(_) => return Err(IdleCloseError::Busy),
@@ -1766,7 +1814,10 @@ impl HostSession {
             }
         }
         if self.supports_command("get_history") {
-            let history = self.idle_close_probe("get_history").await?;
+            // Only the separately reported openOperations are needed here.
+            let history = self
+                .idle_close_probe("get_history", json!({"limit":1}))
+                .await?;
             let operations = history["openOperations"].as_array().ok_or_else(|| {
                 IdleCloseError::Unavailable("get_history omitted openOperations array".into())
             })?;
@@ -1774,18 +1825,24 @@ impl HostSession {
                 return Err(IdleCloseError::Busy);
             }
         }
-        // Native events can update projection while the probes are in flight.
-        self.check_idle_projection().await?;
-        // This is permanent for all existing Arcs, including senders waiting
-        // for the admission read lock. stop() intentionally bypasses admission.
-        self.runtime.closed_signal.send_replace(true);
-        self.shutdown_idle_child().await
+        let Some(close_guard) = close_guard.await else {
+            return Ok(false);
+        };
+        // Keep the projection and activity stable through the close decision.
+        {
+            let state = self.idle_projection().await?;
+            // Existing senders waiting for admission now see a closed host.
+            self.runtime.closed_signal.send_replace(true);
+            drop(state);
+        }
+        drop(close_guard);
+        self.shutdown_idle_child().await.map(|()| true)
     }
 
     /// Cancel projected dialogs that nobody has answered for longer than the
     /// idle budget. This is the graceful counterpart to `shutdown_if_idle`:
     /// a pending `ask_user` (or permission gate) keeps the native run lease and
-    /// the host process alive forever, and `check_idle_projection` deliberately
+    /// the host process alive, and `idle_projection` deliberately
     /// refuses to retire such a session. Sending the ordinary cancellation
     /// lets the plugin's `poll` observe `cancelled`, settle the tool call and
     /// return the run to `ready`, after which the normal idle reaper can close
@@ -1795,6 +1852,19 @@ impl HostSession {
     /// with projected dialogs are touched; `running` sessions are never
     /// interrupted.
     pub async fn cancel_stale_dialogs(&self) -> Result<usize, String> {
+        self.cancel_stale_dialogs_when(|| std::future::ready(Some(())))
+            .await
+    }
+
+    /// Check the caller's idle guard for each cancellation when it is ready
+    /// to enter the writer queue.
+    pub(crate) async fn cancel_stale_dialogs_when<G, F>(
+        &self,
+        still_stale: impl Fn() -> F,
+    ) -> Result<usize, String>
+    where
+        F: std::future::Future<Output = Option<G>>,
+    {
         let snapshot = self.snapshot().await;
         if snapshot.status != "awaiting_input" || snapshot.pending_dialogs.is_empty() {
             return Ok(0);
@@ -1807,30 +1877,44 @@ impl HostSession {
             if request_id.trim().is_empty() {
                 continue;
             }
-            // `command` uses the normal admission path, so an in-flight
-            // request or a closing host is respected rather than bypassed.
-            match self
-                .command(
-                    "ui_dialog_response",
-                    json!({"requestId": request_id, "cancelled": true}),
+            let _admission = self.admission_gate.read().await;
+            let admission = async {
+                let activity = still_stale().await?;
+                let state = self.runtime.state.read().await;
+                let pending = state.status == "awaiting_input"
+                    && state
+                        .pending_dialogs
+                        .iter()
+                        .any(|dialog| dialog["requestId"].as_str() == Some(request_id));
+                pending.then_some((activity, state))
+            };
+            let Some(response) = self
+                .send_unadmitted_when(
+                    json!({"type":"ui_dialog_response","requestId":request_id,"cancelled":true}),
                     Duration::from_secs(15),
+                    admission,
                 )
-                .await
-            {
-                Ok(_) => cancelled += 1,
-                // A dialog answered or closed between the snapshot and this
-                // command can surface as a native rejection; back off so the
-                // reaper re-checks the projection on its next pass.
-                Err(error) => return Err(error),
+                .await?
+            else {
+                continue;
+            };
+            if response["success"] != true {
+                return Err(format!(
+                    "ui_dialog_response: {}",
+                    response["error"].as_str().unwrap_or("invalid RPC response")
+                ));
             }
+            cancelled += 1;
         }
         Ok(cancelled)
     }
 
-    async fn check_idle_projection(&self) -> Result<(), IdleCloseError> {
-        let snapshot = self.snapshot().await;
-        if !snapshot.pending_dialogs.is_empty()
-            || matches!(snapshot.status.as_str(), "running" | "awaiting_input")
+    async fn idle_projection(
+        &self,
+    ) -> Result<tokio::sync::RwLockReadGuard<'_, HostState>, IdleCloseError> {
+        let state = self.runtime.state.read().await;
+        if !state.pending_dialogs.is_empty()
+            || matches!(state.status.as_str(), "running" | "awaiting_input")
             || self
                 .runtime
                 .execution
@@ -1840,18 +1924,23 @@ impl HostSession {
         {
             return Err(IdleCloseError::Busy);
         }
-        if snapshot.status != "ready" {
+        if state.status != "ready" {
             return Err(IdleCloseError::Unavailable(format!(
                 "session status is {}",
-                snapshot.status
+                state.status
             )));
         }
-        Ok(())
+        Ok(state)
     }
 
-    async fn idle_close_probe(&self, command: &str) -> Result<Value, IdleCloseError> {
-        let reply = self
-            .send_unadmitted(json!({"type":command}), Duration::from_secs(15))
+    async fn idle_close_probe(
+        &self,
+        command: &str,
+        mut request: Value,
+    ) -> Result<Value, IdleCloseError> {
+        request["type"] = json!(command);
+        let mut reply = self
+            .send_unadmitted(request, Duration::from_secs(15))
             .await
             .map_err(IdleCloseError::Unavailable)?;
         if reply["success"] != true || !reply["data"].is_object() {
@@ -1859,7 +1948,7 @@ impl HostSession {
                 "{command} returned unsuccessful or invalid state"
             )));
         }
-        Ok(reply["data"].clone())
+        Ok(reply["data"].take())
     }
 
     async fn shutdown_idle_child(&self) -> Result<(), IdleCloseError> {
@@ -2003,12 +2092,23 @@ impl HostSession {
     }
 
     async fn send_unadmitted(&self, value: Value, timeout: Duration) -> Result<Value, String> {
+        self.send_unadmitted_when(value, timeout, std::future::ready(Some(())))
+            .await?
+            .ok_or_else(|| "native rpi command admission was declined".into())
+    }
+
+    async fn send_unadmitted_when<G>(
+        &self,
+        value: Value,
+        timeout: Duration,
+        admission: impl std::future::Future<Output = Option<G>>,
+    ) -> Result<Option<Value>, String> {
         let mut closed = self.runtime.closed_signal.subscribe();
         self.ensure_running().await?;
         tokio::select! {
             biased;
             _ = closed.wait_for(|closed| *closed) => Err("native rpi host closed".into()),
-            response = dispatch_inner(&self.commands, &self.runtime.pending, value, timeout, None, None, Some(self.runtime.execution.clone())) => response,
+            response = dispatch_when(&self.commands, &self.runtime.pending, value, timeout, None, Some(self.runtime.execution.clone()), admission) => response,
         }
     }
 
@@ -2842,6 +2942,38 @@ mod tests {
                 _ => assert!(response.get("id").is_none()),
             }
         }
+        assert!(pending.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn queue_admission_checks_after_capacity_and_releases_a_declined_request() {
+        let (commands, mut outbound) = mpsc::channel(1);
+        let pending: Pending = Arc::new(StdMutex::new(HashMap::new()));
+        commands
+            .send(Outbound {
+                value: json!({"type":"get_state"}),
+                pending_id: None,
+                control: None,
+            })
+            .await
+            .unwrap();
+        let still_idle = std::cell::Cell::new(true);
+        let request = dispatch_when(
+            &commands,
+            &pending,
+            json!({"type":"ui_dialog_response","cancelled":true}),
+            Duration::from_secs(1),
+            None,
+            None,
+            async { still_idle.get().then_some(()) },
+        );
+        tokio::pin!(request);
+        assert!(futures_util::poll!(&mut request).is_pending());
+        still_idle.set(false);
+        outbound.recv().await.unwrap();
+
+        assert_eq!(request.await.unwrap(), None);
+        assert_eq!(commands.capacity(), 1);
         assert!(pending.lock().unwrap().is_empty());
     }
 
