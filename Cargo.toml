@@ -21,6 +21,7 @@ members = [
     "packages/rpi-webfetch",
     "packages/rpi-edit-diagnostics",
     "packages/rpi-im-message",
+    "packages/rpi-mess",
     "packages/rpi-office",
     "packages/rpi-server",
     "packages/rpi-acp",

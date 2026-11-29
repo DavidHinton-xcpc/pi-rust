@@ -1,0 +1,50 @@
+[package]
+name = "rpi-mess"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "Self-hosted group chat for rpi users and agents"
+readme = "README.md"
+
+[package.metadata.rpi.prebuilt]
+supported-targets = [
+    "x86_64-pc-windows-msvc",
+    "x86_64-unknown-linux-gnu",
+    "aarch64-unknown-linux-gnu",
+    "x86_64-unknown-linux-musl",
+    "x86_64-apple-darwin",
+    "aarch64-apple-darwin",
+]
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+async-stream = "0.3"
+axum = "0.8.9"
+clap = { version = "4", features = ["derive"] }
+eventsource-stream = "0.2"
+fs2 = "0.4"
+futures-util = "0.3"
+reqwest = { workspace = true, features = ["stream"] }
+rpi-extcore = { path = "../rpi-extcore", version = "0.2.19" }
+rpi-node = { path = "../rpi-node", version = "0.1.1" }
+rpi-node-core = { path = "../rpi-node-core", version = "0.1.1" }
+rpi-plugin-sdk.workspace = true
+rusqlite = { version = "0.31", features = ["backup", "bundled"] }
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+tempfile = "3"
+tokio = { workspace = true, features = ["fs", "io-util", "macros", "net", "process", "signal"] }
+url = { workspace = true, features = ["serde"] }
+uuid = { version = "1", features = ["v4", "serde"] }
+
+[dev-dependencies]
+tower = { version = "0.5", features = ["util"] }
+
+[lints]
+workspace = true

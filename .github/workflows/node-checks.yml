@@ -5,6 +5,7 @@ on:
     paths:
       - 'packages/rpi-node-core/**'
       - 'packages/rpi-node/**'
+      - 'packages/rpi-mess/**'
       - 'packages/rpi-httpcore/**'
       - 'docs/architecture/node-core.md'
       - 'Cargo.toml'
@@ -37,12 +38,12 @@ jobs:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
       - name: Check formatting
-        run: cargo fmt --check -p rpi-node-core -p rpi-node -p rpi-httpcore
+        run: cargo fmt --check -p rpi-node-core -p rpi-node -p rpi-mess -p rpi-httpcore
       - name: Test node contracts and host
-        run: cargo test --locked -p rpi-node-core -p rpi-node
+        run: cargo test --locked -p rpi-node-core -p rpi-node -p rpi-mess
       - name: Test HTTP discovery integration
         run: cargo test --locked -p rpi-httpcore --lib node
       - name: Check all affected packages
-        run: cargo check --locked -p rpi-node-core -p rpi-node -p rpi-httpcore
+        run: cargo check --locked -p rpi-node-core -p rpi-node -p rpi-mess -p rpi-httpcore
       - name: Strict node Clippy
-        run: cargo clippy --locked -p rpi-node-core -p rpi-node -p rpi-httpcore --no-deps -- -D warnings
+        run: cargo clippy --locked -p rpi-node-core -p rpi-node -p rpi-mess -p rpi-httpcore --no-deps -- -D warnings
