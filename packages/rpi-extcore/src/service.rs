@@ -269,7 +269,7 @@ impl Service {
     /// as `None`; callers then simply omit the field.
     pub async fn host_version(&self) -> Option<String> {
         self.host_version
-            .get_or_init(|| async { probe_host_version(&self.config.rpi_bin).await })
+            .get_or_init(|| probe_host_version(&self.config.rpi_bin, HOST_VERSION_TIMEOUT))
             .await
             .clone()
     }
@@ -1734,9 +1734,8 @@ pub async fn snapshot_with_options(
                     .cloned()
             })
     });
-    let events = session.history(Some(start)).await;
-    let last_seq = events.last().map(|event| event.seq).unwrap_or(start);
-    if replay_gap(Some(start), events.first().map(|event| event.seq), last_seq) {
+    let (last_seq, gap, events) = session.buffered_replay(Some(start)).await;
+    if gap {
         return (
             ReplyKind::Conflict,
             json!({
@@ -1747,9 +1746,9 @@ pub async fn snapshot_with_options(
             .into_reply();
     }
     let events = events
-        .iter()
+        .into_iter()
         .map(|event| {
-            let mut value = event.value.clone();
+            let mut value = event.value;
             crate::timing::refresh_event(&mut value);
             json!({"seq": event.seq, "event": value})
         })
@@ -1796,19 +1795,29 @@ pub fn replay_gap(after: Option<u64>, first: Option<u64>, latest: u64) -> bool {
 /// A version probe must answer quickly: a hung or scripted binary cannot stall
 /// the capabilities response longer than this.
 const HOST_VERSION_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+const HOST_VERSION_OUTPUT_LIMIT: usize = 16 * 1024;
 
-async fn probe_host_version(bin: &std::path::Path) -> Option<String> {
-    let output = tokio::time::timeout(
-        HOST_VERSION_TIMEOUT,
-        tokio::process::Command::new(bin).arg("--version").output(),
-    )
+async fn probe_host_version(bin: &std::path::Path, budget: Duration) -> Option<String> {
+    let cwd = std::env::current_dir().ok()?;
+    let bin = bin.to_owned();
+    // The blocking owner retains the native process and its cleanup even if
+    // the request waiting for the probe is dropped.
+    tokio::task::spawn_blocking(move || {
+        let (ok, stdout, _) = crate::resources::local::invoke(
+            &bin,
+            &cwd,
+            &["--version".into()],
+            HOST_VERSION_OUTPUT_LIMIT,
+            budget,
+        )
+        .ok()?;
+        if !ok {
+            return None;
+        }
+        parse_host_version(&String::from_utf8_lossy(&stdout))
+    })
     .await
     .ok()?
-    .ok()?;
-    if !output.status.success() {
-        return None;
-    }
-    parse_host_version(&String::from_utf8_lossy(&output.stdout))
 }
 
 /// `rpi 0.24.0` becomes `0.24.0`. Only the first non-empty line counts, and the
@@ -1871,11 +1880,50 @@ mod tests {
             path
         };
         let good = script("rpi-good", "#!/bin/sh\nprintf 'rpi 9.9.9\\n'\n");
-        assert_eq!(probe_host_version(&good).await, Some("9.9.9".to_string()));
+        assert_eq!(
+            probe_host_version(&good, HOST_VERSION_TIMEOUT).await,
+            Some("9.9.9".to_string())
+        );
         let failing = script("rpi-failing", "#!/bin/sh\nexit 3\n");
-        assert_eq!(probe_host_version(&failing).await, None);
-        assert_eq!(probe_host_version(&root.join("missing")).await, None);
+        assert_eq!(
+            probe_host_version(&failing, HOST_VERSION_TIMEOUT).await,
+            None
+        );
+        let oversized = script(
+            "rpi-oversized",
+            "#!/bin/sh\nprintf 'rpi 9.9.9\\n'\ndd if=/dev/zero bs=1024 count=32 2>/dev/null\n",
+        );
+        assert_eq!(
+            probe_host_version(&oversized, HOST_VERSION_TIMEOUT).await,
+            None
+        );
+        assert_eq!(
+            probe_host_version(&root.join("missing"), HOST_VERSION_TIMEOUT).await,
+            None
+        );
+        let stalled = script(
+            "rpi-stalled",
+            "#!/bin/sh\nprintf '%s\\n' \"$$\" > \"$0.pid\"\nexec sleep 30\n",
+        );
+        assert_eq!(
+            probe_host_version(&stalled, Duration::from_secs(2)).await,
+            None
+        );
+        let pid = std::fs::read_to_string(root.join("rpi-stalled.pid")).unwrap();
+        let signal = |flag: &str| {
+            std::process::Command::new("kill")
+                .args([flag, pid.trim()])
+                .stderr(std::process::Stdio::null())
+                .status()
+                .unwrap()
+                .success()
+        };
+        let still_running = signal("-0");
+        if still_running {
+            signal("-KILL");
+        }
         let _ = std::fs::remove_dir_all(&root);
+        assert!(!still_running, "timed-out version probe survived cleanup");
     }
 
     #[tokio::test]

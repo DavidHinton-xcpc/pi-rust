@@ -160,7 +160,10 @@ Partially completed deletion retains its original persisted manifest and exposes
 `session_deleting`; explicit DELETE retries use the same fingerprints, including
 after restart, and accept captured files already removed. Changed files are never
 silently adopted. No automatic background deletion is started on registry load.
-Retained cleanup owners survive caller cancellation and have bounded admission.
+Single-session metadata, bulk metadata and deletion share a limit of 16
+retained workers, including workers waiting for the lifecycle lock. When the
+limit is reached, the request returns `session_retirement_capacity` before
+making changes. Admitted workers retain ownership through caller cancellation.
 These checks protect ordinary ownership and filesystem races, not a hostile
 concurrent-filesystem sandbox. Native transcripts remain native-owned; core only
 validates and removes precisely authorized files for this explicit operation.

@@ -52,14 +52,7 @@ pub struct Subscription {
 impl Subscription {
     pub async fn new(session: &crate::host::HostSession, after: Option<u64>) -> Self {
         let receiver = session.subscribe();
-        let retained = session.history(None).await;
-        let latest = session.snapshot().await.last_seq;
-        let gap =
-            crate::service::replay_gap(after, retained.first().map(|event| event.seq), latest);
-        let replay = retained
-            .into_iter()
-            .filter(|event| after.map_or(true, |after| event.seq > after))
-            .collect();
+        let (_, gap, replay) = session.buffered_replay(after).await;
         Self {
             ready: session.ready(),
             replay,

@@ -134,6 +134,7 @@ Responses 请求体与 reasoning 映射、SSE 增量（文本 / 思考 / 工具�
 凭据与账号脱敏、生命周期与多账号隔离；运行方式：
 
 ```sh
+cargo build -p rpi-providers --locked
 cargo test -p rpi-providers --test codex
 cargo test -p rpi-providers --lib codex
 ```
@@ -144,6 +145,7 @@ cargo test -p rpi-providers --lib codex
 项目绑定与重启后的流式请求、Gemini SSE 增量、取消、HTTP 错误、生命周期与凭据隔离；运行方式与其他供应商相同：
 
 ```sh
+cargo build -p rpi-providers --locked
 cargo test -p rpi-providers --test antigravity
 cargo test -p rpi-providers --lib antigravity
 ```

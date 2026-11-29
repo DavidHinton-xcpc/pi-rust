@@ -817,6 +817,16 @@ async fn retained_retirement_owners_are_bounded_without_mutation() {
     ))
     .await;
     assert_eq!(archive.1["code"], "session_retirement_capacity");
+    let bulk = bounded(bulk_session_metadata(
+        &f.service,
+        BulkMetadataRequest {
+            session_ids: vec![f.id.clone()],
+            patch: metadata(Some(true)),
+        },
+    ))
+    .await;
+    assert_eq!(bulk.0, ReplyKind::Conflict);
+    assert_eq!(bulk.1["code"], "session_retirement_capacity");
     let delete = bounded(delete_session(&f.service, f.id.clone())).await;
     assert_eq!(delete.value["code"], "session_retirement_capacity");
     assert!(f.service.registry.read().await.get(&f.id).is_some());

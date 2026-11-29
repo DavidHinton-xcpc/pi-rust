@@ -2688,7 +2688,6 @@ dependencies = [
 name = "rpi-http"
 version = "0.2.8"
 dependencies = [
- "axum",
  "rpi-httpcore",
  "rpi-plugin-sdk",
  "serde_json",
@@ -3025,7 +3024,6 @@ name = "rpi-web"
 version = "0.1.99"
 dependencies = [
  "axum",
- "rpi-extcore",
  "rpi-httpcore",
  "rpi-plugin-sdk",
  "serde",

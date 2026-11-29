@@ -39,6 +39,13 @@ fn owner_error() -> (ReplyKind, Value) {
     )
 }
 
+fn retirement_permit(state: &Service) -> ServiceResult<tokio::sync::OwnedSemaphorePermit> {
+    state.retirement_workers.clone().try_acquire_owned().map_err(|_| (
+        ReplyKind::Conflict,
+        json!({"error":"Session retirement is at capacity; try again later", "code":"session_retirement_capacity"}),
+    ))
+}
+
 async fn idle_close(state: &Service, id: &str) -> ServiceResult<()> {
     let session = state.sessions.read().await.get(id).cloned();
     if let Some(session) = session {
@@ -164,14 +171,9 @@ pub(super) async fn metadata(
             }
         };
     }
-    let permit = match state.retirement_workers.clone().try_acquire_owned() {
+    let permit = match retirement_permit(state) {
         Ok(permit) => permit,
-        Err(_) => {
-            return (
-                ReplyKind::Conflict,
-                json!({"error":"Session retirement is at capacity; try again later", "code":"session_retirement_capacity"}),
-            )
-        }
+        Err(error) => return error,
     };
     let owner = state.clone();
     tokio::spawn(async move {
@@ -258,10 +260,15 @@ pub(super) async fn bulk_metadata(
             }
         };
     }
+    let permit = match retirement_permit(state) {
+        Ok(permit) => permit,
+        Err(error) => return error,
+    };
     let owner = state.clone();
     let ids = request.session_ids;
     let patch = request.patch;
     tokio::spawn(async move {
+        let _permit = permit;
         let _lifecycle = owner.session_lifecycle.lock().await;
         if owner.closing.load(std::sync::atomic::Ordering::Acquire) {
             return owner_error();
@@ -349,9 +356,9 @@ pub(super) async fn bulk_metadata(
 }
 
 pub(super) async fn delete(state: &Service, id: String) -> ServiceReply {
-    let permit = match state.retirement_workers.clone().try_acquire_owned() {
+    let permit = match retirement_permit(state) {
         Ok(permit) => permit,
-        Err(_) => return (ReplyKind::Conflict, json!({"error":"Session retirement is at capacity; try again later", "code":"session_retirement_capacity"})).into_reply(),
+        Err(error) => return error.into_reply(),
     };
     let owner = state.clone();
     tokio::spawn(async move {

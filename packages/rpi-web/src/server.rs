@@ -43,7 +43,7 @@ impl Default for AppConfig {
             allowed_hosts: None,
             session_dir: None,
             local_host_socket: None,
-            registry: rpi_extcore::registry::default_path(),
+            registry: rpi_httpcore::config::default_registry_path(),
             session_timeout_seconds: Some(30 * 60),
         }
     }

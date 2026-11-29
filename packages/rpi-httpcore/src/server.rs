@@ -39,9 +39,8 @@ pub struct Listening {
 pub async fn run(
     config: crate::config::AppConfig,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-    serve_until(
+    serve_headless_until(
         config,
-        Router::new(),
         |info| println!("rpi HTTP API listening on {}", info.address),
         async {
             let _ = tokio::signal::ctrl_c().await;
@@ -49,6 +48,16 @@ pub async fn run(
     )
     .await
 }
+
+/// Serve the API independently of any frontend or plugin lifecycle.
+pub async fn serve_headless_until(
+    config: crate::config::AppConfig,
+    on_listen: impl FnOnce(Listening),
+    stop: impl std::future::Future<Output = ()> + Send + 'static,
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    serve_until(config, Router::new(), on_listen, stop).await
+}
+
 pub async fn serve_until(
     config: crate::config::AppConfig,
     frontend: Router,

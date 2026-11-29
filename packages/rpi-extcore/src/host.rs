@@ -1588,8 +1588,8 @@ impl HostSession {
         self.runtime.events.subscribe()
     }
 
-    /// Capture an event boundary after subscribing. Fail closed if publication
-    /// is in flight rather than sampling independently from state and history.
+    /// Capture an event boundary after subscribing. Check that the sequence
+    /// and retained history agree while publication is excluded.
     pub async fn history_boundary(&self) -> Result<u64, String> {
         let history = self.runtime.history.lock().await;
         let latest = self.runtime.seq.load(Ordering::SeqCst);
@@ -1605,12 +1605,23 @@ impl HostSession {
 
     /// Replayable projection of everything this session has emitted.
     pub async fn history(&self, after: Option<u64>) -> Vec<BufferedEvent> {
+        self.buffered_replay(after).await.2
+    }
+
+    /// Capture replay and its boundaries under one history guard. Clone only
+    /// the events that the caller can use.
+    pub(crate) async fn buffered_replay(
+        &self,
+        after: Option<u64>,
+    ) -> (u64, bool, Vec<BufferedEvent>) {
         let history = self.runtime.history.lock().await;
-        history
-            .iter()
-            .filter(|event| after.map_or(true, |after| event.seq > after))
-            .cloned()
-            .collect()
+        let latest = history.back().map_or(0, |event| event.seq);
+        let gap = crate::service::replay_gap(after, history.front().map(|event| event.seq), latest);
+        let first = after.map_or(0, |after| {
+            history.partition_point(|event| event.seq <= after)
+        });
+        let replay = history.range(first..).cloned().collect();
+        (latest, gap, replay)
     }
 
     /// Select bounded metadata without first cloning arbitrary message/tool bodies.
@@ -2147,9 +2158,13 @@ async fn publish_with_execution(
     mut value: Value,
     execution: Option<ExecutionProjection>,
 ) {
+    // Acquire both guards before changing the cursor or projection. A reader
+    // cancelled while waiting cannot leave a hole, and finalization cannot
+    // overtake an event that has already updated the projection.
+    let mut history = history.lock().await;
+    let mut state = state.write().await;
     let next = seq.fetch_add(1, Ordering::SeqCst) + 1;
     {
-        let mut state = state.write().await;
         state.live_message.project(&mut value);
         let kind = value["type"].as_str().unwrap_or("message");
         state.last_seq = next;
@@ -2230,13 +2245,10 @@ async fn publish_with_execution(
         }
     }
     let buffered = BufferedEvent { seq: next, value };
-    {
-        let mut history = history.lock().await;
-        if history.len() >= HISTORY_LIMIT {
-            history.pop_front();
-        }
-        history.push_back(buffered.clone());
+    if history.len() >= HISTORY_LIMIT {
+        history.pop_front();
     }
+    history.push_back(buffered.clone());
     let _ = events.send(buffered);
 }
 
@@ -2390,6 +2402,25 @@ mod tests {
         session.shutdown().await;
         drop(service);
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[tokio::test]
+    async fn cancelled_publication_does_not_advance_the_replay_cursor() {
+        let (stdin, _peer) = tokio::io::duplex(4096);
+        let (session, events) = HostSession::test_connection(stdin, 16);
+        let mut receiver = session.subscribe();
+        let history = session.runtime.history.lock().await;
+        {
+            let publication = events.send_projected(json!({"type":"host_error"}));
+            tokio::pin!(publication);
+            assert!(futures_util::poll!(&mut publication).is_pending());
+        }
+        drop(history);
+        assert_eq!(session.snapshot().await.last_seq, 0);
+        assert_eq!(session.history_boundary().await.unwrap(), 0);
+        events.send_projected(json!({"type":"host_closed"})).await;
+        assert_eq!(receiver.recv().await.unwrap().seq, 1);
+        assert_eq!(session.history(None).await[0].seq, 1);
     }
 
     #[tokio::test]
@@ -2585,19 +2616,18 @@ mod tests {
         assert!(session.worker.lock().await.is_some());
         assert!(!abort.is_finished());
 
-        // Delay the finalizer midway through publication, then cancel its caller.
+        // Delay publication by the retained finalizer, then cancel its caller.
         let history = session.runtime.history.lock().await;
         let mut projected = session.subscribe();
         let mut raw = session.subscribe_raw();
+        let mut closed = session.closed_receiver();
         let closing = session.clone();
         let caller = tokio::spawn(async move { closing.terminate().await });
-        tokio::time::timeout(Duration::from_secs(1), async {
-            while session.snapshot().await.status != "closed" {
-                tokio::task::yield_now().await;
-            }
-        })
-        .await
-        .unwrap();
+        tokio::time::timeout(Duration::from_secs(1), closed.wait_for(|closed| *closed))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_ne!(session.snapshot().await.status, "closed");
         caller.abort();
         let _ = caller.await;
         drop(history);

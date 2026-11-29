@@ -217,7 +217,7 @@ to use gated tools.
 
 ## Not implemented
 
-MCP prompts, sampling, elicitation and Streamable HTTP transport. Approval
+MCP prompts, sampling and elicitation. Approval
 requests are denied rather than bridged to the client.
 There is no `--mcp` HTTP listener, no credential bridging and no MCP-level
 authentication: the bridge inherits the native host's provider credentials and

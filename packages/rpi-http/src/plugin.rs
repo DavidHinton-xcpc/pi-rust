@@ -175,9 +175,8 @@ fn start_owner(token: usize) -> i32 {
             .enable_all()
             .build();
         let result = match runtime {
-            Ok(runtime) => runtime.block_on(rpi_httpcore::serve_until(
+            Ok(runtime) => runtime.block_on(rpi_httpcore::serve_headless_until(
                 config,
-                axum::Router::new(),
                 report,
                 async move {
                     if !*receiver.borrow_and_update() {

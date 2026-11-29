@@ -74,13 +74,14 @@ fi
 if [[ "${PACKAGES_ONLY:-0}" == "1" ]]; then
   : "${PACKAGE_RELEASES:?PACKAGE_RELEASES is required for package-only builds}"
 fi
-MUSL_PACKAGE_NAMES="$(python3 - "${PACKAGE_RELEASES:-[]}" "${PACKAGES_ONLY:-0}" <<'PY'
+MUSL_PACKAGE_NAMES="$(python3 - "${PACKAGE_RELEASES:-[]}" "${PACKAGES_ONLY:-0}" "$TARGET" <<'PY'
 import json
 import subprocess
 import sys
 
 selected = set(json.loads(sys.argv[1]))
 packages_only = sys.argv[2] == "1"
+target = sys.argv[3]
 metadata = json.loads(subprocess.check_output([
     "cargo", "metadata", "--no-deps", "--format-version", "1", "--locked"
 ], text=True))
@@ -94,7 +95,7 @@ for package in metadata["packages"]:
     rpi_metadata = package_metadata.get("rpi") or {}
     prebuilt = rpi_metadata.get("prebuilt") or {}
     declared = prebuilt.get("supported-targets", []) if isinstance(prebuilt, dict) else []
-    if "x86_64-unknown-linux-musl" not in declared:
+    if target not in declared:
         continue
     tag = f"{package['name']}-v{package['version']}"
     if packages_only and tag not in selected:
@@ -105,22 +106,23 @@ PY
 
 if [[ -z "$MUSL_PACKAGE_NAMES" ]]; then
   mkdir -p dist/release-assets
-  printf 'No selected workspace packages declare x86_64-unknown-linux-musl support.\n' > dist/release-assets/.no-musl-packages
+  printf 'No selected workspace packages declare %s support.\n' "$TARGET" > dist/release-assets/.no-musl-packages
   exit 0
 fi
 
-mapfile -t MUSL_PACKAGES <<< "$MUSL_PACKAGE_NAMES"
+MUSL_PACKAGES=()
 cargo_args=(build --release --locked --lib)
-for package in "${MUSL_PACKAGES[@]}"; do
+while IFS= read -r package; do
+  MUSL_PACKAGES+=("$package")
   cargo_args+=(--package "$package")
-done
+done <<< "$MUSL_PACKAGE_NAMES"
 cargo "${cargo_args[@]}"
 
 # Cargo can exit successfully after dropping an unsupported cdylib, and a
 # glibc-linked object can look superficially like a musl build. Fail closed on
 # both cases before anything is packaged.
 RELEASE_DIR="$(cargo metadata --no-deps --format-version 1 --locked | python3 -c 'import json,sys; print(json.load(sys.stdin)["target_directory"])')/release"
-mapfile -t LIBRARIES < <(python3 - "$RELEASE_DIR" "${MUSL_PACKAGES[@]}" <<'PY'
+LIBRARY_PATHS="$(python3 - "$RELEASE_DIR" "${MUSL_PACKAGES[@]}" <<'PY'
 import json
 from pathlib import Path
 import subprocess
@@ -135,29 +137,31 @@ for package in metadata["packages"]:
         target = next(t for t in package["targets"] if "cdylib" in t["crate_types"])
         print(Path(sys.argv[1]) / ("lib" + target["name"] + ".so"))
 PY
-)
-if [[ "${#LIBRARIES[@]}" -eq 0 ]]; then
+)"
+if [[ -z "$LIBRARY_PATHS" ]]; then
   echo "no musl cdylib artifacts found in $RELEASE_DIR" >&2
   exit 1
 fi
-for library in "${LIBRARIES[@]}"; do
+while IFS= read -r library; do
   if [[ ! -f "$library" ]]; then
     echo "missing selected musl library: $library" >&2
     exit 1
   fi
-  if readelf -d "$library" | grep -Eq 'libc\.so\.6|ld-linux[^ ]*\.so'; then
+  dynamic="$(readelf -d "$library")"
+  if grep -Eq 'libc\.so\.6|ld-linux[^ ]*\.so' <<< "$dynamic"; then
     echo "glibc dependency found in musl artifact: $library" >&2
     exit 1
   fi
-done
+done <<< "$LIBRARY_PATHS"
 "$CC" tools/musl-plugin-loader.c -o "$RELEASE_DIR/musl-plugin-loader" -ldl
-for library in "${LIBRARIES[@]}"; do
-  if ! nm -D "$library" | grep -q ' rpi_plugin_register$'; then
+while IFS= read -r library; do
+  symbols="$(nm -D "$library")"
+  if ! grep -q ' rpi_plugin_register$' <<< "$symbols"; then
     echo "plugin does not export rpi_plugin_register: $library" >&2
     exit 1
   fi
   "$RELEASE_DIR/musl-plugin-loader" "$library"
-done
+done <<< "$LIBRARY_PATHS"
 
 # With no release metadata requested this is a local build-only helper.
 if [[ -z "${SOURCE_REF:-}" ]]; then

@@ -35,7 +35,7 @@ class MuslBuildTests(unittest.TestCase):
                 path.chmod(0o755)
                 return str(path)
 
-            executable("rustc", "echo 'host: x86_64-unknown-linux-musl'\n")
+            executable("rustc", 'echo "host: ${TARGET:-x86_64-unknown-linux-musl}"\n')
             executable("cargo", 'if [ "$1" = metadata ]; then cat "$PROJECT_ROOT/metadata.json"; '
                 'else printf "%s\\n" "$@" > "$PROJECT_ROOT/build-args"; fi\n')
             compiler = executable("fixture-cc", 'while [ "$1" != -o ]; do shift; done\n'
@@ -55,6 +55,24 @@ class MuslBuildTests(unittest.TestCase):
             self.assertNotEqual(result.returncode, 0)
             self.assertIn("missing selected musl library:", result.stderr)
             self.assertIn("libsecond.so", result.stderr)
+
+            packages[0]["metadata"]["rpi"]["prebuilt"]["supported-targets"].append(
+                "aarch64-unknown-linux-musl"
+            )
+            (root / "metadata.json").write_text(json.dumps({"packages": packages,
+                "workspace_members": [p["id"] for p in packages],
+                "target_directory": str(root / "target")}))
+            arm_env = dict(env, TARGET="aarch64-unknown-linux-musl",
+                CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER=compiler)
+            result = subprocess.run(["bash", str(helper)], env=arm_env, capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual((root / "build-args").read_text().splitlines(),
+                ["build", "--release", "--locked", "--lib", "--package", "first"])
+
+            executable("readelf", "echo 'could not read dynamic section' >&2\nexit 1\n")
+            result = subprocess.run(["bash", str(helper)], env=arm_env, capture_output=True, text=True)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("could not read dynamic section", result.stderr)
 
 
 if __name__ == "__main__":

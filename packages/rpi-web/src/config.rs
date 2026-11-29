@@ -333,7 +333,7 @@ fn configure_with_agent(
             port: Some(config.port),
             session_dir: config.session_dir,
             local_host_socket: config.local_host_socket,
-            registry: (config.registry != rpi_extcore::registry::default_path())
+            registry: (config.registry != rpi_httpcore::config::default_registry_path())
                 .then_some(config.registry),
             allowed_hosts: None,
             host_area: area.map(|area| {
@@ -499,7 +499,10 @@ mod tests {
         let f = Fixture::new();
         let config = f.run(&[]);
         assert_eq!(config.project, f.0.join("work"));
-        assert_eq!(config.registry, rpi_extcore::registry::default_path());
+        assert_eq!(
+            config.registry,
+            rpi_httpcore::config::default_registry_path()
+        );
         assert_eq!(config.port, 3030);
         assert_eq!(config.session_timeout_seconds, Some(30 * 60));
         assert_eq!(config.rpi_bin, Path::new("rpi"));

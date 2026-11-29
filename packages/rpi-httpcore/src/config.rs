@@ -2,6 +2,8 @@
 use serde::Deserialize;
 use std::path::{Path, PathBuf};
 
+pub use rpi_extcore::registry::default_path as default_registry_path;
+
 pub const HELP: &str = "rpi-httpcore [--config PATH] [--project PATH] [--rpi-bin PATH]
          [--bind IP] [--port N] [--registry PATH] [--session-dir PATH]
          [--session-timeout SECONDS] [--admission-limit N] [--add-project PATH]... [--projects-root PATH] [--help] [--version]
@@ -58,7 +60,7 @@ impl Default for AppConfig {
             port: 3030,
             allowed_hosts: None,
             session_dir: None,
-            registry: rpi_extcore::registry::default_path(),
+            registry: default_registry_path(),
             session_timeout_seconds: None,
             admission_limit: 64,
         }

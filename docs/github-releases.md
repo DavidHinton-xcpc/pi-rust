@@ -86,7 +86,7 @@ and ABI details.
 
 ## Validation
 
-Use Python 3.11+ (CI pins 3.12) and Bash 4+ for the musl script fixture:
+Use Python 3.11+ (CI pins 3.12) and Bash 3.2 or later for the musl script fixture:
 
 ```sh
 python3 -m unittest discover -s .github/scripts -p 'test_*.py' -v

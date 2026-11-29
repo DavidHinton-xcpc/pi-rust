@@ -1,11 +1,14 @@
 # Shared extension backend
 
-Implemented on `feature–1024`, based on main at `450587a`. This change extracts existing ACP/Web capabilities into `rpi-extcore` and makes the protocol adapters depend on that core. The native rpi host and plugin ABI are unchanged.
+`rpi-extcore` provides the shared runtime for the ACP and HTTP adapters. Each
+adapter maps its protocol onto the core and communicates with the native host
+using the existing RPC contract.
 
 ```mermaid
 flowchart TD
     Browser[Browser] --> Web[rpi-web: frontend and entrypoint]
     Web --> Http[rpi-httpcore: HTTP and SSE]
+    Plugin[rpi --http: native plugin entrypoint] --> Http
     Other[Other HTTP clients] --> Http
     Editors[ACP clients / Zed] --> ACP[rpi-acp: protocol mapping]
     Http --> Core[rpi-extcore]
@@ -77,12 +80,10 @@ is not part of `rpi-mcp-core` and must not add server policy there:
   `tools/call` requests, 64 queued outbound frames and a 256 KiB tool-result text
   ceiling. Closing stdin drains already-dispatched calls (bounded by 600 s);
   `SessionShutdown` or an I/O error aborts them.
-- Not implemented in this adapter: MCP prompts, sampling, elicitation,
-  Streamable HTTP transport and permission-dialog bridging. Those need new
-  reverse-request directions (or a client capability) and are not implied by the
-  existing client transports. Because MCP has no approval channel, native
-  `ui_dialog_request` events are answered as denied (`cancelled: true`) and the
-  denial is reported in the tool result instead of leaving the run pending.
+- MCP prompts, sampling, elicitation and permission-dialog bridging are
+  outside the adapter's supported surface. The adapter has no approval
+  channel, so it answers native `ui_dialog_request` events with
+  `cancelled: true` and reports the denial in the tool result.
 - Resource updates are settlement-driven: the adapter subscribes to the native
   event stream and emits `notifications/resources/updated` for subscribed URIs
   when a run settles. It does not poll the transcript.
@@ -228,7 +229,14 @@ installed-extension qualification, Unix native execution or deployment.
 - Keep existing Web and ACP transcript/metadata locations. The native host owns transcripts; supplemental indexes and timings do not replace them.
 - Use validated native ready frames in both adapters. Offline peers now advertise the same handshake as the real host.
 - Acceptance acknowledges a command; `agent_end` does not complete a run. `agent_settled` determines the outcome. Reconcile cumulative/final text snapshots before responding to clients.
-- Subscribe before sending or taking a replay boundary. Preserve request-ID isolation, bounded queues, timeouts, cancellation cleanup and explicit overflow/resync handling.
+- Subscribe before sending an operation whose events you need, or before
+  taking a replay boundary. Core publishes the projected state, replay entry
+  and live event in sequence order after acquiring both guards. Cancellation
+  while waiting for either guard leaves the cursor unchanged. Reconnects read
+  the retained bounds and copy only entries newer than the requested cursor.
+  A gap remains an explicit resync condition.
+- Preserve request-ID isolation, bounded queues, timeouts and cancellation
+  cleanup.
 
 ## Live model/thinking observation
 
@@ -273,8 +281,7 @@ The dependency graph describes shared code. Separate `rpi --acp`, `rpi --webserv
 
 `rpi-http` exposes the API-only service through the existing plugin ABI
 (`rpi --http`) and the `rpi-http-service` executable. It maps `SessionStart`,
-`SessionShutdown` and `StdioLifecycle` onto `rpi_httpcore::serve_until`; it does not
-add a node owner, control protocol, authentication layer or Work UI contract.
+`SessionShutdown` and `StdioLifecycle` onto `rpi_httpcore::serve_headless_until`.
 The plugin requires normal model configuration, like `--webserver`, and does not
 claim `requiresAgent:false`. The service it starts owns its own live session
 registry and native children; loading the plugin into an Agent session does not
@@ -290,8 +297,6 @@ Remote ACP-to-HTTP attachment and a combined multi-protocol daemon are subsequen
 - Core tests retain the moved registry, project, file/Git, timing, request-isolation and cancellation checks.
 - HTTP tests prove a Rust caller and an HTTP client mutate the same core instance, preserve error/status mapping, and expose no frontend routes in headless mode.
 - The API-only native smoke test covers real-host commands, snapshots/SSE, authentication and durable metadata recovery without model calls.
-
-This branch changes source and documentation only; it does not publish a release.
 
 ## Local validation
 
