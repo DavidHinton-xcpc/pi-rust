@@ -22,6 +22,13 @@ export interface ExecutionTraceProps {
   view: TraceView;
   language: Language;
   onClose: () => void;
+  /**
+   * "pane" (default) is the full-height right-hand sheet. "embedded" renders
+   * the same component inside the session details panel: it scrolls with that
+   * panel instead of overlaying the composer, so the footer "details" jump
+   * stays clickable while the trace is visible.
+   */
+  variant?: "pane" | "embedded";
 }
 const labels = {
   en: {
@@ -615,13 +622,14 @@ export function ExecutionTrace({
   view,
   language,
   onClose,
+  variant = "pane",
 }: ExecutionTraceProps) {
   const t = labels[language];
   const rootRef = useRef<HTMLElement>(null);
   const closeRef = useRef<HTMLButtonElement>(null);
   const pendingReveal = useRef<string | null>(null);
   const panelId = useId();
-  const [wide, setWide] = useState(true);
+  const [wide, setWide] = useState(variant === "pane");
   const [selected, setSelected] = useState<string | null>(null);
   const [folded, setFolded] = useState<Set<string>>(() => new Set());
   const layout = traceLayout(view);
@@ -810,7 +818,7 @@ export function ExecutionTrace({
   return (
     <aside
       ref={rootRef}
-      className={`inspector execution-trace${wide ? " execution-trace--wide" : ""}`}
+      className={`inspector execution-trace${wide ? " execution-trace--wide" : ""}${variant === "embedded" ? " execution-trace--embedded" : ""}`}
       aria-label={t.title}
       data-testid="execution-trace"
       onKeyDown={(event) => {

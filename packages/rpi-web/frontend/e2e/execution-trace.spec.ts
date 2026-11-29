@@ -5,7 +5,11 @@ import {
   type Page,
   type Route,
 } from "@playwright/test";
-import { chooseMenuOption, openRuntimePanel } from "./controls";
+import {
+  chooseMenuOption,
+  openRuntimePanel,
+  openRuntimeSettings,
+} from "./controls";
 
 // An independent, fail-closed host: no prompt, mutation, real SSE or native host.
 // POST open and run-timings/query are the existing read-only Web contracts.
@@ -35,6 +39,10 @@ const reads = [
   "get_auth_status",
   "get_available_models",
   "get_available_thinking_levels",
+  // The composer model menu is the only entry to the runtime settings sheet;
+  // advertising support (without allowing set_model POSTs) makes that entry
+  // render in tests that drive the settings/details/trace sheet swap.
+  "set_model",
 ];
 const envelope = (command: string, data: unknown) => ({
   type: "response",
@@ -430,9 +438,9 @@ const test = base.extend<{ host: MockHost }>({
   },
 });
 const pane = (page: Page) => page.getByTestId("execution-trace");
-const toggle = (page: Page, zh = false) =>
-  page.getByRole("button", {
-    name: zh ? "执行轨迹" : "Execution trace",
+const detailsJump = (page: Page, zh = false) =>
+  page.locator(".slim-metrics").getByRole("button", {
+    name: zh ? "明细" : "details",
     exact: true,
   });
 const nodes = (page: Page, name: string) =>
@@ -472,7 +480,7 @@ async function open(page: Page, host: MockHost, id = A) {
   await ready(page, host, id);
 }
 async function show(page: Page, zh = false) {
-  await toggle(page, zh).click();
+  await detailsJump(page, zh).click();
   await expect(pane(page)).toBeVisible();
   await rendered(page);
 }
@@ -524,8 +532,7 @@ test("closed by default; loaded user, LLM, correlated tool and native run timing
   ];
   await open(page, host);
   await expect(pane(page)).toHaveCount(0);
-  await expect(toggle(page)).toHaveAttribute("aria-pressed", "false");
-  await expect(toggle(page)).toHaveAttribute("title", "Execution trace");
+  await expect(detailsJump(page)).toBeVisible();
   // Two independent readers share the endpoint: the per-row lookup keyed by the
   // visible entry IDs, and the composer footer's session-total `{all:true}`
   // lookup. Opening the pane must not add a third request.
@@ -543,7 +550,6 @@ test("closed by default; loaded user, LLM, correlated tool and native run timing
   await rendered(page);
   const before = [...host.calls];
   await show(page);
-  await expect(toggle(page)).toHaveAttribute("aria-pressed", "true");
   await expect(nodes(page, "User message \\(loaded excerpt\\)")).toHaveCount(1);
   await expand(nodes(page, "LLM response"));
   await expect(value(nodes(page, "LLM response"), "Model")).toHaveText(
@@ -685,7 +691,6 @@ test("Chinese 390px trace remains bounded and produces a mobile screenshot", asy
   );
   await open(page, host);
   await show(page, true);
-  await expect(toggle(page, true)).toHaveAttribute("title", "执行轨迹");
   await expect(
     pane(page).getByRole("heading", { name: "执行轨迹", exact: true }),
   ).toBeVisible();
@@ -724,35 +729,53 @@ test("pane-scoped Escape and Close restore focus; outside Escape does not close 
   await expect(pane(page)).toBeVisible();
   await pane(page).getByRole("button", { name: "Close", exact: true }).focus();
   await page.keyboard.press("Escape");
+  // The embedded trace's Close only hides the trace section; the details
+  // sheet stays mounted. Its "details" jump is the way back.
+  await expect(
+    page
+      .locator("aside.inspector")
+      .getByRole("heading", { name: "Session details", exact: true }),
+  ).toBeVisible();
   await expect(pane(page)).toHaveCount(0);
-  await expect(toggle(page)).toBeFocused();
-  await show(page);
+  await detailsJump(page).click();
+  await expect(pane(page)).toBeVisible();
   await pane(page).getByRole("button", { name: "Close", exact: true }).click();
-  await expect(toggle(page)).toBeFocused();
-  await expect(toggle(page)).toHaveAttribute("aria-pressed", "false");
+  await expect(pane(page)).toHaveCount(0);
+  await expect(
+    page
+      .locator("aside.inspector")
+      .getByRole("heading", { name: "Session details", exact: true }),
+  ).toBeVisible();
 });
 
-test("trace, inspector and advertised runtime panel are mutually exclusive", async ({
+test("details sheet, execution trace pane and settings are mutually exclusive", async ({
   page,
   host,
 }) => {
   await open(page, host);
-  const runtime = page.getByRole("heading", {
-    name: "Runtime and context",
+  const details = page.getByRole("heading", {
+    name: "Session details",
+    exact: true,
+  });
+  const settings = page.getByRole("heading", {
+    name: "Runtime settings",
     exact: true,
   });
   await openRuntimePanel(page);
-  await expect(runtime).toBeVisible();
-  await show(page);
+  await expect(details).toBeVisible();
+  // The embedded trace is part of the details sheet: it is visible as soon as
+  // the sheet opens, and the sheet stays mounted above the composer footer
+  // (same right-hand slot as before).
   await expect(pane(page)).toBeVisible();
-  await expect(runtime).toHaveCount(0);
-  // The wide trace is a fixed overlay above the composer, so the runtime
-  // "details" jump underneath is unclickable while it is open. Its own toolbar
-  // toggle is the way back; reopening runtime then closes the trace again.
-  await toggle(page).click();
+  await expect(details).toBeVisible();
+  // Closing the embedded trace leaves the details sheet mounted.
+  await pane(page).getByRole("button", { name: "Close", exact: true }).click();
   await expect(pane(page)).toHaveCount(0);
-  await openRuntimePanel(page);
-  await expect(runtime).toBeVisible();
+  await expect(details).toBeVisible();
+  // The settings entry replaces the details sheet entirely.
+  await openRuntimeSettings(page);
+  await expect(settings).toBeVisible();
+  await expect(details).toHaveCount(0);
   await expect(pane(page)).toHaveCount(0);
   // Files capability is intentionally absent: no Workbench filesystem reads.
 });
@@ -962,7 +985,10 @@ test("native retry displays actual attempt, error and delay and rejects repeated
   await expect(nodes(page, "Native retry")).toHaveCount(1);
 });
 
-test("failed settlement keeps retry context and exposes the error", async ({ page, host }) => {
+test("failed settlement keeps retry context and exposes the error", async ({
+  page,
+  host,
+}) => {
   await start(page, host);
   await host.emit(A, 12, {
     type: "retry_scheduled",
@@ -970,9 +996,9 @@ test("failed settlement keeps retry context and exposes the error", async ({ pag
     maxRetries: 2,
     error: "Provider temporarily unavailable",
   });
-  await expect(page.locator('[data-transcript-row="retry-note"]')).toContainText(
-    "Provider temporarily unavailable",
-  );
+  await expect(
+    page.locator('[data-transcript-row="retry-note"]'),
+  ).toContainText("Provider temporarily unavailable");
 
   await host.boundary(
     A,
@@ -989,19 +1015,35 @@ test("failed settlement keeps retry context and exposes the error", async ({ pag
   await expect(page.locator(".error-banner")).toContainText(
     "Provider permanently unavailable",
   );
-  await expect(page.locator('[data-transcript-row="retry-note"]')).toContainText(
-    "Provider temporarily unavailable",
-  );
+  await expect(
+    page.locator('[data-transcript-row="retry-note"]'),
+  ).toContainText("Provider temporarily unavailable");
 });
 
-test("host closure clears running trace observations without a fabricated settlement", async ({ page, host }) => {
+test("host closure clears running trace observations without a fabricated settlement", async ({
+  page,
+  host,
+}) => {
   await start(page, host);
-  await host.emit(A, 12, { type: "message_start", message: assistant("closing", { stopReason: undefined }) });
-  await host.emit(A, 13, { type: "tool_execution_start", toolCallId: "closing-read", toolName: "read" });
-  await expect(liveGroup(page).locator(".trace-status--running")).not.toHaveCount(0);
+  await host.emit(A, 12, {
+    type: "message_start",
+    message: assistant("closing", { stopReason: undefined }),
+  });
+  await host.emit(A, 13, {
+    type: "tool_execution_start",
+    toolCallId: "closing-read",
+    toolName: "read",
+  });
+  await expect(
+    liveGroup(page).locator(".trace-status--running"),
+  ).not.toHaveCount(0);
   await host.emit(A, 14, { type: "host_closed" });
-  await expect(liveGroup(page).locator(".trace-group-select .trace-status")).toHaveText("Unknown");
-  await expect(liveGroup(page).locator(".trace-status--running")).toHaveCount(0);
+  await expect(
+    liveGroup(page).locator(".trace-group-select .trace-status"),
+  ).toHaveText("Unknown");
+  await expect(liveGroup(page).locator(".trace-status--running")).toHaveCount(
+    0,
+  );
   await expect(liveGroup(page).locator(".trace-node")).toHaveCount(2);
   await expect(nodes(page, "Run settlement")).toHaveCount(0);
 });
@@ -1127,6 +1169,8 @@ test("A to held B to A clears live state and never leaks A into loading B", asyn
   const held = host.hold(B, "snapshot");
   await select(page, B);
   await expect.poll(() => host.count(B, "snapshot")).toBe(1);
+  // Switching sessions closes the panel; reopen it for the leak assertions.
+  await show(page);
   await expect(pane(page)).toBeVisible();
   await expect(pane(page)).not.toContainText("A live transient only");
   await expect(pane(page)).not.toContainText(`Loaded answer ${A}`);
@@ -1136,6 +1180,7 @@ test("A to held B to A clears live state and never leaks A into loading B", asyn
   const catalogs = host.count(A, "get_available_thinking_levels") + 1;
   await select(page, A);
   await ready(page, host, A, catalogs);
+  await show(page);
   held.release();
   await rendered(page);
   await expand(nodes(page, "LLM response"));
@@ -1175,18 +1220,28 @@ test("explicit older pagination merges stable identities; opening the pane never
   expect(host.count(A, "get_messages")).toBe(0);
   await show(page);
   expect(host.count(A, "get_messages")).toBe(0);
-  // The expanded trace is a read-only workbench over the transcript.
-  // Return to its compact form to use the existing explicit paging control.
+  // The embedded trace starts compact; expand to the pane over the transcript,
+  // then return to its compact form to use the existing explicit paging control.
+  await pane(page)
+    .getByRole("button", { name: "Expand trace", exact: true })
+    .click();
   await pane(page)
     .getByRole("button", { name: "Compact trace", exact: true })
     .click();
   expect(host.count(A, "get_messages")).toBe(0);
   // Scrub to a loaded question first: scrolling the paging button into view
   // otherwise starts automatic paging and can remove it before pointer-down.
-  await page.locator('.toolbar button[aria-controls="conversation-timeline-navigation"]').click();
-  await page.getByRole("button", {
-    name: `Go to message 1: Loaded question ${A}`, exact: true,
-  }).click();
+  await page
+    .locator(
+      '.toolbar button[aria-controls="conversation-timeline-navigation"]',
+    )
+    .click();
+  await page
+    .getByRole("button", {
+      name: `Go to message 1: Loaded question ${A}`,
+      exact: true,
+    })
+    .click();
   expect(host.count(A, "get_messages")).toBe(0);
   await page
     .getByRole("button", { name: "Load earlier messages", exact: true })
@@ -1577,6 +1632,7 @@ test("duration comparison shows only five ranked steps and keeps missing coverag
   );
   await select(page, B);
   await ready(page, host, B);
+  await show(page);
   await openRanking(page);
   await expect(comparison(page).locator(".trace-duration-step")).toHaveCount(1);
   await expect(comparison(page)).not.toContainText("tool-7");
@@ -1823,10 +1879,21 @@ test("native bounds and duration-only timings use plain rounded bars while unkno
     await expect(bar).toHaveCSS("background-image", "none");
     await expect(bar).toHaveCSS("border-radius", "999px");
   }
-  await expect(tool.locator(".trace-time-track")).toHaveCSS("border-radius", "999px");
-  await expect(tool.locator(".trace-time-track")).not.toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
-  await expect(tool.locator(".trace-time-cell")).toHaveCSS("background-image", "none");
-  await expect(pane(page).locator(".trace-legend")).toContainText("not completion percentage");
+  await expect(tool.locator(".trace-time-track")).toHaveCSS(
+    "border-radius",
+    "999px",
+  );
+  await expect(tool.locator(".trace-time-track")).not.toHaveCSS(
+    "background-color",
+    "rgba(0, 0, 0, 0)",
+  );
+  await expect(tool.locator(".trace-time-cell")).toHaveCSS(
+    "background-image",
+    "none",
+  );
+  await expect(pane(page).locator(".trace-legend")).toContainText(
+    "not completion percentage",
+  );
   await expect(tool).toContainText("25 ms · Start unknown");
   const llm = nodes(page, "LLM response");
   await expect(llm.locator(".trace-time-bar")).toHaveAttribute(
@@ -1891,6 +1958,7 @@ test("selected observation survives live updates but navigation invalidates it",
   );
   await select(page, B);
   await ready(page, host, B);
+  await show(page);
   await expect(
     pane(page).locator('.trace-node[aria-pressed="true"]'),
   ).toHaveCount(0);
@@ -1923,6 +1991,11 @@ test("wide desktop uses two columns, compact stacks, and long later roots stay s
   await page.setViewportSize({ width: 1440, height: 1000 });
   await open(page, host);
   await show(page);
+  // Embedded starts compact inside the details sheet; expand to the full pane
+  // to exercise the two-column workbench layout.
+  await pane(page)
+    .getByRole("button", { name: "Expand trace", exact: true })
+    .click();
   const outline = pane(page).locator(".trace-outline");
   const wide = await pane(page).boundingBox();
   const left = await outline.boundingBox();
@@ -1942,6 +2015,11 @@ test("wide desktop uses two columns, compact stacks, and long later roots stay s
     .getByRole("button", { name: "Expand trace", exact: true })
     .click();
   await page.setViewportSize({ width: 390, height: 844 });
+  // Below 768px the desktop-width sidebar stays open; its own close button
+  // sits above the backdrop, so dismiss through it (what a real user taps).
+  await page
+    .getByRole("button", { name: "Close sidebar", exact: true })
+    .click();
   const last = pane(page).locator(".trace-node").last();
   await expand(last);
   await expect(last).toBeInViewport();
@@ -2233,10 +2311,17 @@ test("overlapping older pagination and boundary refresh retain the model notice 
     firstId: "older-user",
   };
   expect(host.count(A, "get_messages")).toBe(0);
-  await page.locator('.toolbar button[aria-controls="conversation-timeline-navigation"]').click();
-  await page.getByRole("button", {
-    name: "Go to message 1: Loaded question page", exact: true,
-  }).click();
+  await page
+    .locator(
+      '.toolbar button[aria-controls="conversation-timeline-navigation"]',
+    )
+    .click();
+  await page
+    .getByRole("button", {
+      name: "Go to message 1: Loaded question page",
+      exact: true,
+    })
+    .click();
   expect(host.count(A, "get_messages")).toBe(0);
   await page
     .getByRole("button", { name: "Load earlier messages", exact: true })

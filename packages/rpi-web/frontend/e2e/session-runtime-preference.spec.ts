@@ -1,5 +1,9 @@
 import { test as base, expect, type Page } from "@playwright/test";
-import { chooseMenuOption, clickRowAction, openRuntimePanel } from "./controls";
+import {
+  chooseMenuOption,
+  clickRowAction,
+  openRuntimeSettings,
+} from "./controls";
 
 // Optional public-dev qualification; every API call remains intercepted.
 if (process.env.RPI_MODEL_PREFERENCE_BASE_URL)
@@ -288,7 +292,7 @@ async function start(page: Page) {
   await ready(page);
 }
 async function runtime(page: Page) {
-  await openRuntimePanel(page);
+  await openRuntimeSettings(page);
   await expect(page.locator(".inspector")).toBeVisible();
 }
 async function choose(page: Page) {

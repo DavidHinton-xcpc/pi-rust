@@ -14,7 +14,6 @@ import {
   type ReactNode,
 } from "react";
 import {
-  Activity,
   AlertTriangle,
   ArrowDown,
   ArrowUp,
@@ -1292,8 +1291,19 @@ export default function App() {
   const [error, setError] = useState("");
   const [connectionFailed, setConnectionFailed] = useState(false);
   const [sidebar, setSidebar] = useState(() => window.innerWidth >= 768);
-  const [panel, setPanel] = useState(false);
-  const [traceOpen, setTraceOpen] = useState(false);
+  // The right-hand slot owns three mutually exclusive sheets: the runtime
+  // settings panel (adjustable options only), the read-only session details
+  // panel (usage, injection, tools, diagnostics and the execution trace) and
+  // the full-height execution trace pane opened from details.
+  type PanelView = false | "settings" | "details" | "trace";
+  const [panel, setPanel] = useState<PanelView>(false);
+  // The details sheet embeds the execution trace; its own Close only hides the
+  // trace section (the sheet itself stays). Reset whenever the sheet reopens or
+  // the session/navigation binding changes.
+  const [traceHidden, setTraceHidden] = useState(false);
+  // Deep link: open the provider manager from the details sheet (hosts without
+  // set_model hide the composer model menu, so this is their only entry).
+  const [providersRequested, setProvidersRequested] = useState(false);
   // Immersive view is a temporary viewport state (#304): entering hides the
   // sidebar and aux panels, so the pre-entry toggles must be snapshotted and
   // restored on exit — otherwise an expanded sidebar stays hidden after one
@@ -1302,8 +1312,7 @@ export default function App() {
   const immersiveSnapshot = useRef<{
     sidebar: boolean;
     timelineOpen: boolean;
-    panel: boolean;
-    traceOpen: boolean;
+    panel: PanelView;
     workbenchOpen: boolean;
   } | null>(null);
 
@@ -1339,14 +1348,12 @@ export default function App() {
       sidebar,
       timelineOpen,
       panel,
-      traceOpen,
       workbenchOpen,
     };
     setImmersive(true);
     setSidebar(false);
     setTimelineOpen(false);
     setPanel(false);
-    setTraceOpen(false);
     setWorkbenchOpen(false);
   }
 
@@ -1358,11 +1365,9 @@ export default function App() {
     setSidebar(snapshot.sidebar);
     setTimelineOpen(snapshot.timelineOpen);
     setPanel(snapshot.panel);
-    setTraceOpen(snapshot.traceOpen);
     setWorkbenchOpen(snapshot.workbenchOpen);
   }
   immersiveActionsRef.current = { exit: exitImmersive };
-  const traceButtonRef = useRef<HTMLButtonElement>(null);
   const [seen, setSeen] = useState(0);
   const [settleTick, setSettleTick] = useState(0);
   // Compaction settlements carry a legacy `stats` snapshot describing the
@@ -1854,7 +1859,9 @@ export default function App() {
     }
   };
   const [language, setLanguage] = useState<Language>(() => detectLanguage());
-  const [autoRead, setAutoRead] = useState(() => {
+  // Auto-read (local TTS preference) stays a plain localStorage flag: the
+  // settings panel no longer hosts it, and no in-app toggle writes it now.
+  const [autoRead] = useState(() => {
     try {
       return localStorage.getItem("rpi-auto-read") === "1";
     } catch {
@@ -2018,13 +2025,6 @@ export default function App() {
     },
     [language, note, playSpeech, readingRowId, stopReading, unlockAudio],
   );
-  useEffect(() => {
-    try {
-      localStorage.setItem("rpi-auto-read", autoRead ? "1" : "0");
-    } catch {
-      /* optional browser persistence */
-    }
-  }, [autoRead]);
   useEffect(() => {
     stopReading();
     autoReadLast.current = "";
@@ -2785,7 +2785,6 @@ export default function App() {
     rowsBySession.current.clear();
     setPreviewRows(null);
     clearTrace();
-    setTraceOpen(false);
     source.current?.close();
     setAuthenticated(false);
     setAuthRequired(true);
@@ -4239,8 +4238,7 @@ export default function App() {
         return;
       }
       if (name === "/tools") {
-        setTraceOpen(false);
-        setPanel(true);
+        setPanel("settings");
         note(
           `${runtime?.activeTools?.length ?? 0} active tools — toggle them in Runtime.`,
         );
@@ -4258,8 +4256,7 @@ export default function App() {
         setModels(available);
         const target = matchModel(available, arg);
         if (!target) {
-          setTraceOpen(false);
-          setPanel(true);
+          setPanel("settings");
           note(
             arg
               ? language === "zh"
@@ -4290,8 +4287,7 @@ export default function App() {
           (entry) => entry.toLowerCase() === arg.toLowerCase(),
         );
         if (!level) {
-          setTraceOpen(false);
-          setPanel(true);
+          setPanel("settings");
           note(
             arg
               ? `No thinking level "${arg}". Available: ${levels.join(", ")}.`
@@ -5660,501 +5656,502 @@ export default function App() {
   // Diagnostics used to live in a separate inspector panel. They are part
   // of the single runtime panel now: one right-hand slot owns runtime
   // settings, stats, queue, history, provider auth and resources.
-  const inspectorDetails = panel ? (
-    <>
-      {project && <ResourcePanel project={project} language={language} />}
-      <div className="stat-row">
-        <span>{t("protocol")}</span>
-        <strong>{capabilities?.protocol ?? "—"}</strong>
-      </div>
-      <div className="stat-row">
-        <span>{t("settlement")}</span>
-        <strong>agent_settled</strong>
-      </div>
-      <div className="stat-row">
-        <span>{t("session")}</span>
-        <strong>{sessionId.slice(0, 8) || "—"}</strong>
-      </div>
-      <div className="stat-row">
-        <span>{t("leaf")}</span>
-        <strong>{leafId ? leafId.slice(0, 8) : "—"}</strong>
-      </div>
-      <div className="stat-row">
-        <span>{t("eventsObserved")}</span>
-        <strong>{seen}</strong>
-      </div>
-      <div className="stat-row">
-        <span>{t("context")}</span>
-        <strong>
-          {runtime?.context
-            ? `${runtime.context.percent}% / ${formatTokens(runtime.context.window)}`
-            : "—"}
-        </strong>
-      </div>
-      <div className="stat-row">
-        <span>{t("toolCalls")}</span>
-        <strong>{rows.filter((row) => row.kind === "tool").length}</strong>
-      </div>
-      <div className="stat-row">
-        <span>{t("operations")}</span>
-        <strong>{historyData?.total ?? 0}</strong>
-      </div>
-      {displayStats && (
-        <>
-          <div className="stat-row">
-            <span>{t("tokens")}</span>
-            <strong>
-              {totalTokenCount(displayStats) == null
-                ? "—"
-                : formatTokens(totalTokenCount(displayStats)!)}
-            </strong>
-          </div>
-          <div className="stat-row">
-            <span>{t("inputTokens")}</span>
-            <strong>
-              {inputTokenCount(displayStats) == null
-                ? "—"
-                : formatTokens(inputTokenCount(displayStats)!)}
-            </strong>
-          </div>
-          <div className="stat-row">
-            <span>{t("outputTokens")}</span>
-            <strong>
-              {outputTokenCount(displayStats) == null
-                ? "—"
-                : formatTokens(outputTokenCount(displayStats)!)}
-            </strong>
-          </div>
-          <div className="stat-row">
-            <span>{t("cachedTokens")}</span>
-            <strong>
-              {cachedTokenCount(displayStats) == null
-                ? "—"
-                : formatTokens(cachedTokenCount(displayStats)!)}
-            </strong>
-          </div>
-          <div className="stat-row">
-            <span>{t("cost")}</span>
-            <strong>
-              {costTotal(displayStats) == null
-                ? "—"
-                : `$${costTotal(displayStats)!.toFixed(4)}`}
-            </strong>
-          </div>
-          <div className="stat-row">
-            <span>{t("cacheHit")}</span>
-            <strong>
-              {cacheHitRatio(displayStats) == null
-                ? "—"
-                : `${Math.round(cacheHitRatio(displayStats)! * 100)}%`}
-            </strong>
-          </div>
-          <div className="stats-breakdown">
-            <div className="muted">
-              {displayStats.provider ?? t("unknownProvider")} ·{" "}
-              {displayStats.modelId ?? t("unknownModel")}
+  const inspectorDetails =
+    panel === "details" ? (
+      <>
+        {project && <ResourcePanel project={project} language={language} />}
+        <div className="stat-row">
+          <span>{t("protocol")}</span>
+          <strong>{capabilities?.protocol ?? "—"}</strong>
+        </div>
+        <div className="stat-row">
+          <span>{t("settlement")}</span>
+          <strong>agent_settled</strong>
+        </div>
+        <div className="stat-row">
+          <span>{t("session")}</span>
+          <strong>{sessionId.slice(0, 8) || "—"}</strong>
+        </div>
+        <div className="stat-row">
+          <span>{t("leaf")}</span>
+          <strong>{leafId ? leafId.slice(0, 8) : "—"}</strong>
+        </div>
+        <div className="stat-row">
+          <span>{t("eventsObserved")}</span>
+          <strong>{seen}</strong>
+        </div>
+        <div className="stat-row">
+          <span>{t("context")}</span>
+          <strong>
+            {runtime?.context
+              ? `${runtime.context.percent}% / ${formatTokens(runtime.context.window)}`
+              : "—"}
+          </strong>
+        </div>
+        <div className="stat-row">
+          <span>{t("toolCalls")}</span>
+          <strong>{rows.filter((row) => row.kind === "tool").length}</strong>
+        </div>
+        <div className="stat-row">
+          <span>{t("operations")}</span>
+          <strong>{historyData?.total ?? 0}</strong>
+        </div>
+        {displayStats && (
+          <>
+            <div className="stat-row">
+              <span>{t("tokens")}</span>
+              <strong>
+                {totalTokenCount(displayStats) == null
+                  ? "—"
+                  : formatTokens(totalTokenCount(displayStats)!)}
+              </strong>
             </div>
-            {Object.entries(displayStats.operationCounts ?? {}).map(
-              ([name, value]) => {
-                const maximum = Math.max(
-                  1,
-                  ...Object.values(displayStats.operationCounts ?? {}),
-                );
-                return (
-                  <div className="stats-bar-row" key={name}>
-                    <span>{valueLabel(language, name)}</span>
-                    <span className="stats-bar-track">
-                      <span
-                        className="stats-bar-fill"
-                        style={{ width: `${(value / maximum) * 100}%` }}
-                      />
-                    </span>
-                    <strong>{value}</strong>
-                  </div>
-                );
-              },
-            )}
-          </div>
-        </>
-      )}
-      {actions.has("provider_auth") && supported.has("get_auth_status") && (
-        <section className="diagnostic-section">
-          <h3 className="panel-heading">
-            <span>
-              <ShieldCheck size={14} /> {t("providerAuth")}
-            </span>
-          </h3>
-          <div className="auth-provider-list">
-            {authProviders.map((provider) => (
-              <div className="auth-provider-row" key={provider.provider}>
-                <button
-                  type="button"
-                  className={`auth-provider ${authProvider === provider.provider ? "selected" : ""}`}
-                  onClick={() => {
-                    credentialRevision.current++;
-                    setAuthProvider(provider.provider);
-                    setApiKeyDraft("");
-                    setAuthMessage(null);
-                  }}
-                >
-                  <strong>{provider.provider}</strong>
-                  <span>
-                    {provider.ready
-                      ? valueLabel(language, provider.source)
-                      : t("notConfigured")}
-                    {provider.oauth && provider.source !== "oauth"
-                      ? " · OAuth"
-                      : ""}
-                  </span>
-                </button>
-                {provider.oauth && (
-                  <button
-                    className="icon-button"
-                    title={t("refresh")}
-                    aria-label={`${t("refresh")} ${provider.provider} OAuth`}
-                    onClick={() => void refreshOAuth(provider.provider)}
-                  >
-                    <RefreshCw size={14} />
-                  </button>
-                )}
+            <div className="stat-row">
+              <span>{t("inputTokens")}</span>
+              <strong>
+                {inputTokenCount(displayStats) == null
+                  ? "—"
+                  : formatTokens(inputTokenCount(displayStats)!)}
+              </strong>
+            </div>
+            <div className="stat-row">
+              <span>{t("outputTokens")}</span>
+              <strong>
+                {outputTokenCount(displayStats) == null
+                  ? "—"
+                  : formatTokens(outputTokenCount(displayStats)!)}
+              </strong>
+            </div>
+            <div className="stat-row">
+              <span>{t("cachedTokens")}</span>
+              <strong>
+                {cachedTokenCount(displayStats) == null
+                  ? "—"
+                  : formatTokens(cachedTokenCount(displayStats)!)}
+              </strong>
+            </div>
+            <div className="stat-row">
+              <span>{t("cost")}</span>
+              <strong>
+                {costTotal(displayStats) == null
+                  ? "—"
+                  : `$${costTotal(displayStats)!.toFixed(4)}`}
+              </strong>
+            </div>
+            <div className="stat-row">
+              <span>{t("cacheHit")}</span>
+              <strong>
+                {cacheHitRatio(displayStats) == null
+                  ? "—"
+                  : `${Math.round(cacheHitRatio(displayStats)! * 100)}%`}
+              </strong>
+            </div>
+            <div className="stats-breakdown">
+              <div className="muted">
+                {displayStats.provider ?? t("unknownProvider")} ·{" "}
+                {displayStats.modelId ?? t("unknownModel")}
               </div>
-            ))}
-          </div>
-          {supported.has("oauth") &&
-            authProvider &&
-            authProviders.find((item) => item.provider === authProvider)
-              ?.oauthAvailable && (
-              <button
-                type="button"
-                className="text-button"
-                onClick={() => void startOAuth(authProvider)}
-              >
-                {t("oauthSignIn")}
-              </button>
-            )}
-          {supported.has("set_api_key") && authProvider && (
-            <div className="auth-compose">
-              <input
-                type="password"
-                autoComplete="new-password"
-                value={apiKeyDraft}
-                onChange={(event) => {
-                  credentialRevision.current++;
-                  setApiKeyDraft(event.target.value);
-                }}
-                placeholder={t("apiKeyFor", {
-                  provider: authProvider,
-                })}
-                aria-label={t("apiKeyFor", {
-                  provider: authProvider,
-                })}
-                onKeyDown={(event) => {
-                  if (event.key === "Enter") void saveApiKey();
-                }}
-              />
-              <button
-                type="button"
-                disabled={!apiKeyDraft.trim()}
-                onClick={() => void saveApiKey()}
-              >
-                {t("saveKey")}
-              </button>
-            </div>
-          )}
-          {authMessage && (
-            <p className="muted">
-              {t(authMessage.key, {
-                ...authMessage.values,
-                ...(authMessage.values.status
-                  ? {
-                      status: valueLabel(language, authMessage.values.status),
-                    }
-                  : {}),
-              })}
-            </p>
-          )}
-        </section>
-      )}
-      {actions.has("queue") && supported.has("get_queue") && (
-        <section className="diagnostic-section">
-          <h3 className="panel-heading">
-            <span>
-              <ListTodo size={14} /> {t("queue")}
-            </span>
-            <span className="panel-heading-actions">
-              {sendNowSent?.sessionId === sessionId && (
-                <Check
-                  size={14}
-                  className="queue-send-now-sent-check"
-                  aria-label={t("sentNow")}
-                />
+              {Object.entries(displayStats.operationCounts ?? {}).map(
+                ([name, value]) => {
+                  const maximum = Math.max(
+                    1,
+                    ...Object.values(displayStats.operationCounts ?? {}),
+                  );
+                  return (
+                    <div className="stats-bar-row" key={name}>
+                      <span>{valueLabel(language, name)}</span>
+                      <span className="stats-bar-track">
+                        <span
+                          className="stats-bar-fill"
+                          style={{ width: `${(value / maximum) * 100}%` }}
+                        />
+                      </span>
+                      <strong>{value}</strong>
+                    </div>
+                  );
+                },
               )}
-              <strong>{queueItems.length}</strong>
-              {actions.has("queue_status") && (
+            </div>
+          </>
+        )}
+        {actions.has("provider_auth") && supported.has("get_auth_status") && (
+          <section className="diagnostic-section">
+            <h3 className="panel-heading">
+              <span>
+                <ShieldCheck size={14} /> {t("providerAuth")}
+              </span>
+            </h3>
+            <div className="auth-provider-list">
+              {authProviders.map((provider) => (
+                <div className="auth-provider-row" key={provider.provider}>
+                  <button
+                    type="button"
+                    className={`auth-provider ${authProvider === provider.provider ? "selected" : ""}`}
+                    onClick={() => {
+                      credentialRevision.current++;
+                      setAuthProvider(provider.provider);
+                      setApiKeyDraft("");
+                      setAuthMessage(null);
+                    }}
+                  >
+                    <strong>{provider.provider}</strong>
+                    <span>
+                      {provider.ready
+                        ? valueLabel(language, provider.source)
+                        : t("notConfigured")}
+                      {provider.oauth && provider.source !== "oauth"
+                        ? " · OAuth"
+                        : ""}
+                    </span>
+                  </button>
+                  {provider.oauth && (
+                    <button
+                      className="icon-button"
+                      title={t("refresh")}
+                      aria-label={`${t("refresh")} ${provider.provider} OAuth`}
+                      onClick={() => void refreshOAuth(provider.provider)}
+                    >
+                      <RefreshCw size={14} />
+                    </button>
+                  )}
+                </div>
+              ))}
+            </div>
+            {supported.has("oauth") &&
+              authProvider &&
+              authProviders.find((item) => item.provider === authProvider)
+                ?.oauthAvailable && (
                 <button
                   type="button"
                   className="text-button"
-                  onClick={() => setShowQueueHistory((value) => !value)}
+                  onClick={() => void startOAuth(authProvider)}
                 >
-                  {t(showQueueHistory ? "queuePending" : "history")}
+                  {t("oauthSignIn")}
                 </button>
               )}
-              {supported.has("clear_queue") &&
-                queueItems.some((item) => isEditableQueueItem(item)) && (
+            {supported.has("set_api_key") && authProvider && (
+              <div className="auth-compose">
+                <input
+                  type="password"
+                  autoComplete="new-password"
+                  value={apiKeyDraft}
+                  onChange={(event) => {
+                    credentialRevision.current++;
+                    setApiKeyDraft(event.target.value);
+                  }}
+                  placeholder={t("apiKeyFor", {
+                    provider: authProvider,
+                  })}
+                  aria-label={t("apiKeyFor", {
+                    provider: authProvider,
+                  })}
+                  onKeyDown={(event) => {
+                    if (event.key === "Enter") void saveApiKey();
+                  }}
+                />
+                <button
+                  type="button"
+                  disabled={!apiKeyDraft.trim()}
+                  onClick={() => void saveApiKey()}
+                >
+                  {t("saveKey")}
+                </button>
+              </div>
+            )}
+            {authMessage && (
+              <p className="muted">
+                {t(authMessage.key, {
+                  ...authMessage.values,
+                  ...(authMessage.values.status
+                    ? {
+                        status: valueLabel(language, authMessage.values.status),
+                      }
+                    : {}),
+                })}
+              </p>
+            )}
+          </section>
+        )}
+        {actions.has("queue") && supported.has("get_queue") && (
+          <section className="diagnostic-section">
+            <h3 className="panel-heading">
+              <span>
+                <ListTodo size={14} /> {t("queue")}
+              </span>
+              <span className="panel-heading-actions">
+                {sendNowSent?.sessionId === sessionId && (
+                  <Check
+                    size={14}
+                    className="queue-send-now-sent-check"
+                    aria-label={t("sentNow")}
+                  />
+                )}
+                <strong>{queueItems.length}</strong>
+                {actions.has("queue_status") && (
                   <button
                     type="button"
                     className="text-button"
-                    disabled={!liveReady}
-                    onClick={() => void clearQueue()}
+                    onClick={() => setShowQueueHistory((value) => !value)}
                   >
-                    {t("clear")}
+                    {t(showQueueHistory ? "queuePending" : "history")}
                   </button>
                 )}
-            </span>
-          </h3>
-          {queueItems.map((item) => (
-            <div className="queue-item" key={item.entryId}>
-              <div>
-                <strong>
-                  {valueLabel(language, item.queue)} ·{" "}
-                  {valueLabel(language, item.status ?? "queued")}
-                </strong>
-                <span>{item.text || t("nonTextMessage")}</span>
-                {item.runId && (
-                  <small>
-                    {t("runLabel")} {item.runId.slice(0, 10)}
-                  </small>
+                {supported.has("clear_queue") &&
+                  queueItems.some((item) => isEditableQueueItem(item)) && (
+                    <button
+                      type="button"
+                      className="text-button"
+                      disabled={!liveReady}
+                      onClick={() => void clearQueue()}
+                    >
+                      {t("clear")}
+                    </button>
+                  )}
+              </span>
+            </h3>
+            {queueItems.map((item) => (
+              <div className="queue-item" key={item.entryId}>
+                <div>
+                  <strong>
+                    {valueLabel(language, item.queue)} ·{" "}
+                    {valueLabel(language, item.status ?? "queued")}
+                  </strong>
+                  <span>{item.text || t("nonTextMessage")}</span>
+                  {item.runId && (
+                    <small>
+                      {t("runLabel")} {item.runId.slice(0, 10)}
+                    </small>
+                  )}
+                </div>
+                {isEditableQueueItem(item) && (
+                  <span className="queue-item-actions">
+                    {item.text?.trim() &&
+                      supported.has("prompt") &&
+                      supported.has("cancel_queued") && (
+                        <button
+                          type="button"
+                          className={`icon-button queue-send-now${
+                            sendNowSent?.entryId === item.entryId &&
+                            sendNowSent?.sessionId === sessionId
+                              ? " queue-send-now-sent"
+                              : ""
+                          }`}
+                          title={t("sendNow")}
+                          aria-label={`${t("sendNow")}: ${item.text}`}
+                          onClick={() => void sendQueuedNow(item.entryId)}
+                          disabled={
+                            !liveReady ||
+                            queueRunning ||
+                            (sendNowPending?.entryId === item.entryId &&
+                              sendNowPending?.sessionId === sessionId) ||
+                            (sendNowSent?.entryId === item.entryId &&
+                              sendNowSent?.sessionId === sessionId)
+                          }
+                        >
+                          {sendNowPending?.entryId === item.entryId &&
+                          sendNowPending?.sessionId === sessionId ? (
+                            <Loader2 size={13} className="spin" />
+                          ) : sendNowSent?.entryId === item.entryId &&
+                            sendNowSent?.sessionId === sessionId ? (
+                            <Check size={13} />
+                          ) : queueRunning ? (
+                            <Loader2 size={13} className="spin" />
+                          ) : (
+                            <Play size={13} />
+                          )}
+                        </button>
+                      )}
+                    <button
+                      type="button"
+                      className="icon-button"
+                      title={t("editQueued")}
+                      aria-label={t("editQueued")}
+                      disabled={!liveReady}
+                      onClick={() => editQueued(item)}
+                    >
+                      <SquarePen size={13} />
+                    </button>
+                    <button
+                      type="button"
+                      className="icon-button"
+                      title={t("cancelQueued")}
+                      aria-label={t("cancelQueued")}
+                      disabled={!liveReady}
+                      onClick={() => void cancelQueued(item.entryId)}
+                    >
+                      <X size={13} />
+                    </button>
+                  </span>
                 )}
               </div>
-              {isEditableQueueItem(item) && (
-                <span className="queue-item-actions">
-                  {item.text?.trim() &&
-                    supported.has("prompt") &&
-                    supported.has("cancel_queued") && (
-                      <button
-                        type="button"
-                        className={`icon-button queue-send-now${
-                          sendNowSent?.entryId === item.entryId &&
-                          sendNowSent?.sessionId === sessionId
-                            ? " queue-send-now-sent"
-                            : ""
-                        }`}
-                        title={t("sendNow")}
-                        aria-label={`${t("sendNow")}: ${item.text}`}
-                        onClick={() => void sendQueuedNow(item.entryId)}
-                        disabled={
-                          !liveReady ||
-                          queueRunning ||
-                          (sendNowPending?.entryId === item.entryId &&
-                            sendNowPending?.sessionId === sessionId) ||
-                          (sendNowSent?.entryId === item.entryId &&
-                            sendNowSent?.sessionId === sessionId)
-                        }
-                      >
-                        {sendNowPending?.entryId === item.entryId &&
-                        sendNowPending?.sessionId === sessionId ? (
-                          <Loader2 size={13} className="spin" />
-                        ) : sendNowSent?.entryId === item.entryId &&
-                          sendNowSent?.sessionId === sessionId ? (
-                          <Check size={13} />
-                        ) : queueRunning ? (
-                          <Loader2 size={13} className="spin" />
-                        ) : (
-                          <Play size={13} />
-                        )}
-                      </button>
-                    )}
-                  <button
-                    type="button"
-                    className="icon-button"
-                    title={t("editQueued")}
-                    aria-label={t("editQueued")}
-                    disabled={!liveReady}
-                    onClick={() => editQueued(item)}
-                  >
-                    <SquarePen size={13} />
-                  </button>
-                  <button
-                    type="button"
-                    className="icon-button"
-                    title={t("cancelQueued")}
-                    aria-label={t("cancelQueued")}
-                    disabled={!liveReady}
-                    onClick={() => void cancelQueued(item.entryId)}
-                  >
-                    <X size={13} />
-                  </button>
-                </span>
-              )}
-            </div>
-          ))}
-          {supported.has("queue_message") && !queueEditId && (
-            <div className="queue-compose">
-              <input
-                ref={queueInputRef}
-                value={queueDraft}
-                disabled={!liveReady}
-                onChange={(event) => {
-                  queueDraftRevision.current++;
-                  setQueueDraft(event.target.value);
-                }}
-                placeholder={t("queuePlaceholder")}
-                aria-label={t("queuePlaceholder")}
-                onKeyDown={(event) => {
-                  if (event.key === "Enter") void queuePrompt();
-                }}
-              />
-              <button
-                type="button"
-                onClick={() => void queuePrompt()}
-                disabled={!liveReady || !queueDraft.trim()}
-              >
-                {t("queue")}
-              </button>
-            </div>
-          )}
-        </section>
-      )}
-      {actions.has("history") && historyData && (
-        <section className="diagnostic-section">
-          <h3 className="panel-heading">
-            <span>
-              <History size={14} /> {t("history")}
-            </span>
-            <span className="panel-heading-actions">
-              <strong>{historyData.total}</strong>
-              {historyHasMore && (
+            ))}
+            {supported.has("queue_message") && !queueEditId && (
+              <div className="queue-compose">
+                <input
+                  ref={queueInputRef}
+                  value={queueDraft}
+                  disabled={!liveReady}
+                  onChange={(event) => {
+                    queueDraftRevision.current++;
+                    setQueueDraft(event.target.value);
+                  }}
+                  placeholder={t("queuePlaceholder")}
+                  aria-label={t("queuePlaceholder")}
+                  onKeyDown={(event) => {
+                    if (event.key === "Enter") void queuePrompt();
+                  }}
+                />
                 <button
                   type="button"
-                  className="text-button"
-                  disabled={historyLoading}
-                  onClick={() => void loadOlderHistory()}
+                  onClick={() => void queuePrompt()}
+                  disabled={!liveReady || !queueDraft.trim()}
                 >
-                  {t(historyLoading ? "loading" : "older")}
+                  {t("queue")}
                 </button>
-              )}
-            </span>
-          </h3>
-          {persistedSettlementRows(historyData).length > 0 && (
-            <p className="muted">{t("settlementsRestored")}</p>
-          )}
-          {historyData.openOperations &&
-            historyData.openOperations.length > 0 && (
-              <div className="history-open-operations">
-                <div className="history-subheading">
-                  <Loader2 size={12} /> {t("activeOperations")}
-                </div>
-                {historyData.openOperations.map((operation, index) => (
-                  <details
-                    className="history-item operation-open"
-                    key={String(operation.id ?? operation.runId ?? index)}
-                    open
-                  >
-                    <summary>
-                      <strong>
-                        {historyRecordLabel({
-                          ...operation,
-                          type: operation.type ?? "operation",
-                        })}
-                      </strong>
-                      <span>{t("toolRunning")}</span>
-                    </summary>
-                    <pre>{historyRecordDetails(operation)}</pre>
-                  </details>
-                ))}
               </div>
             )}
-          <div className="history-list history-timeline">
-            {historyData.records
-              .slice()
-              .reverse()
-              .map((record) => {
-                const target =
-                  typeof record.sourceLeafId === "string"
-                    ? record.sourceLeafId
-                    : null;
-                const recordId = String(record.id ?? record.seq);
-                const time = historyRecordTime(record);
-                const runId =
-                  typeof record.runId === "string"
-                    ? record.runId.slice(0, 12)
-                    : null;
-                return (
-                  <details
-                    className="history-item history-timeline-item"
-                    key={recordId}
+          </section>
+        )}
+        {actions.has("history") && historyData && (
+          <section className="diagnostic-section">
+            <h3 className="panel-heading">
+              <span>
+                <History size={14} /> {t("history")}
+              </span>
+              <span className="panel-heading-actions">
+                <strong>{historyData.total}</strong>
+                {historyHasMore && (
+                  <button
+                    type="button"
+                    className="text-button"
+                    disabled={historyLoading}
+                    onClick={() => void loadOlderHistory()}
                   >
-                    <summary>
-                      <div>
-                        <strong>{historyRecordLabel(record)}</strong>
-                        <span>
-                          {t("sequenceLabel")} {String(record.seq ?? "—")}
-                          {time ? ` · ${time}` : ""}
-                        </span>
-                        {runId && (
+                    {t(historyLoading ? "loading" : "older")}
+                  </button>
+                )}
+              </span>
+            </h3>
+            {persistedSettlementRows(historyData).length > 0 && (
+              <p className="muted">{t("settlementsRestored")}</p>
+            )}
+            {historyData.openOperations &&
+              historyData.openOperations.length > 0 && (
+                <div className="history-open-operations">
+                  <div className="history-subheading">
+                    <Loader2 size={12} /> {t("activeOperations")}
+                  </div>
+                  {historyData.openOperations.map((operation, index) => (
+                    <details
+                      className="history-item operation-open"
+                      key={String(operation.id ?? operation.runId ?? index)}
+                      open
+                    >
+                      <summary>
+                        <strong>
+                          {historyRecordLabel({
+                            ...operation,
+                            type: operation.type ?? "operation",
+                          })}
+                        </strong>
+                        <span>{t("toolRunning")}</span>
+                      </summary>
+                      <pre>{historyRecordDetails(operation)}</pre>
+                    </details>
+                  ))}
+                </div>
+              )}
+            <div className="history-list history-timeline">
+              {historyData.records
+                .slice()
+                .reverse()
+                .map((record) => {
+                  const target =
+                    typeof record.sourceLeafId === "string"
+                      ? record.sourceLeafId
+                      : null;
+                  const recordId = String(record.id ?? record.seq);
+                  const time = historyRecordTime(record);
+                  const runId =
+                    typeof record.runId === "string"
+                      ? record.runId.slice(0, 12)
+                      : null;
+                  return (
+                    <details
+                      className="history-item history-timeline-item"
+                      key={recordId}
+                    >
+                      <summary>
+                        <div>
+                          <strong>{historyRecordLabel(record)}</strong>
                           <span>
-                            {t("runLabel")} {runId}
+                            {t("sequenceLabel")} {String(record.seq ?? "—")}
+                            {time ? ` · ${time}` : ""}
                           </span>
-                        )}
-                      </div>
-                      <div className="history-summary-status">
-                        {Boolean(record.outcome) && (
-                          <span>
-                            {valueLabel(language, String(record.outcome))}
-                          </span>
-                        )}
-                        {Boolean(record.error) &&
-                          typeof record.error === "object" && (
-                            <span className="error-text">
-                              {String(
-                                (record.error as { message?: unknown })
-                                  .message ?? "error",
-                              )}
+                          {runId && (
+                            <span>
+                              {t("runLabel")} {runId}
                             </span>
                           )}
-                      </div>
-                    </summary>
-                    <div className="history-detail">
-                      <pre>{historyRecordDetails(record)}</pre>
-                      {target && actions.has("history_mutation") && (
-                        <div className="history-actions">
-                          <button
-                            title={t("forkHere")}
-                            disabled={mutationPending || forkPending}
-                            onClick={() => void forkCurrent(target)}
-                          >
-                            <GitBranch size={12} /> {t("fork")}
-                          </button>
-                          <button
-                            title={t("rewindHere")}
-                            disabled={mutationPending}
-                            onClick={() => void rewindTo(target)}
-                          >
-                            <RotateCcw size={12} /> {t("rewind")}
-                          </button>
                         </div>
-                      )}
-                    </div>
-                  </details>
-                );
-              })}
-          </div>
-        </section>
-      )}
-      <div className="stat-row">
-        <span>{t("activeTools")}</span>
-        <strong>{runtime?.activeTools?.length ?? 0}</strong>
-      </div>
-      <h3 className="panel-heading">{t("capabilities")}</h3>
-      <div className="tool-stack capability-list">
-        {capabilities?.supportedCommands.map((command) => (
-          <span className="badge" key={command}>
-            {command}
-          </span>
-        ))}
-      </div>
-    </>
-  ) : null;
+                        <div className="history-summary-status">
+                          {Boolean(record.outcome) && (
+                            <span>
+                              {valueLabel(language, String(record.outcome))}
+                            </span>
+                          )}
+                          {Boolean(record.error) &&
+                            typeof record.error === "object" && (
+                              <span className="error-text">
+                                {String(
+                                  (record.error as { message?: unknown })
+                                    .message ?? "error",
+                                )}
+                              </span>
+                            )}
+                        </div>
+                      </summary>
+                      <div className="history-detail">
+                        <pre>{historyRecordDetails(record)}</pre>
+                        {target && actions.has("history_mutation") && (
+                          <div className="history-actions">
+                            <button
+                              title={t("forkHere")}
+                              disabled={mutationPending || forkPending}
+                              onClick={() => void forkCurrent(target)}
+                            >
+                              <GitBranch size={12} /> {t("fork")}
+                            </button>
+                            <button
+                              title={t("rewindHere")}
+                              disabled={mutationPending}
+                              onClick={() => void rewindTo(target)}
+                            >
+                              <RotateCcw size={12} /> {t("rewind")}
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    </details>
+                  );
+                })}
+            </div>
+          </section>
+        )}
+        <div className="stat-row">
+          <span>{t("activeTools")}</span>
+          <strong>{runtime?.activeTools?.length ?? 0}</strong>
+        </div>
+        <h3 className="panel-heading">{t("capabilities")}</h3>
+        <div className="tool-stack capability-list">
+          {capabilities?.supportedCommands.map((command) => (
+            <span className="badge" key={command}>
+              {command}
+            </span>
+          ))}
+        </div>
+      </>
+    ) : null;
 
   return (
     <div
@@ -6936,6 +6933,20 @@ export default function App() {
             )}
             <button
               type="button"
+              className={`icon-button ${panel === "settings" ? "selected" : ""}`}
+              aria-label={t("runtimeSettings")}
+              title={t("runtimeSettings")}
+              aria-pressed={panel === "settings"}
+              onClick={() => {
+                setWorkbenchOpen(false);
+                setTraceHidden(false);
+                setPanel("settings");
+              }}
+            >
+              <SlidersHorizontal size={17} aria-hidden="true" />
+            </button>
+            <button
+              type="button"
               className={`icon-button ${timelineOpen ? "selected" : ""}`}
               disabled={!sessionId}
               aria-label={t("conversationTimeline")}
@@ -6946,29 +6957,13 @@ export default function App() {
             >
               <ListOrdered size={17} aria-hidden="true" />
             </button>
-            <button
-              ref={traceButtonRef}
-              className={`icon-button ${traceOpen ? "selected" : ""}`}
-              disabled={!sessionId}
-              aria-label={t("executionTrace")}
-              title={t("executionTrace")}
-              aria-pressed={traceOpen}
-              onClick={() => {
-                setTraceOpen(!traceOpen);
-                setPanel(false);
-                setWorkbenchOpen(false);
-              }}
-            >
-              <Activity size={17} aria-hidden="true" />
-            </button>
             {project && actions.has("files") && (
               <button
                 className={`icon-button ${workbenchOpen && !panel ? "selected" : ""}`}
                 aria-label={t("toggleFiles")}
                 aria-pressed={workbenchOpen && !panel}
                 onClick={() => {
-                  setTraceOpen(false);
-                  setWorkbenchOpen(!workbenchOpen || panel);
+                  setWorkbenchOpen(!workbenchOpen || panel !== false);
                   setPanel(false);
                 }}
               >
@@ -7123,8 +7118,7 @@ export default function App() {
             <button
               className="banner-action"
               onClick={() => {
-                setTraceOpen(false);
-                setPanel(true);
+                setPanel("settings");
               }}
             >
               {language === "zh" ? "运行时设置" : "Runtime settings"}
@@ -7143,8 +7137,7 @@ export default function App() {
             <button
               className="banner-action"
               onClick={() => {
-                setTraceOpen(false);
-                setPanel(true);
+                setPanel("settings");
               }}
             >
               {language === "zh" ? "运行时设置" : "Runtime settings"}
@@ -7171,8 +7164,7 @@ export default function App() {
             <button
               className="banner-action"
               onClick={() => {
-                setTraceOpen(false);
-                setPanel(true);
+                setPanel("settings");
               }}
             >
               {language === "zh" ? "运行时设置" : "Runtime settings"}
@@ -7841,9 +7833,9 @@ export default function App() {
                           pending={modelPending}
                           onSelect={(entry) => void selectModel(entry)}
                           onRuntime={() => {
-                            setTraceOpen(false);
                             setWorkbenchOpen(false);
-                            setPanel(true);
+                            setTraceHidden(false);
+                            setPanel("settings");
                           }}
                         />
                       )}
@@ -7979,9 +7971,9 @@ export default function App() {
                     type="button"
                     className="slim-metrics-more"
                     onClick={() => {
-                      setTraceOpen(false);
                       setWorkbenchOpen(false);
-                      setPanel(true);
+                      setTraceHidden(false);
+                      setPanel("details");
                     }}
                   >
                     {t("details")}
@@ -7991,9 +7983,7 @@ export default function App() {
             </form>
           </div>
 
-          {(panel ||
-            (traceOpen && sessionId) ||
-            (workbenchOpen && project && actions.has("files"))) && (
+          {(panel || (workbenchOpen && project && actions.has("files"))) && (
             <Splitter
               label={t("resizeWorkbench")}
               value={workbenchWidth}
@@ -8012,8 +8002,9 @@ export default function App() {
               onClose={() => setWorkbenchOpen(false)}
             />
           )}
-          {panel && sessionId && (
+          {panel === "settings" && sessionId && (
             <RuntimePanel
+              initialProviders={providersRequested}
               key={`${sessionId}:${navigationRevision.current}`}
               language={language}
               sessionId={sessionId}
@@ -8052,22 +8043,53 @@ export default function App() {
               }}
               onChange={setRuntime}
               onError={setError}
-              autoRead={autoRead}
-              onAutoRead={setAutoRead}
+              onClose={() => {
+                setProvidersRequested(false);
+                setPanel(false);
+              }}
+            />
+          )}
+
+          {panel === "details" && sessionId && (
+            <SessionDetailsPanel
+              key={`${sessionId}:${navigationRevision.current}`}
+              language={language}
+              sessionId={sessionId}
+              runtime={runtime}
+              project={project ?? null}
+              supported={supported}
+              capabilities={capabilities}
+              seen={seen}
+              leafId={leafId}
+              rows={rows}
+              historyData={historyData}
+              displayStats={displayStats}
               details={inspectorDetails}
+              trace={
+                traceHidden ? null : (
+                  <ExecutionTrace
+                    key={traceBinding}
+                    view={executionTrace}
+                    language={language}
+                    variant="embedded"
+                    onClose={() => setTraceHidden(true)}
+                  />
+                )
+              }
+              onManageProviders={() => {
+                setProvidersRequested(true);
+                setPanel("settings");
+              }}
               onClose={() => setPanel(false)}
             />
           )}
 
-          {traceOpen && sessionId && (
+          {panel === "trace" && sessionId && (
             <ExecutionTrace
               key={traceBinding}
               view={executionTrace}
               language={language}
-              onClose={() => {
-                setTraceOpen(false);
-                traceButtonRef.current?.focus();
-              }}
+              onClose={() => setPanel(false)}
             />
           )}
         </main>
@@ -8435,7 +8457,7 @@ function ModelPicker({
             {t("runtimeSettings")}
           </span>
           <span className="slim-model-runtime-hint">
-            {language === "zh" ? "上下文与工具" : "Context & tools"}
+            {language === "zh" ? "默认模型与工具" : "Defaults & tools"}
           </span>
         </button>
       )}
@@ -9299,14 +9321,12 @@ function RuntimePanel({
   runtime,
   onChange,
   onError,
-  autoRead,
-  onAutoRead,
   onModelSelected,
   onThinkingSelected,
   preference,
   onClearModelPreference,
   onClearThinkingPreference,
-  details,
+  initialProviders,
   onClose,
 }: {
   language: Language;
@@ -9316,14 +9336,12 @@ function RuntimePanel({
   runtime: RuntimeState | null;
   onChange: (value: RuntimeState) => void;
   onError: (message: string) => void;
-  autoRead: boolean;
-  onAutoRead: (value: boolean) => void;
   onModelSelected: ModelSelected;
   onThinkingSelected: (level: string) => void;
   preference: ModelPreference | null;
   onClearModelPreference: () => void;
   onClearThinkingPreference: () => void;
-  details?: ReactNode;
+  initialProviders?: boolean;
   onClose: () => void;
 }) {
   const zh = language === "zh";
@@ -9331,9 +9349,8 @@ function RuntimePanel({
     translate(language, key, values);
   const [models, setModels] = useState<ModelDescriptor[]>([]);
   const [levels, setLevels] = useState<string[]>([]);
-  const context = runtime?.context ?? null;
   const [catalog, setCatalog] = useState<ToolCatalog | null>(null);
-  const [providersOpen, setProvidersOpen] = useState(false);
+  const [providersOpen, setProvidersOpen] = useState(initialProviders ?? false);
   const [pending, setPending] = useState("");
   const mounted = useRef(true);
   const settingsRevision = useRef(0);
@@ -9451,14 +9468,6 @@ function RuntimePanel({
   return (
     <aside className="inspector">
       {heading}
-      <label className="settings-toggle">
-        <input
-          type="checkbox"
-          checked={autoRead}
-          onChange={(event) => onAutoRead(event.target.checked)}
-        />
-        <span>{t("autoRead")}</span>
-      </label>
       <button
         type="button"
         className="provider-manager-entry"
@@ -9468,26 +9477,8 @@ function RuntimePanel({
         <ShieldCheck size={14} aria-hidden="true" />{" "}
         {zh ? "管理供应商" : "Manage providers"}
       </button>
-      <p className="muted">
-        {zh
-          ? "成功选择的模型会在此浏览器中按项目记住，仅用于未来新会话；已有会话不变。"
-          : "Successful model choices are remembered in this browser per project for future new sessions only; existing sessions are unchanged."}
-        {preference?.provider && preference.modelId && (
-          <>
-            {" "}
-            {preference.provider}/{preference.modelId}
-          </>
-        )}
-      </p>
-      <button
-        type="button"
-        disabled={!preference?.provider || !preference.modelId}
-        onClick={onClearModelPreference}
-      >
-        {zh
-          ? "清除模型偏好（未来使用原生默认值）"
-          : "Clear model preference (future native defaults)"}
-      </button>
+
+      <h3 className="panel-heading">{zh ? "本会话" : "This session"}</h3>
       <label htmlFor="model">{zh ? "模型" : "Model"}</label>
       <MenuSelect
         label={zh ? "模型" : "Model"}
@@ -9558,6 +9549,33 @@ function RuntimePanel({
           <> {valueLabel(language, preference.thinkingLevel)}</>
         ) : null}
       </p>
+
+      <h3 className="panel-heading">
+        {zh ? "新会话默认值" : "New-session defaults"}
+      </h3>
+      <p className="muted">
+        {zh
+          ? "记住的模型与思考深度只作用于未来新会话，已有会话保持不变。"
+          : "Remembered model and thinking choices apply to future new sessions only; existing sessions are unchanged."}
+        {preference?.provider && preference.modelId ? (
+          <>
+            {" "}
+            {preference.provider}/{preference.modelId}
+            {preference.thinkingLevel
+              ? ` · ${valueLabel(language, preference.thinkingLevel)}`
+              : ""}
+          </>
+        ) : null}
+      </p>
+      <button
+        type="button"
+        disabled={!preference?.provider || !preference.modelId}
+        onClick={onClearModelPreference}
+      >
+        {zh
+          ? "清除模型偏好（未来使用原生默认值）"
+          : "Clear model preference (future native defaults)"}
+      </button>
       <button
         type="button"
         disabled={!preference?.thinkingLevel}
@@ -9567,43 +9585,6 @@ function RuntimePanel({
           ? "清除思考深度偏好（未来使用默认档位）"
           : "Clear thinking preference (future default off)"}
       </button>
-
-      <h3 className="panel-heading">{zh ? "上下文" : "Context"}</h3>
-      {context ? (
-        <>
-          <div
-            className="context-bar"
-            title={`${context.tokens} / ${context.window}`}
-          >
-            <span
-              className={
-                context.compactionEnabled && context.tokens > context.threshold
-                  ? "context-fill full"
-                  : "context-fill"
-              }
-              style={{
-                width: `${Math.min(100, Math.max(0, context.percent))}%`,
-              }}
-            />
-          </div>
-          <p className="muted">
-            {formatTokens(context.tokens)} / {formatTokens(context.window)} ·{" "}
-            {context.percent}%{context.estimated ? t("estimated") : ""}
-          </p>
-          <p className="muted">
-            {context.compactionEnabled
-              ? t("contextCompacts", {
-                  threshold: formatTokens(context.threshold),
-                  keep: formatTokens(context.keepRecentTokens),
-                })
-              : t("compactionDisabled")}
-          </p>
-        </>
-      ) : (
-        <p className="muted">
-          {zh ? "暂无用量数据" : "No usage reported yet."}
-        </p>
-      )}
 
       <h3 className="panel-heading">{zh ? "启用的工具" : "Active tools"}</h3>
       {catalog ? (
@@ -9642,7 +9623,6 @@ function RuntimePanel({
       ) : (
         <p className="muted">{t("noToolCatalog")}</p>
       )}
-      {details}
       {pending && (
         <p className="muted">
           <Loader2 size={12} className="spin" /> {t("applying")}
@@ -9650,4 +9630,299 @@ function RuntimePanel({
       )}
     </aside>
   );
+}
+
+/**
+ * Read-only companion to RuntimePanel: everything that is observed rather
+ * than adjusted. Usage, the resolved model, what the first turn injected,
+ * where tools/extensions/MCP come from, diagnostics, resources and the
+ * execution trace live here; nothing in this panel mutates host state.
+ */
+function SessionDetailsPanel({
+  language,
+  sessionId,
+  runtime,
+  project,
+  supported,
+  capabilities,
+  seen,
+  leafId,
+  rows,
+  historyData,
+  displayStats,
+  details,
+  trace,
+  onClose,
+  onManageProviders,
+}: {
+  language: Language;
+  sessionId: string;
+  runtime: RuntimeState | null;
+  project: Project | null;
+  supported: Set<string>;
+  capabilities: Capabilities | null;
+  seen: number;
+  leafId: string;
+  rows: Row[];
+  historyData: HistoryResponse | null;
+  displayStats: RuntimeState["stats"];
+  details: ReactNode;
+  trace: ReactNode;
+  onClose: () => void;
+  onManageProviders: () => void;
+}) {
+  const zh = language === "zh";
+  const t = (key: MessageKey, values?: Record<string, string | number>) =>
+    translate(language, key, values);
+  const context = runtime?.context ?? null;
+  const modelId = runtime?.modelId ?? null;
+  const provider = runtime?.provider ?? null;
+  const level = normalizeLevel(runtime?.thinkingLevel);
+  const toolCalls = rows.filter((row) => row.kind === "tool").length;
+  return (
+    <aside className="inspector">
+      <div className="panel-heading">
+        <h2>{t("sessionDetails")}</h2>
+        <button
+          className="icon-button"
+          onClick={onClose}
+          aria-label={t("closePanel")}
+          title={t("closePanel")}
+        >
+          <X size={15} />
+        </button>
+      </div>
+
+      <h3 className="panel-heading">{zh ? "用量" : "Usage"}</h3>
+      {context ? (
+        <>
+          <div
+            className="context-bar"
+            title={`${context.tokens} / ${context.window}`}
+          >
+            <span
+              className={
+                context.compactionEnabled && context.tokens > context.threshold
+                  ? "context-fill full"
+                  : "context-fill"
+              }
+              style={{
+                width: `${Math.min(100, Math.max(0, context.percent))}%`,
+              }}
+            />
+          </div>
+          <p className="muted">
+            {formatTokens(context.tokens)} / {formatTokens(context.window)} ·{" "}
+            {context.percent}%{context.estimated ? t("estimated") : ""}
+          </p>
+          <p className="muted">
+            {context.compactionEnabled
+              ? t("contextCompacts", {
+                  threshold: formatTokens(context.threshold),
+                  keep: formatTokens(context.keepRecentTokens),
+                })
+              : t("compactionDisabled")}
+          </p>
+        </>
+      ) : (
+        <p className="muted">
+          {zh ? "暂无用量数据" : "No usage reported yet."}
+        </p>
+      )}
+
+      <h3 className="panel-heading">
+        {zh ? "模型与思考" : "Model & thinking"}
+      </h3>
+      <div className="stat-row">
+        <span>{zh ? "模型" : "Model"}</span>
+        <strong>{modelId ?? "—"}</strong>
+      </div>
+      <div className="stat-row">
+        <span>{zh ? "供应商" : "Provider"}</span>
+        <strong>{provider ?? "—"}</strong>
+      </div>
+      <div className="stat-row">
+        <span>{zh ? "思考深度" : "Thinking level"}</span>
+        <strong>{level ? valueLabel(language, level) : "—"}</strong>
+      </div>
+
+      <h3 className="panel-heading">{t("initialTurnInjection")}</h3>
+      <p className="muted">{t("initialTurnInjectionHint")}</p>
+      <div className="stat-row">
+        <span>{t("builtinPrompt")}</span>
+        <strong>{t("injectionBuiltIn")}</strong>
+      </div>
+      {project && (
+        <div className="stat-row">
+          <span>{t("contextFiles")}</span>
+          <strong>{t("injectionActive")}</strong>
+        </div>
+      )}
+
+      <h3 className="panel-heading">{t("toolsAndExtensions")}</h3>
+      <div className="stat-row">
+        <span>{t("activeTools")}</span>
+        <strong>{runtime?.activeTools?.length ?? 0}</strong>
+      </div>
+      <button
+        type="button"
+        className="provider-manager-entry"
+        onClick={onManageProviders}
+      >
+        <ShieldCheck size={14} aria-hidden="true" />{" "}
+        {zh ? "管理供应商" : "Manage providers"}
+      </button>
+      {project && (
+        <div className="stat-row">
+          <span>{t("skillsItem")}</span>
+          <strong>
+            <ResourceCatalogCount projectId={project.id} kind="skill" />
+          </strong>
+        </div>
+      )}
+      {project && (
+        <div className="stat-row">
+          <span>{t("extensionsItem")}</span>
+          <strong>
+            <ResourceCatalogCount projectId={project.id} kind="extension" />
+          </strong>
+        </div>
+      )}
+      <div className="stat-row">
+        <span>{t("mcpItem")}</span>
+        <strong>{supported.has("get_available_tools") ? "—" : "—"}</strong>
+      </div>
+
+      <h3 className="panel-heading">{zh ? "会话诊断" : "Diagnostics"}</h3>
+      <div className="stat-row">
+        <span>{t("protocol")}</span>
+        <strong>{capabilities?.protocol ?? "—"}</strong>
+      </div>
+      <div className="stat-row">
+        <span>{t("settlement")}</span>
+        <strong>agent_settled</strong>
+      </div>
+      <div className="stat-row">
+        <span>{t("session")}</span>
+        <strong>{sessionId.slice(0, 8) || "—"}</strong>
+      </div>
+      <div className="stat-row">
+        <span>{t("leaf")}</span>
+        <strong>{leafId ? leafId.slice(0, 8) : "—"}</strong>
+      </div>
+      <div className="stat-row">
+        <span>{t("eventsObserved")}</span>
+        <strong>{seen}</strong>
+      </div>
+      <div className="stat-row">
+        <span>{t("toolCalls")}</span>
+        <strong>{toolCalls}</strong>
+      </div>
+      <div className="stat-row">
+        <span>{t("operations")}</span>
+        <strong>{historyData?.total ?? 0}</strong>
+      </div>
+      {displayStats && (
+        <>
+          <div className="stat-row">
+            <span>{t("tokens")}</span>
+            <strong>
+              {totalTokenCount(displayStats) == null
+                ? "—"
+                : formatTokens(totalTokenCount(displayStats)!)}
+            </strong>
+          </div>
+          <div className="stat-row">
+            <span>{t("inputTokens")}</span>
+            <strong>
+              {inputTokenCount(displayStats) == null
+                ? "—"
+                : formatTokens(inputTokenCount(displayStats)!)}
+            </strong>
+          </div>
+          <div className="stat-row">
+            <span>{t("outputTokens")}</span>
+            <strong>
+              {outputTokenCount(displayStats) == null
+                ? "—"
+                : formatTokens(outputTokenCount(displayStats)!)}
+            </strong>
+          </div>
+          <div className="stat-row">
+            <span>{t("cachedTokens")}</span>
+            <strong>
+              {cachedTokenCount(displayStats) == null
+                ? "—"
+                : formatTokens(cachedTokenCount(displayStats)!)}
+            </strong>
+          </div>
+          <div className="stat-row">
+            <span>{t("cost")}</span>
+            <strong>
+              {costTotal(displayStats) == null
+                ? "—"
+                : `$${costTotal(displayStats)!.toFixed(4)}`}
+            </strong>
+          </div>
+          <div className="stat-row">
+            <span>{t("cacheHit")}</span>
+            <strong>
+              {cacheHitRatio(displayStats) == null
+                ? "—"
+                : `${Math.round(cacheHitRatio(displayStats)! * 100)}%`}
+            </strong>
+          </div>
+        </>
+      )}
+
+      {trace}
+      {details}
+    </aside>
+  );
+}
+
+/**
+ * One read-only count for the details panel: how many resources of `kind`
+ * the native host reports for the session's project (global + project
+ * scopes combined). Errors render as "—" rather than a failed panel.
+ */
+function ResourceCatalogCount({
+  projectId,
+  kind,
+}: {
+  projectId: string;
+  kind: "skill" | "extension";
+}) {
+  const [count, setCount] = useState<number | null>(null);
+  useEffect(() => {
+    let cancelled = false;
+    const controller = new AbortController();
+    setCount(null);
+    void (async () => {
+      try {
+        const scopes = await Promise.all([
+          api.resources(projectId, "global", controller.signal),
+          api.resources(projectId, "project", controller.signal),
+        ]);
+        if (cancelled) return;
+        const total = scopes.reduce(
+          (sum, catalog) =>
+            sum +
+            (catalog.data?.resources ?? []).filter(
+              (entry) => !entry.kind || entry.kind === kind,
+            ).length,
+          0,
+        );
+        setCount(total);
+      } catch {
+        if (!cancelled) setCount(-1);
+      }
+    })();
+    return () => {
+      cancelled = true;
+      controller.abort();
+    };
+  }, [projectId, kind]);
+  if (count === null || count < 0) return <span>—</span>;
+  return <>{count}</>;
 }

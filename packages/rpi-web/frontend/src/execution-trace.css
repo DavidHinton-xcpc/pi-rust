@@ -14,6 +14,17 @@
   line-height: 1.5;
   overflow-wrap: anywhere;
 }
+/* Embedded inside the session details panel: it is a plain block in that
+   panel's scroll flow, never a fixed overlay, so the details footer jump and
+   the rest of the sheet stay reachable while the trace is visible. */
+.workspace .inspector.execution-trace.execution-trace--embedded {
+  width: 100%;
+  flex: none;
+  max-width: none;
+  margin-top: 18px;
+  border-top: 1px solid var(--line);
+  border-bottom: 1px solid var(--line);
+}
 .workspace .inspector.execution-trace.execution-trace--wide {
   position: fixed;
   inset: 51px 0 0 auto;

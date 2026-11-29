@@ -3,6 +3,7 @@ import {
   chooseMenuOption,
   clickRowAction,
   openRuntimePanel,
+  openRuntimeSettings,
   refreshChats,
 } from "./controls";
 import { writeFile } from "node:fs/promises";
@@ -565,6 +566,18 @@ test("message search pages older user messages", async ({ page }) => {
   await expect(page.locator(".history-window-status")).toBeVisible();
 });
 
+test("runtime settings opens without a selected session", async ({ page }) => {
+  await mockHost(page);
+  await page.goto("/");
+  await page
+    .getByRole("button", { name: "New session", exact: false })
+    .first()
+    .click();
+  await expect(page.locator(".toolbar h1")).toHaveText("New session");
+  await openRuntimeSettings(page);
+  await expect(page.locator(".inspector")).toContainText("Active tools");
+});
+
 test("capabilities gate the history and queue inspector", async ({ page }) => {
   await mockHost(page);
   await page.goto("/");
@@ -572,7 +585,10 @@ test("capabilities gate the history and queue inspector", async ({ page }) => {
     page.getByRole("heading", { name: "Mock session" }),
   ).toBeVisible();
   await openRuntimePanel(page);
-  await expect(page.locator(".inspector")).toBeVisible();
+  const details = page
+    .locator("aside.inspector")
+    .filter({ has: page.getByRole("heading", { name: "Session details" }) });
+  await expect(details).toBeVisible();
   await expect(
     page
       .locator(".inspector h3.panel-heading > span:first-child")
@@ -4671,7 +4687,15 @@ test("narrow authenticated sidebar uses icons and all settings follow the chosen
   await page.keyboard.press("Escape");
   await expect(page.getByRole("dialog")).toHaveCount(0);
   await openRuntimePanel(page);
-  const inspector = page.locator(".inspector");
+  const inspector = page
+    .locator("aside.inspector")
+    .filter({ has: page.getByRole("heading", { name: "Session details" }) })
+    .or(
+      page
+        .locator("aside.inspector")
+        .filter({ has: page.getByRole("heading", { name: "会话明细" }) }),
+    )
+    .first();
   await expect(
     inspector.getByRole("heading", { name: "服务商授权" }),
   ).toBeVisible();
@@ -4719,8 +4743,16 @@ test("narrow authenticated sidebar uses icons and all settings follow the chosen
   await chooseLanguage(page, "zh");
   await page.getByRole("button", { name: "关闭面板", exact: true }).click();
   await openRuntimePanel(page);
-  await expect(inspector.getByText("暂无可用工具列表。")).toBeVisible();
-  await chooseMenuOption(page, "思考深度", { label: "低" });
+  // The details sheet shows tools count; thinking-level changes still go
+  // through the composer picker (capability override above).
+  await expect(
+    page
+      .locator("aside.inspector")
+      .filter({ hasText: "会话明细" })
+      .getByText("工具与扩展"),
+  ).toBeVisible();
+  // The composer's thinking picker is independent of the model capability.
+  await chooseMenuOption(page, "选择思考深度", { label: "低" });
   await expect.poll(() => submittedLevel).toBe("low");
   expect(errors).toEqual([]);
   await page.keyboard.press("Control+,");
@@ -4783,7 +4815,13 @@ test("delayed diagnostics from another chat cannot replace the active chat queue
   await expect(page.locator(".queue-item")).toContainText("Current chat queue");
   release();
   await chooseLanguage(page, "zh");
-  await expect(page.locator(".inspector h2")).toHaveText("运行时与上下文");
+  await expect(
+    page
+      .locator("aside.inspector")
+      .filter({ hasText: "会话明细" })
+      .locator("h2")
+      .first(),
+  ).toHaveText("会话明细");
   await expect(page.locator(".queue-item")).toContainText("Current chat queue");
   await expect(page.locator(".queue-item")).not.toContainText("Old chat queue");
 });
@@ -5202,7 +5240,7 @@ test("a pending runtime change cannot overwrite the next chat runtime", async ({
     return route.fallback();
   });
   await page.goto("/");
-  await openRuntimePanel(page);
+  await openRuntimeSettings(page);
   await chooseMenuOption(page, "Thinking level", "high");
   await expect.poll(() => pending).toBe(true);
   await page
@@ -6597,7 +6635,13 @@ test("an archive response respects restoration from another tab", async ({
   );
   release();
   await (await refreshed).finished();
-  await expect(page.locator(".inspector h2")).toHaveText("Runtime and context");
+  await expect(
+    page
+      .locator("aside.inspector")
+      .filter({ hasText: "Session details" })
+      .locator("h2")
+      .first(),
+  ).toHaveText("Session details");
   await expect(
     page.getByRole("heading", { name: "Mock session", exact: true }),
   ).toBeVisible();
@@ -8253,7 +8297,7 @@ test("same model IDs from different providers keep their identity in runtime sel
     return route.fallback();
   });
   await page.goto("/");
-  await openRuntimePanel(page);
+  await openRuntimeSettings(page);
   const model = page.getByRole("button", { name: "Model", exact: true });
   await chooseMenuOption(page, "Model", { label: "Model Beta (beta)" });
   await expect
@@ -8311,7 +8355,7 @@ test("a late tool change cannot replace the next chat tool catalog", async ({
     return route.fallback();
   });
   await page.goto("/");
-  await openRuntimePanel(page);
+  await openRuntimeSettings(page);
   await page.getByRole("checkbox", { name: "old-tool", exact: true }).click();
   await expect.poll(() => pending).toBe(true);
   await page
@@ -8394,7 +8438,7 @@ test("model changes reload supported thinking levels and keep authoritative runt
     return route.fallback();
   });
   await page.goto("/");
-  await openRuntimePanel(page);
+  await openRuntimeSettings(page);
   const thinking = page.getByRole("button", {
     name: "Thinking level",
     exact: true,
@@ -9103,7 +9147,9 @@ for (const mode of [
       // The remaining token readouts moved into the runtime panel; the two
       // always-visible numbers stay scannable next to the composer.
       await openRuntimePanel(page);
-      const tokenDiagnostics = page.locator("aside.inspector");
+      const tokenDiagnostics = page.locator("aside.inspector").filter({
+        has: page.getByRole("heading", { name: "Session details" }),
+      });
       await expect(tokenDiagnostics).toContainText("Input tokens");
       await expect(tokenDiagnostics).toContainText("Cached tokens");
       await expect(tokenDiagnostics).toContainText(
@@ -9270,9 +9316,13 @@ test("automatic compaction resets footer CH and context without a new prompt", a
     metrics.getByLabel("Context: 12k / 1.0M", { exact: true }),
   ).toBeVisible();
   await openRuntimePanel(page);
-  const inspector = page.locator("aside.inspector");
+  const inspector = page
+    .locator("aside.inspector")
+    .filter({ has: page.getByRole("heading", { name: "Session details" }) });
   await expect(
-    inspector.locator(".stat-row").filter({ hasText: "Context" }),
+    inspector
+      .locator(".stat-row")
+      .filter({ has: page.getByText("Context", { exact: true }) }),
   ).toContainText("1.2% / 1.0M");
   await expect(inspector).toContainText("Input tokens");
   await expect(inspector).toContainText("\u2014");

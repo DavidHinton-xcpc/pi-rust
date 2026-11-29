@@ -28,15 +28,49 @@ export async function chooseMenuOption(
 }
 
 /**
- * Open the single right-hand runtime panel.
- *
- * The panel owns runtime settings and the read-only diagnostics that used to
- * live in a separate inspector. It is reached from the composer's "details"
- * jump (always present) or from the runtime entry at the top of the model menu.
+ * Open the right-hand session details panel (read-only: usage, injection,
+ * tools & extensions, diagnostics, execution trace). It is reached from the
+ * composer's "details" jump (always present).
  */
 export async function openRuntimePanel(page: Page) {
   await page.locator(".slim-metrics").getByRole("button").click();
-  await expect(page.locator("aside.inspector")).toBeVisible();
+  await expect(
+    page
+      .locator("aside.inspector")
+      .filter({ has: page.getByRole("heading", { name: "Session details" }) })
+      .or(
+        page
+          .locator("aside.inspector")
+          .filter({ has: page.getByRole("heading", { name: "会话明细" }) }),
+      )
+      .first(),
+  ).toBeVisible();
+}
+
+/**
+ * Open the right-hand runtime settings panel (adjustables only). Reached
+ * from the runtime entry at the top of the model menu, or from the runtime
+ * failure banners.
+ */
+export async function openRuntimeSettings(page: Page) {
+  const button = page
+    .getByRole("button", { name: "Runtime settings", exact: true })
+    .or(page.getByRole("button", { name: "运行时设置", exact: true }))
+    .first();
+  await button.click();
+  await expect(
+    page
+      .locator("aside.inspector")
+      .filter({
+        has: page.getByRole("heading", { name: "Runtime settings" }),
+      })
+      .or(
+        page
+          .locator("aside.inspector")
+          .filter({ has: page.getByRole("heading", { name: "运行时设置" }) }),
+      )
+      .first(),
+  ).toBeVisible();
 }
 
 /**

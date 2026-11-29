@@ -1,5 +1,5 @@
 import { test as base, expect, type Page, type Route } from "@playwright/test";
-import { openRuntimePanel } from "./controls";
+import { openRuntimePanel, openRuntimeSettings } from "./controls";
 
 // This suite owns every /api/** request. It never falls through to a host,
 // reads credentials/configuration, or submits a prompt. Mutations require a
@@ -140,9 +140,7 @@ class ProviderHost {
   }
   get writes() {
     return this.calls.filter((call) =>
-      ["set_model", "set_api_key", "set_provider_config"].includes(
-        call.type,
-      ),
+      ["set_model", "set_api_key", "set_provider_config"].includes(call.type),
     );
   }
   permit(
@@ -460,7 +458,14 @@ async function start(page: Page, language: Language = "en") {
   await expect(page.locator(".toolbar .breadcrumb h1")).toHaveText(titles[A]);
 }
 async function openManager(page: Page, language: Language = "en") {
-  await openRuntimePanel(page);
+  const modelButton = page.locator(".composer-model");
+  if ((await modelButton.count()) && (await modelButton.isEnabled())) {
+    await openRuntimeSettings(page);
+  } else {
+    // Hosts without set_model hide the composer model menu; the details
+    // sheet's provider entry is the remaining path to the manager.
+    await openRuntimePanel(page);
+  }
   await page
     .locator(".inspector")
     .getByRole("button", { name: labels[language].manage, exact: true })
@@ -690,9 +695,9 @@ test("adding a provider collects protocol and model and submits the full configu
     .click();
   const modal = dialog(page);
   await modal.getByLabel("Provider ID", { exact: true }).fill("gateway");
-  await modal.getByLabel("Protocol", { exact: true }).selectOption(
-    "openai-responses",
-  );
+  await modal
+    .getByLabel("Protocol", { exact: true })
+    .selectOption("openai-responses");
   await modal
     .getByLabel("Base URL", { exact: true })
     .fill("https://api.example.test/v1");
@@ -701,22 +706,36 @@ test("adding a provider collects protocol and model and submits the full configu
     labelsInForm.indexOf("Base URL") + 1,
   );
   await modal.getByLabel("Model ID", { exact: true }).fill("model-a");
-  await modal.getByLabel("Model name (optional)", { exact: true }).fill("Model A");
-  await modal.getByLabel("API Key", { exact: true }).fill("fixture-provider-key");
-  await modal.getByRole("button", { name: "Fetch models", exact: true }).click();
-  await expect(modal.getByLabel("Available models", { exact: true })).toHaveValue(
-    "model-a",
+  await modal
+    .getByLabel("Model name (optional)", { exact: true })
+    .fill("Model A");
+  await modal
+    .getByLabel("API Key", { exact: true })
+    .fill("fixture-provider-key");
+  await modal
+    .getByRole("button", { name: "Fetch models", exact: true })
+    .click();
+  await expect(
+    modal.getByLabel("Available models", { exact: true }),
+  ).toHaveValue("model-a");
+  await modal
+    .getByLabel("Available models", { exact: true })
+    .selectOption("model-b");
+  await expect(modal.getByLabel("Model ID", { exact: true })).toHaveValue(
+    "model-b",
   );
-  await modal.getByLabel("Available models", { exact: true }).selectOption("model-b");
-  await expect(modal.getByLabel("Model ID", { exact: true })).toHaveValue("model-b");
   await expect(
     modal.getByLabel("Context window (tokens, optional)", { exact: true }),
   ).toHaveValue("256000");
   await expect(
     modal.getByLabel("Max output tokens (optional)", { exact: true }),
   ).toHaveValue("8192");
-  await expect(modal.getByLabel("Supports image input", { exact: true })).toBeChecked();
-  await modal.getByRole("button", { name: "Test connection", exact: true }).click();
+  await expect(
+    modal.getByLabel("Supports image input", { exact: true }),
+  ).toBeChecked();
+  await modal
+    .getByRole("button", { name: "Test connection", exact: true })
+    .click();
   await expect(modal).toContainText("23 ms");
   expect(host.count("get_provider_models")).toBe(1);
   expect(host.count("test_provider_config")).toBe(1);
@@ -778,10 +797,10 @@ test("a configured provider can be edited without echoing its key and deleted", 
     .getByLabel("Model name (optional)", { exact: true })
     .fill("Updated model");
   host.permit("update_provider_config");
-  await modal.getByRole("button", { name: "Save changes", exact: true }).click();
-  await expect
-    .poll(() => host.count("update_provider_config"))
-    .toBe(1);
+  await modal
+    .getByRole("button", { name: "Save changes", exact: true })
+    .click();
+  await expect.poll(() => host.count("update_provider_config")).toBe(1);
   expect(
     host.calls.find((call) => call.type === "update_provider_config")?.body,
   ).toMatchObject({
