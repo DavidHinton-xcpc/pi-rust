@@ -27,6 +27,7 @@ pub struct StdioTransport {
     catalog_revision: Arc<AtomicU64>,
     timeout: u64,
     startup_deadline: Option<Instant>,
+    operation_deadline: Option<Instant>,
 }
 
 fn receive<T>(receiver: &Receiver<T>, deadline: &Deadline) -> Result<T, String> {
@@ -196,6 +197,7 @@ impl StdioTransport {
             catalog_revision,
             timeout: 60,
             startup_deadline: None,
+            operation_deadline: None,
         })
     }
 
@@ -227,7 +229,8 @@ impl StdioTransport {
         control: &Control,
     ) -> Result<(), String> {
         let deadline = Deadline::new(self.timeout, &notification.method, control)
-            .bounded_by(self.startup_deadline);
+            .bounded_by(self.startup_deadline)
+            .bounded_by(self.operation_deadline);
         let result = self.write(
             &serde_json::to_value(notification).map_err(|e| e.to_string())?,
             &deadline,
@@ -242,8 +245,9 @@ impl StdioTransport {
         request: &Request,
         control: &Control,
     ) -> Result<Response, String> {
-        let deadline =
-            Deadline::new(self.timeout, &request.method, control).bounded_by(self.startup_deadline);
+        let deadline = Deadline::new(self.timeout, &request.method, control)
+            .bounded_by(self.startup_deadline)
+            .bounded_by(self.operation_deadline);
         let result = (|| {
             self.write(
                 &serde_json::to_value(request).map_err(|e| e.to_string())?,
@@ -291,6 +295,10 @@ impl StdioTransport {
         self.timeout = seconds.clamp(1, 300);
         self.startup_deadline = None;
     }
+    pub(crate) fn set_operation_deadline(&mut self, end: Option<Instant>) {
+        self.operation_deadline = end;
+    }
+
     pub(crate) fn set_startup_deadline(&mut self, seconds: u64, end: Instant) {
         self.set_timeout(seconds);
         self.startup_deadline = Some(end);

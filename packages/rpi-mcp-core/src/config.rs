@@ -17,6 +17,15 @@ pub enum McpServerConfig {
     Http(HttpServer),
 }
 
+impl McpServerConfig {
+    pub(crate) fn is_enabled(&self) -> bool {
+        match self {
+            Self::Stdio(server) => server.enabled,
+            Self::Http(server) => server.enabled,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]
 pub struct StdioServer {
     pub command: String,

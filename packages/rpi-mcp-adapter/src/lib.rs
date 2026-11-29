@@ -91,7 +91,10 @@ fn mcp_list(
             .filter_map(|tool| tool["name"].as_str())
             .collect();
         if !items.is_empty() {
-            let target = params.get("url").unwrap_or(&params["server"]);
+            let target = match params.get("url").and_then(Value::as_str) {
+                Some(url) => http::validate_mcp_url(url)?.to_string(),
+                None => kit::string_param(&params, "server")?,
+            };
             output["details"]["rpi.providerContext"] = json!({
                 "action":"retain", "group":"mcp-schema", "target":target, "items":items,
                 "additionalTurns":retain_schema_turns
@@ -115,7 +118,9 @@ fn mcp_forget(params: &Value, control: &Control) -> Result<Value, String> {
             .transpose()
     };
     let server = field("server")?;
-    let url = field("url")?;
+    let url = field("url")?
+        .map(|url| http::validate_mcp_url(url).map(|url| url.to_string()))
+        .transpose()?;
     let tool = field("tool")?;
     if (server.is_none() && url.is_none() && tool.is_none()) || (server.is_some() && url.is_some())
     {
@@ -123,7 +128,7 @@ fn mcp_forget(params: &Value, control: &Control) -> Result<Value, String> {
     }
     let mut output = kit::text_result("MCP schema expiration requested.");
     output["details"]["rpi.providerContext"] = json!({
-        "action":"forget", "group":"mcp-schema", "target":server.or(url), "item":tool
+        "action":"forget", "group":"mcp-schema", "target":server.or(url.as_deref()), "item":tool
     });
     Ok(output)
 }

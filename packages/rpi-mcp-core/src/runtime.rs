@@ -51,6 +51,13 @@ impl Transport {
         }
     }
 
+    fn operation_deadline(&mut self, end: Option<Instant>) {
+        match self {
+            Self::Stdio(transport) => transport.set_operation_deadline(end),
+            Self::Http(transport) => transport.set_operation_deadline(end),
+        }
+    }
+
     fn startup_deadline(&mut self, timeout: u64, end: Instant) {
         match self {
             Self::Stdio(transport) => transport.set_startup_deadline(timeout, end),
@@ -87,11 +94,15 @@ impl Session {
         config: &McpServerConfig,
         timeout: u64,
         control: &Control,
-        notifications: &SyncSender<Value>,
+        notifications: Option<&SyncSender<Value>>,
         identity: &ClientIdentity,
         access: &SessionAccess<'_>,
+        operation_deadline: Option<Instant>,
     ) -> Result<Self, String> {
         control.check()?;
+        if operation_deadline.is_some_and(|end| Instant::now() >= end) {
+            return Err("MCP probe deadline elapsed before startup".into());
+        }
         let end = Instant::now() + Duration::from_secs(timeout);
         let mut transport = match config {
             McpServerConfig::Stdio(s) => Transport::Stdio(StdioTransport::start(
@@ -99,7 +110,7 @@ impl Session {
                 &s.args,
                 &s.env,
                 s.cwd.as_deref(),
-                Some(notifications.clone()),
+                notifications.cloned(),
             )?),
             McpServerConfig::Http(s) => Transport::Http(match access {
                 SessionAccess::Legacy { .. } => {
@@ -108,6 +119,7 @@ impl Session {
                 _ => HttpTransport::configured(s, &identity.user_agent())?,
             }),
         };
+        transport.operation_deadline(operation_deadline);
         if matches!(access, SessionAccess::Legacy { .. }) {
             transport.startup_deadline(timeout, end);
         } else {
@@ -438,6 +450,35 @@ impl McpRuntime {
     ) -> Result<Value, String> {
         self.state.list(context, params, control)
     }
+    /// Discover a target using a temporary connection owned by this call.
+    /// The caller's deadline bounds protocol requests and best-effort HTTP cleanup.
+    pub fn probe(
+        &self,
+        context: &CoreRequestContext,
+        params: &Value,
+        control: &Control,
+        deadline: Instant,
+    ) -> Result<Vec<Tool>, String> {
+        control.check()?;
+        let (_, name, config, timeouts) = self.state.resolve_target(context, params, None)?;
+        if !config.is_enabled() {
+            return Err(format!("MCP server {name:?} is disabled"));
+        }
+        let mut session = Session::start(
+            &config,
+            timeouts.startup,
+            control,
+            None,
+            &self.state.identity,
+            &SessionAccess::Legacy {
+                startup_timeout: timeouts.startup,
+            },
+            Some(deadline),
+        )?;
+        session.transport.timeout(timeouts.request);
+        session.tools(control)
+    }
+
     pub fn resources(
         &self,
         context: &CoreRequestContext,
@@ -856,6 +897,21 @@ impl State {
         params: &Value,
         tool: Option<&str>,
     ) -> Result<(String, String, McpServerConfig, ServerTimeouts), String> {
+        let target = self.resolve_target(context, params, tool)?;
+        let (key, name, config, _) = &target;
+        if !config.is_enabled() {
+            self.close_key(key)?;
+            return Err(format!("MCP server {name:?} is disabled"));
+        }
+        Ok(target)
+    }
+
+    fn resolve_target(
+        self: &Arc<Self>,
+        context: &CoreRequestContext,
+        params: &Value,
+        tool: Option<&str>,
+    ) -> Result<(String, String, McpServerConfig, ServerTimeouts), String> {
         let scope = context.scope.clone();
         let (name, identity, mut config, config_path, startup_timeout) =
             if params.get("configPath").is_some() {
@@ -893,14 +949,10 @@ impl State {
                 ("http".into(), url, config, None, None)
             };
         let key = serde_json::to_string(&(scope, identity, &name)).map_err(|e| e.to_string())?;
-        let (enabled, default_timeout) = match &config {
-            McpServerConfig::Stdio(s) => (s.enabled, s.timeout),
-            McpServerConfig::Http(s) => (s.enabled, s.timeout),
+        let default_timeout = match &config {
+            McpServerConfig::Stdio(server) => server.timeout,
+            McpServerConfig::Http(server) => server.timeout,
         };
-        if !enabled {
-            self.close_key(&key)?;
-            return Err(format!("MCP server {name:?} is disabled"));
-        }
         if let McpServerConfig::Stdio(server) = &mut config {
             // A configured cwd is relative to the config file; otherwise use host project cwd.
             if let Some(cwd) = &server.cwd {
@@ -1141,9 +1193,10 @@ impl State {
                 &config,
                 startup_timeout,
                 &control,
-                &entry.notifications,
+                Some(&entry.notifications),
                 &self.identity,
                 &access,
+                None,
             )
             .map_err(|error| match access {
                 SessionAccess::Legacy { .. } => error,

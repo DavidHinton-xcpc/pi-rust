@@ -50,8 +50,9 @@ A targeted operation uses the server's `timeout` (default 60 seconds) or
 protocol request. Each server can set `startupTimeout` in seconds (default 15),
 capped by the effective request timeout. This budget covers connection
 initialization. A probe independently uses a 15-second budget for the whole
-page by default. A listing with `probe: false` and no target reads configuration
-only.
+page by default, including best-effort HTTP session cleanup. Cleanup uses the
+remaining page budget. A listing with `probe: false` and no target reads
+configuration only.
 
 `tool` and raw `method` must be nonblank and at most 200 UTF-8 bytes; schema string
 length limits are character-based, so runtime byte validation remains authoritative.
@@ -135,8 +136,10 @@ full catalog. On supporting hosts, schema results remain visible for the first
 model request and then expire by default. Set `retainSchemaTurns` (0–20) to
 keep them for additional turns. `mcp_forget {"server":"playwright"}` expires
 earlier schema results for that target. Supplying `tool` matches results
-containing the named schema. The transcript retains the original results.
- A model that knows the tool name can call it directly with
+containing the named schema. Direct URL selectors use the same normalization
+as connection discovery. The transcript retains the original results.
+
+A model that knows the tool name can call it directly with
 `mcp_call`:
 
 ```json

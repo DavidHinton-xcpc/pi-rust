@@ -91,6 +91,7 @@ pub struct HttpTransport {
     pub(crate) version: Option<String>,
     timeout: u64,
     startup_deadline: Option<Instant>,
+    operation_deadline: Option<Instant>,
     catalog_revision: AtomicU64,
     configured: bool,
 }
@@ -147,6 +148,7 @@ impl HttpTransport {
             version: None,
             timeout: server.timeout.clamp(1, 300),
             startup_deadline: None,
+            operation_deadline: None,
             catalog_revision: AtomicU64::new(0),
             configured,
         })
@@ -159,6 +161,16 @@ impl HttpTransport {
         self.set_timeout(seconds);
         self.startup_deadline = Some(end);
     }
+    pub(crate) fn set_operation_deadline(&mut self, end: Option<Instant>) {
+        self.operation_deadline = end;
+    }
+
+    fn cleanup_timeout(&self, maximum: Duration) -> Duration {
+        self.operation_deadline.map_or(maximum, |end| {
+            maximum.min(end.saturating_duration_since(Instant::now()))
+        })
+    }
+
     fn post(&self, value: &Value) -> reqwest::RequestBuilder {
         let mut request = self
             .client
@@ -194,8 +206,9 @@ impl HttpTransport {
             .and_then(Value::as_str)
             .unwrap_or("reply")
             .to_string();
-        let deadline =
-            Deadline::new(self.timeout, &method, control).bounded_by(self.startup_deadline);
+        let deadline = Deadline::new(self.timeout, &method, control)
+            .bounded_by(self.startup_deadline)
+            .bounded_by(self.operation_deadline);
         let id = value.get("id").cloned();
         let is_initialize = method == "initialize";
         let mut provisional_session = None;
@@ -209,15 +222,14 @@ impl HttpTransport {
         let (response, session) = match result {
             Ok(result) => result,
             Err(error) => {
-                if error.contains("cancelled") || error.contains("timed out") {
+                let timeout = self.cleanup_timeout(Duration::from_millis(200));
+                if !timeout.is_zero()
+                    && (error.contains("cancelled") || error.contains("timed out"))
+                {
                     if let Some(id) = id {
                         let cancel = json!({"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":id,"reason":error}});
                         self.runtime.block_on(async {
-                            let _ = self
-                                .post(&cancel)
-                                .timeout(Duration::from_millis(200))
-                                .send()
-                                .await;
+                            let _ = self.post(&cancel).timeout(timeout).send().await;
                         });
                     }
                 }
@@ -367,12 +379,16 @@ impl HttpTransport {
     }
     pub fn close(&mut self) {
         if let Some(session) = self.session.take() {
+            let timeout = self.cleanup_timeout(Duration::from_secs(1));
+            if timeout.is_zero() {
+                return;
+            }
             self.runtime.block_on(async {
                 let mut request = self
                     .client
                     .delete(self.url.clone())
                     .header("Mcp-Session-Id", session)
-                    .timeout(Duration::from_secs(1));
+                    .timeout(timeout);
                 if let Some(version) = &self.version {
                     request = request.header("MCP-Protocol-Version", version);
                 }

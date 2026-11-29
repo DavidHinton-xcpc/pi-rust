@@ -1,5 +1,5 @@
 //! Real loopback HTTP fixtures exercise headers, initialization, SSE and ABI results.
-use crate::{mcp_call, mcp_list, runtime, Control};
+use crate::{mcp_call, mcp_forget, mcp_list, runtime, Control};
 use serde_json::{json, Value};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpListener;
@@ -99,10 +99,15 @@ impl Drop for Server {
     }
 }
 fn managed_fixture(sse: bool) -> Server {
+    managed_fixture_with_delays(sse, Duration::ZERO, Duration::ZERO)
+}
+
+fn managed_fixture_with_delays(sse: bool, list_delay: Duration, delete_delay: Duration) -> Server {
     let counter = Mutex::new(0);
     Server::start(move |head, headers, request| {
         if head.starts_with("DELETE") {
             assert!(headers.contains("mcp-session-id: fixture-session"));
+            std::thread::sleep(delete_delay);
             return (200, String::new(), vec![]);
         }
         assert!(headers.contains("accept: application/json, text/event-stream"));
@@ -128,6 +133,7 @@ fn managed_fixture(sse: bool) -> Server {
                 json!({"protocolVersion":"2025-06-18","capabilities":{"tools":{}},"serverInfo":{"name":"fixture","version":"1"}})
             }
             "tools/list" => {
+                std::thread::sleep(list_delay);
                 json!({"tools":[{"name":"image","inputSchema":{"type":"object"}},{"name":"fail","inputSchema":{"type":"object"}}]})
             }
             "tools/call" => {
@@ -348,5 +354,76 @@ fn expired_session_is_reinitialized_without_replaying_tool() {
             .filter(|(_, _, v)| v["method"] == "initialize")
             .count(),
         2
+    );
+}
+
+#[test]
+fn probe_page_deadline_includes_http_cleanup() {
+    let slow = Duration::from_millis(1_250);
+    let fixtures: Vec<_> = (0..3)
+        .map(|_| managed_fixture_with_delays(false, Duration::ZERO, slow))
+        .chain(std::iter::once_with(|| {
+            managed_fixture_with_delays(false, slow, slow)
+        }))
+        .collect();
+    let servers: serde_json::Map<_, _> = fixtures
+        .iter()
+        .enumerate()
+        .map(|(index, fixture)| (format!("server{index}"), json!({"url":fixture.url})))
+        .collect();
+    let config = std::env::temp_dir().join(format!("mcp-http-probe-{}.json", std::process::id()));
+    std::fs::write(&config, json!({"mcpServers":servers}).to_string()).unwrap();
+    let runtime = runtime::new_runtime();
+    let params = json!({"configPath":config,"probe":true,"timeoutSeconds":1});
+    let start = Instant::now();
+    let result = mcp_list(
+        &runtime,
+        &runtime::context(&params),
+        &params,
+        &Control::default(),
+    );
+    let elapsed = start.elapsed();
+    std::fs::remove_file(config).unwrap();
+    assert!(elapsed < Duration::from_millis(1_250), "{elapsed:?}");
+    let result: Value =
+        serde_json::from_str(result.unwrap()["content"][0]["text"].as_str().unwrap()).unwrap();
+    let servers = result["servers"].as_array().unwrap();
+    assert_eq!(servers.len(), 4);
+    for (server, fixture) in servers[..3].iter().zip(&fixtures) {
+        assert_eq!(server["status"], "ready");
+        assert!(fixture
+            .seen
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|(head, _, _)| head.starts_with("DELETE")));
+    }
+    assert_eq!(servers[3]["status"], "failed");
+    assert!(servers[3]["error"]
+        .as_str()
+        .unwrap()
+        .contains("MCP probe timed out"));
+}
+
+#[test]
+fn forget_matches_discovery_for_equivalent_urls() {
+    let fixture = managed_fixture(false);
+    let runtime = runtime::new_runtime();
+    let noncanonical =
+        fixture
+            .url
+            .replacen("http://", "HTTP://", 1)
+            .replacen("/mcp", "/segments/../mcp", 1);
+    let params = json!({"url":noncanonical,"tools":["image"],"retainSchemaTurns":20});
+    let control = Control::default();
+    let discovered = mcp_list(&runtime, &runtime::context(&params), &params, &control).unwrap();
+    let forgot = mcp_forget(&json!({"url":fixture.url}), &control).unwrap();
+    assert_eq!(
+        discovered["details"]["rpi.providerContext"]["target"],
+        fixture.url
+    );
+    assert_eq!(
+        discovered["details"]["rpi.providerContext"]["target"],
+        forgot["details"]["rpi.providerContext"]["target"]
     );
 }

@@ -1,9 +1,9 @@
 use crate::{Control, CoreRequestContext, McpRuntime};
 use serde_json::{json, Value};
-use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 const PAGE_SIZE: usize = 8;
+const RESPONSE_MARGIN: Duration = Duration::from_millis(125);
 
 pub(crate) fn list(
     runtime: &McpRuntime,
@@ -19,6 +19,8 @@ pub(crate) fn list(
             .filter(|n| (1..=300).contains(n))
             .ok_or("timeoutSeconds must be an integer from 1 to 300")?,
     };
+    // Leave time to join workers and serialize the page after network I/O ends.
+    let deadline = Instant::now() + Duration::from_secs(seconds) - RESPONSE_MARGIN;
     let listed = runtime.list(context, params, control)?;
     let servers = listed["servers"]
         .as_array()
@@ -29,31 +31,10 @@ pub(crate) fn list(
         .take(PAGE_SIZE)
         .cloned()
         .collect();
-    let deadline = Instant::now() + Duration::from_secs(seconds);
-    // Probing must neither consume the session's connection slots nor replace
-    // its live connections when the configuration has changed.
-    let probe_runtime = crate::runtime::new_runtime();
     let results = std::thread::scope(|scope| {
-        let probe_runtime = &probe_runtime;
-        let probe_control = Control::default();
-        let (done, wait) = mpsc::channel::<()>();
-        let timer_control = probe_control.clone();
-        scope.spawn(move || loop {
-            let remaining = deadline.saturating_duration_since(Instant::now());
-            if control.check().is_err() || remaining.is_zero() {
-                timer_control.cancel();
-                break;
-            }
-            match wait.recv_timeout(remaining.min(Duration::from_millis(20))) {
-                Err(mpsc::RecvTimeoutError::Timeout) => continue,
-                _ => break,
-            }
-        });
-
         let jobs: Vec<_> = page
             .into_iter()
             .map(|mut server| {
-                let probe_control = probe_control.clone();
                 scope.spawn(move || {
                     if server["enabled"] != true {
                         server["status"] = json!("disabled");
@@ -61,50 +42,14 @@ pub(crate) fn list(
                     }
                     let target =
                         json!({"configPath":params["configPath"],"server":server["server"]});
-                    match probe_runtime.list(context, &target, &probe_control) {
-                        Ok(result) => {
-                            server["status"] = json!("ready");
-                            if let Some(tools) = result["tools"].as_array() {
-                                server["toolCount"] = json!(tools.len());
-                                let names: Vec<_> = tools
-                                    .iter()
-                                    .filter_map(|tool| tool["name"].as_str())
-                                    .filter(|name| !name.trim().is_empty() && name.len() <= 200)
-                                    .take(30)
-                                    .collect();
-                                if names.len() < tools.len() {
-                                    server["toolsTruncated"] = json!(true);
-                                }
-                                server["tools"] = json!(names);
-                            }
-                        }
-                        Err(error) => {
-                            server["status"] = json!("failed");
-                            let (reason, stderr) = error
-                                .split_once("\nMCP server stderr:\n")
-                                .unwrap_or((&error, ""));
-                            server["error"] =
-                                if Instant::now() >= deadline && probe_control.check().is_err() {
-                                    json!(format!("MCP probe timed out after {seconds} seconds"))
-                                } else {
-                                    json!(first_line(reason))
-                                };
-                            if !stderr.is_empty() {
-                                server["stderr"] = json!(first_line(stderr));
-                            }
-                        }
-                    }
-                    server
+                    let result = runtime.probe(context, &target, control, deadline);
+                    describe(server, result, deadline, seconds)
                 })
             })
             .collect();
-        let results: Vec<_> = jobs
-            .into_iter()
+        jobs.into_iter()
             .map(|job| job.join().expect("MCP probe worker panicked"))
-            .collect();
-        // Dropping the sender wakes the timer even when every probe succeeded early.
-        drop(done);
-        results
+            .collect::<Vec<_>>()
     });
 
     control.check()?;
@@ -113,6 +58,45 @@ pub(crate) fn list(
         result["nextOffset"] = json!(offset + PAGE_SIZE);
     }
     Ok(result)
+}
+
+fn describe(
+    mut server: Value,
+    result: Result<Vec<crate::Tool>, String>,
+    deadline: Instant,
+    seconds: u64,
+) -> Value {
+    match result {
+        Ok(tools) => {
+            server["status"] = json!("ready");
+            server["toolCount"] = json!(tools.len());
+            let names: Vec<_> = tools
+                .iter()
+                .map(|tool| tool.name.as_str())
+                .filter(|name| !name.trim().is_empty() && name.len() <= 200)
+                .take(30)
+                .collect();
+            if names.len() < tools.len() {
+                server["toolsTruncated"] = json!(true);
+            }
+            server["tools"] = json!(names);
+        }
+        Err(error) => {
+            server["status"] = json!("failed");
+            let (reason, stderr) = error
+                .split_once("\nMCP server stderr:\n")
+                .unwrap_or((&error, ""));
+            server["error"] = if Instant::now() >= deadline {
+                json!(format!("MCP probe timed out after {seconds} seconds"))
+            } else {
+                json!(first_line(reason))
+            };
+            if !stderr.is_empty() {
+                server["stderr"] = json!(first_line(stderr));
+            }
+        }
+    }
+    server
 }
 
 fn first_line(text: &str) -> String {
