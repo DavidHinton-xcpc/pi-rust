@@ -1690,6 +1690,127 @@ test("the install entry can be dismissed and stays hidden", async ({
   ).toHaveCount(0);
 });
 
+test("narrow desktop sidebar keeps version badges inside the brand row", async ({
+  page,
+}) => {
+  await mockHost(page);
+  await page.route("**/api/v1/capabilities", (route) =>
+    route.fulfill({
+      json: {
+        ...capabilities,
+        version: "0.1.101-preview",
+        hostVersion: "0.31.0",
+      },
+    }),
+  );
+  await page.addInitScript(() => {
+    localStorage.setItem("rpi-sidebar-width", "200");
+  });
+  await page.goto("/");
+  const sidebar = page.locator(".sidebar");
+  const brand = page.locator(".sidebar-brand");
+  await expect(page.locator(".brand-version").first()).toHaveText(
+    "v0.1.101-preview",
+  );
+  await expect(page.locator(".brand-host-version")).toBeHidden();
+  const brandBounds = await brand.evaluate((element) => {
+    const right = element.getBoundingClientRect().right;
+    const overflow = [...element.querySelectorAll(".brand-version")]
+      .filter((node) => node.getBoundingClientRect().width > 0)
+      .filter((node) => node.getBoundingClientRect().right > right + 1)
+      .map((node) => node.textContent ?? "");
+    return { right, overflow };
+  });
+  expect(brandBounds.overflow).toEqual([]);
+  expect(
+    await sidebar.evaluate(
+      (element) => element.scrollWidth <= element.clientWidth,
+    ),
+  ).toBe(true);
+});
+
+/**
+ * The container query measures the sidebar's content box, so the width that
+ * hides the host pill must be driven by the row's real overflow point. These
+ * two cases pin the edges: the 248px default keeps both pills, and the width
+ * where they no longer fit drops only the secondary one.
+ */
+test("the default sidebar width keeps both version pills", async ({ page }) => {
+  await mockHost(page);
+  await page.route("**/api/v1/capabilities", (route) =>
+    route.fulfill({
+      json: {
+        ...capabilities,
+        version: "0.1.101-preview",
+        hostVersion: "0.31.0",
+      },
+    }),
+  );
+  await page.goto("/");
+  await expect(page.locator(".brand-version").first()).toHaveText(
+    "v0.1.101-preview",
+  );
+  await expect(page.locator(".brand-host-version")).toBeVisible();
+  expect(
+    await page.locator(".sidebar-brand").evaluate((element) => ({
+      contentBox: (() => {
+        const style = getComputedStyle(element);
+        return (
+          element.clientWidth -
+          parseFloat(style.paddingLeft) -
+          parseFloat(style.paddingRight)
+        );
+      })(),
+      overflow: element.scrollWidth - element.clientWidth,
+    })),
+  ).toMatchObject({ overflow: 0 });
+});
+
+test("the host pill only drops once the two pills no longer fit", async ({
+  page,
+}) => {
+  await mockHost(page);
+  await page.route("**/api/v1/capabilities", (route) =>
+    route.fulfill({
+      json: {
+        ...capabilities,
+        version: "0.1.101-preview",
+        hostVersion: "0.31.0",
+      },
+    }),
+  );
+  // 240px sidebar (216px content box) is the last width at which both pills
+  // still fit; 234px (215px content box) is the first at which they do not.
+  const measure = async (width: number) => {
+    await page.addInitScript((value) => {
+      localStorage.setItem("rpi-sidebar-width", String(value));
+    }, width);
+    await page.goto("/");
+    await expect(page.locator(".brand-version").first()).toBeAttached();
+    return page.locator(".sidebar-brand").evaluate((element) => {
+      const row = element.getBoundingClientRect();
+      const pills = [...element.querySelectorAll(".brand-version")]
+        .filter((node) => node.getBoundingClientRect().width > 0)
+        .map((node) => (node.textContent ?? "").trim());
+      return {
+        pills,
+        past: [...element.querySelectorAll(".brand-version")]
+          .filter((node) => node.getBoundingClientRect().width > 0)
+          .filter((node) => node.getBoundingClientRect().right > row.right + 1)
+          .map((node) => (node.textContent ?? "").trim()),
+      };
+    });
+  };
+  expect(await measure(240)).toEqual({
+    pills: ["v0.1.101-preview", "host 0.31.0"],
+    past: [],
+  });
+  expect(await measure(234)).toEqual({
+    pills: ["v0.1.101-preview"],
+    past: [],
+  });
+});
+
 test("the sidebar reports the native host version beside the build", async ({
   page,
 }) => {

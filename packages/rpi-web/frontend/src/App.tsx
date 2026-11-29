@@ -6688,24 +6688,28 @@ export default function App() {
             <div className="sidebar-brand">
               <Mark /> <span>rpi</span>{" "}
               <span className="brand-caption">{t("workspace")}</span>
-              {displayedVersion(capabilities) && (
-                <span
-                  className="brand-version"
-                  title={
-                    language === "zh"
-                      ? `当前版本 v${displayedVersion(capabilities)}`
-                      : `Version v${displayedVersion(capabilities)}`
-                  }
-                >
-                  v{displayedVersion(capabilities)}
-                </span>
-              )}
-              {hostVersion && (
-                <span
-                  className="brand-version brand-host-version"
-                  title={t("hostVersionTitle", { version: hostVersion })}
-                >
-                  {t("hostVersion", { version: hostVersion })}
+              {(displayedVersion(capabilities) || hostVersion) && (
+                <span className="sidebar-brand-versions">
+                  {displayedVersion(capabilities) && (
+                    <span
+                      className="brand-version"
+                      title={
+                        language === "zh"
+                          ? `当前版本 v${displayedVersion(capabilities)}`
+                          : `Version v${displayedVersion(capabilities)}`
+                      }
+                    >
+                      v{displayedVersion(capabilities)}
+                    </span>
+                  )}
+                  {hostVersion && (
+                    <span
+                      className="brand-version brand-host-version"
+                      title={t("hostVersionTitle", { version: hostVersion })}
+                    >
+                      {t("hostVersion", { version: hostVersion })}
+                    </span>
+                  )}
                 </span>
               )}
               <button

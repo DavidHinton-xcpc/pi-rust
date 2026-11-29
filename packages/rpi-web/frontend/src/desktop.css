@@ -51,6 +51,29 @@
 .sidebar-brand .brand-caption {
   display: none;
 }
+.sidebar-brand-versions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  margin-left: auto;
+}
+.sidebar-brand-versions .brand-host-version {
+  flex: 0 0 auto;
+}
+/* The sidebar can be narrowed independently of the viewport. Once the build
+   pill and host pill cannot both fit the header, drop the secondary host pill
+   instead of letting it overflow; its title still carries the full version.
+   The threshold must be expressed in the sidebar's *content* box, because
+   inline-size containment measures that box and excludes the 24px horizontal
+   padding. Measured on the desktop brand row (mark + wordmark + both pills +
+   the 8px gap), the pills start to overflow the row at a content box of
+   216px and fit from 217px up. */
+@container sidebar (max-width: 216px) {
+  .sidebar-brand-versions .brand-host-version {
+    display: none;
+  }
+}
 .workspace .brand-mark {
   width: 25px;
   height: 25px;

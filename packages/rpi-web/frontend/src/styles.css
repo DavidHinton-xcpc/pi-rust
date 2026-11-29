@@ -375,6 +375,8 @@ code {
 .sidebar {
   width: 262px;
   flex: 0 0 262px;
+  container-type: inline-size;
+  container-name: sidebar;
   background: var(--sidebar);
   backdrop-filter: blur(24px);
   border-right: 1px solid var(--line);
