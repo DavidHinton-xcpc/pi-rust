@@ -72,6 +72,17 @@ export function DelegationCard({
             </div>
           )}
         </dl>
+        {info.progressPercent !== undefined && row.status !== "error" && (
+          <div className="delegation-progress">
+            <span>{t("delegateProgressEstimate")}</span>
+            <progress
+              aria-label={t("delegateProgressEstimate")}
+              value={info.progressPercent}
+              max={100}
+            />
+            <span>{info.progressPercent}%</span>
+          </div>
+        )}
         {info.turnLimited && (
           <p className="delegation-limit">{t("delegateTurnLimit")}</p>
         )}

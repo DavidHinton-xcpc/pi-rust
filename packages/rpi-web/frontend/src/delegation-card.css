@@ -51,6 +51,17 @@
 .delegation-error {
   color: var(--danger);
 }
+.delegation-progress {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.delegation-progress progress {
+  inline-size: clamp(4rem, 24vw, 12rem);
+}
+
 .delegation-report {
   font-size: 12px;
   line-height: 1.6;

@@ -47,8 +47,26 @@ struct Job {
     // The worker queues bounded deltas; tool progress consumers replace the
     // displayed result, so poll emits a cumulative snapshot instead.
     progress: String,
+    estimate: Option<ProgressEstimate>,
     completed: bool,
     worker: Option<JoinHandle<()>>,
+}
+
+struct ProgressEstimate {
+    started: Instant,
+    timeout: Duration,
+    published: Option<u8>,
+}
+
+impl ProgressEstimate {
+    fn percentage_at(&self, now: Instant) -> u8 {
+        let timeout_ms = self.timeout.as_millis();
+        let elapsed_ms = now.saturating_duration_since(self.started).as_millis();
+        // Five-point steps bound metadata-only emissions. Only settlement can
+        // report 100, even if the child spends its full wall-clock budget.
+        let step = (elapsed_ms.min(timeout_ms) * 20 / timeout_ms).min(19) as u8;
+        (step * 5).max(1)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -337,7 +355,7 @@ fn run_request(
                 }
                 output.send(JobMessage::Done(json!({"kind":"rpi-delegation", "task":request.task,
                     "role":request.role, "maxTurns":request.max_turns, "timeoutSeconds":request.timeout_seconds,
-                    "childId":child.id, "sessionId":child.session_id, "status":"completed",
+                    "childId":child.id, "sessionId":child.session_id, "status":"completed", "progressPercent":100,
                     "turns":result.get("turns"), "turnLimited":result.get("turnLimited"), "report":report}).to_string()))
                     .map_err(|_| "subagent receiver closed")?;
                 return Ok(());
@@ -347,8 +365,12 @@ fn run_request(
     }
 }
 
-fn tool_result(text: &str) -> String {
-    json!({"content":[{"type":"text","text":text}]}).to_string()
+fn tool_result(text: &str, progress_percent: Option<u8>) -> String {
+    let mut result = json!({"content":[{"type":"text","text":text}]});
+    if let Some(percent) = progress_percent {
+        result["details"] = json!({"kind":"rpi-delegation-progress","progressPercent":percent});
+    }
+    result.to_string()
 }
 
 rpi_plugin_sdk::execute_handler!(fn execute(_tool_call_id, params, free_params) {
@@ -360,7 +382,13 @@ rpi_plugin_sdk::execute_handler!(fn execute(_tool_call_id, params, free_params) 
         let host = HOST.get().copied();
         let (sender, receiver) = mpsc::channel();
         let cancelled = Arc::new(AtomicBool::new(false));
-        let worker = match parse_request(&value) {
+        let request = parse_request(&value);
+        let estimate = request.as_ref().ok().map(|request| ProgressEstimate {
+            started: Instant::now(),
+            timeout: Duration::from_secs(request.timeout_seconds),
+            published: None,
+        });
+        let worker = match request {
             Ok(request) => {
                 let token = cancelled.clone();
                 Some(thread::spawn(move || {
@@ -390,7 +418,7 @@ rpi_plugin_sdk::execute_handler!(fn execute(_tool_call_id, params, free_params) 
             }
             Err(error) => { let _ = sender.send(JobMessage::Error(error)); None }
         };
-        JOBS.insert_with_cancel(Job { receiver, progress: String::new(), completed: false, worker }, cancelled)
+        JOBS.insert_with_cancel(Job { receiver, progress: String::new(), estimate, completed: false, worker }, cancelled)
     }).unwrap_or(std::ptr::null_mut())
 });
 
@@ -430,18 +458,38 @@ extern "C" fn poll(
                     }
                 }
             }
-            // Coalesce this poll's deltas before cloning/encoding. Do not queue
-            // cumulative strings or emit one growing snapshot for every delta.
-            let progress = (partial_cb.is_some() && job.progress.len() != previous_len)
-                .then(|| job.progress.clone());
+            let percent = job
+                .estimate
+                .as_ref()
+                .map(|estimate| estimate.percentage_at(Instant::now()));
+            let percentage_changed = terminal.is_none()
+                && job
+                    .estimate
+                    .as_ref()
+                    .is_some_and(|estimate| estimate.published != percent);
+            // Progress is a replacement snapshot. Keep the cumulative text
+            // alongside the estimate, including on metadata-only updates.
+            let progress = if partial_cb.is_some()
+                && (job.progress.len() != previous_len || percentage_changed)
+            {
+                if let Some(estimate) = &mut job.estimate {
+                    estimate.published = percent;
+                }
+                Some((job.progress.clone(), percent))
+            } else {
+                None
+            };
             (progress, terminal)
         };
         // Never call foreign code while holding the job lock.
-        if let (Some(callback), Some(text)) = (partial_cb, progress) {
-            callback(StbString::from_string(tool_result(&text)), user_data);
+        if let (Some(callback), Some((text, percent))) = (partial_cb, progress) {
+            callback(
+                StbString::from_string(tool_result(&text, percent)),
+                user_data,
+            );
         }
         match terminal {
-            Some(Ok(text)) => StepResult::done(StbString::from_string(tool_result(&text))),
+            Some(Ok(text)) => StepResult::done(StbString::from_string(tool_result(&text, None))),
             Some(Err(error)) => StepResult::err(StbString::from_string(error)),
             None => StepResult::pending(StbString::empty()),
         }

@@ -7,8 +7,12 @@ Progress callbacks carry the **cumulative text snapshot**, not an individual
 child delta: consumers replace the displayed tool result on each update. The
 extension coalesces available deltas into at most one snapshot per plugin poll,
 preserving text across polls without retaining cumulative copies in the worker
-queue. Idle polls and empty deltas do not emit duplicate progress. The final
-structured report remains separate and unchanged.
+queue. Partial tool results also include
+`details: { "kind": "rpi-delegation-progress", "progressPercent": 1 }`.
+The percentage estimates elapsed time against the child's timeout, starts at
+1 and advances in steps up to 95, including while no text arrives. It measures
+elapsed execution, not task completion. The final `rpi-delegation` report
+contains `progressPercent: 100` when execution completes successfully.
 
 ## Choosing and specifying a delegation
 

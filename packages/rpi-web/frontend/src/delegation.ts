@@ -1,8 +1,39 @@
+import type { Row } from "./transcript";
+
 export const isDelegationTool = (name: string) =>
   name
     .trim()
     .toLowerCase()
     .replace(/^functions\./, "") === "delegate_task";
+
+/** An unfinished snapshot row carries no live result, even past the replay cursor. */
+export function retainDelegationProgress(
+  restored: Row[],
+  previous: Row[],
+): Row[] {
+  const live = new Map(
+    previous.flatMap((row) =>
+      row.kind === "tool" &&
+      row.status !== "pending" &&
+      isDelegationTool(row.name)
+        ? [[row.id, row] as const]
+        : [],
+    ),
+  );
+  return restored.map((row) => {
+    if (row.kind !== "tool" || row.status === "done" || row.status === "error")
+      return row;
+    const progress = live.get(row.id);
+    if (!progress) return row;
+    return {
+      ...row,
+      result: progress.result,
+      images: progress.images,
+      status: progress.status,
+      timing: progress.timing ?? row.timing,
+    };
+  });
+}
 
 const record = (value: unknown): Record<string, unknown> | null =>
   value && typeof value === "object" && !Array.isArray(value)
@@ -65,6 +96,7 @@ export interface DelegationInfo {
   structured: boolean;
   unknownResult: boolean;
   turnLimited: boolean;
+  progressPercent?: number;
   turns?: number;
   maxTurns?: number;
   timeoutSeconds?: number;
@@ -82,6 +114,12 @@ export function delegationInfo(
   const output = decoded.object;
   const structured = output?.kind === "rpi-delegation";
   const native = structured ? output : null;
+  const details = record(record(parse(result))?.details);
+  const progressPercent = structured
+    ? integer(native?.progressPercent, 0, 100)
+    : details?.kind === "rpi-delegation-progress"
+      ? integer(details.progressPercent, 0, 99)
+      : undefined;
   const task = text(native?.task) || text(input?.task);
   if (!task) return null;
   return {
@@ -100,6 +138,7 @@ export function delegationInfo(
         output && !structured && !text(output.error) && !text(output.message),
       ),
     turnLimited: native?.turnLimited === true,
+    progressPercent,
     turns: integer(native?.turns, 0),
     maxTurns:
       integer(native?.maxTurns, 1, 32) ?? integer(input?.maxTurns, 1, 32),

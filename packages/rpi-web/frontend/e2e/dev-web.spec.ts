@@ -17330,6 +17330,130 @@ test.describe("delegation tool card", () => {
       }),
     ).toHaveCount(0);
   }
+  test("shows and retains delegate text during a held transcript refresh", async ({
+    page,
+  }) => {
+    await setup(page, "en");
+    const progress = "Checking the resource directory";
+    const id = "live-delegate|native-call";
+    const tool = { toolCallId: id, toolName: "delegate_task", args };
+    const assistant = {
+      role: "assistant",
+      content: [{ ...call(id), webTiming: { elapsedMs: 200, running: true } }],
+    };
+    let releaseSnapshot!: () => void;
+    let sendText!: () => void;
+    let finishDelegation!: () => void;
+    const held = new Promise<void>((resolve) => (releaseSnapshot = resolve));
+    const textReady = new Promise<void>((resolve) => (sendText = resolve));
+    const terminal = new Promise<void>((resolve) => (finishDelegation = resolve));
+    let snapshots = 0;
+    await page.route(snapshotRoute, async (route) => {
+      if (++snapshots === 1) {
+        return route.fulfill({
+          json: {
+            sessionId,
+            status: "ready",
+            messages: [],
+            events: [],
+            lastSeq: 4,
+          },
+        });
+      }
+      await held;
+      return route.fulfill({
+        json: {
+          sessionId,
+          status: "running",
+          messages: [
+            { role: "user", content: "Prompt restored from snapshot" },
+            assistant,
+          ],
+          events: [],
+          lastSeq: 8,
+        },
+      });
+    });
+    let streams = 0;
+    const partial = (body: string, percent: number) => ({
+      content: text(body),
+      details: { kind: "rpi-delegation-progress", progressPercent: percent },
+    });
+    const frame = (seq: number, type: string, data: Record<string, unknown>) =>
+      `id: ${seq}\nevent: ${type}\ndata: ${JSON.stringify({ type, ...data })}\n\n`;
+    await page.route(
+      `**/api/v1/sessions/${sessionId}/events?*`,
+      async (route) => {
+        if (++streams === 1) {
+          return route.fulfill({
+            contentType: "text/event-stream",
+            body:
+              "retry: 10\n\n" +
+              frame(5, "agent_start", {}) +
+              frame(6, "tool_execution_start", tool) +
+              frame(7, "tool_execution_update", {
+                ...tool,
+                partialResult: partial("", 20),
+              }),
+          });
+        }
+        if (streams === 2) {
+          await textReady;
+          return route.fulfill({
+            contentType: "text/event-stream",
+            body:
+              "retry: 10\n\n" +
+              frame(8, "tool_execution_update", {
+                ...tool,
+                partialResult: partial(progress, 45),
+              }),
+          });
+        }
+        await terminal;
+        return route.fulfill({
+          contentType: "text/event-stream",
+          body:
+            "retry: 60000\n\n" +
+            frame(9, "tool_execution_end", {
+              ...tool,
+              result: {
+                content: text(JSON.stringify(native({ progressPercent: 100 }))),
+              },
+            }),
+        });
+      },
+    );
+    const card = page.locator(".delegation-card");
+    try {
+      await page.goto("/");
+      await expect.poll(() => snapshots).toBe(2);
+      await expect(card).toHaveClass(/tool-running/);
+      await card.locator(":scope > summary").click();
+      const estimate = card.getByRole("progressbar", {
+        name: "Estimated progress",
+      });
+      await expect(estimate).toHaveAttribute("value", "20");
+      await expect(card.locator(".delegation-report")).toHaveCount(0);
+      sendText();
+      await expect(estimate).toHaveAttribute("value", "45");
+      await expect(card.locator(".delegation-report")).toContainText(progress);
+
+      releaseSnapshot();
+      await expect(page.getByText("Prompt restored from snapshot")).toBeVisible();
+      await expect(estimate).toHaveAttribute("value", "45");
+      await expect(card.locator(".delegation-report")).toContainText(progress);
+
+      finishDelegation();
+      await expect(card).toHaveClass(/tool-done/);
+      await expect(estimate).toHaveAttribute("value", "100");
+      await expect(card.locator(".delegation-report h1")).toHaveText("Report");
+    } finally {
+      releaseSnapshot();
+      sendText();
+      finishDelegation();
+    }
+  });
+
   for (const language of ["en", "zh"] as const) {
     const done =
       language === "zh" ? "委派调用已完成" : "Delegation call completed";

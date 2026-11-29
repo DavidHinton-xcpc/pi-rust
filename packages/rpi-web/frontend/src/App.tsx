@@ -91,7 +91,11 @@ import { useHistoricalMessages } from "./useHistoricalMessages";
 import { AskCard } from "./AskCard";
 import { askInfo, isAskTool } from "./ask";
 import { DelegationCard } from "./DelegationCard";
-import { delegationInfo, isDelegationTool } from "./delegation";
+import {
+  delegationInfo,
+  isDelegationTool,
+  retainDelegationProgress,
+} from "./delegation";
 import { queueDeliverAs } from "./queueKind";
 import {
   api,
@@ -2380,6 +2384,25 @@ export default function App() {
     setDialog(next);
   }, []);
 
+  const applyToolExecution = useCallback((event: SeqEvent, seq: number) => {
+    const started = event.type === "tool_execution_start";
+    const ended = event.type === "tool_execution_end";
+    const result = ended ? event.result : event.partialResult;
+    const id =
+      typeof event.toolCallId === "string" ? event.toolCallId : undefined;
+    setRows((previous) =>
+      upsertTool(previous, String(event.toolCallId ?? seq), {
+        nativeToolCallId: id,
+        name: String(event.toolName ?? "tool"),
+        args: ended ? undefined : event.args,
+        result: started ? undefined : result,
+        images: started ? undefined : imageBlocksOf(result),
+        timing: toolTiming(event.webTiming),
+        status: ended ? (event.isError ? "error" : "done") : "running",
+      }),
+    );
+  }, []);
+
   const applyEvent = useCallback(
     (event: SeqEvent, seq: number) => {
       if (
@@ -2698,55 +2721,21 @@ export default function App() {
           break;
         }
         case "tool_execution_start":
-          setRows((previous) =>
-            upsertTool(previous, String(event.toolCallId ?? seq), {
-              nativeToolCallId:
-                typeof event.toolCallId === "string"
-                  ? event.toolCallId
-                  : undefined,
-              name: String(event.toolName ?? "tool"),
-              args: event.args,
-              timing: toolTiming(event.webTiming),
-              status: "running",
-            }),
-          );
-          break;
         case "tool_execution_update":
-          setRows((previous) =>
-            upsertTool(previous, String(event.toolCallId ?? seq), {
-              nativeToolCallId:
-                typeof event.toolCallId === "string"
-                  ? event.toolCallId
-                  : undefined,
-              name: String(event.toolName ?? "tool"),
-              args: event.args,
-              result: event.partialResult,
-              images: imageBlocksOf(event.partialResult),
-              timing: toolTiming(event.webTiming),
-              status: "running",
-            }),
-          );
-          break;
         case "tool_execution_end":
-          setRows((previous) =>
-            upsertTool(previous, String(event.toolCallId ?? seq), {
-              nativeToolCallId:
-                typeof event.toolCallId === "string"
-                  ? event.toolCallId
-                  : undefined,
-              name: String(event.toolName ?? "tool"),
-              result: event.result,
-              images: imageBlocksOf(event.result),
-              timing: toolTiming(event.webTiming),
-              status: event.isError ? "error" : "done",
-            }),
-          );
+          applyToolExecution(event, seq);
           break;
         default:
           break;
       }
     },
-    [notifySessionCompletion, patchCompacting, showNextDialog, traceEvent],
+    [
+      applyToolExecution,
+      notifySessionCompletion,
+      patchCompacting,
+      showNextDialog,
+      traceEvent,
+    ],
   );
 
   const handleEvent = useCallback(
@@ -3461,7 +3450,12 @@ export default function App() {
           earlierPage.current?.rows ?? [],
           rowsFromMessages(snapshot.messages),
         );
-        setRows((previous) => restoreRowsWithNotes(restored, previous));
+        setRows((previous) =>
+          retainDelegationProgress(
+            restoreRowsWithNotes(restored, previous),
+            previous,
+          ),
+        );
         setPersistedHistory(snapshot.history ?? null);
         setLeafId(snapshot.leafId ?? "");
         setInterrupted(Boolean(snapshot.pendingResume));
@@ -3529,16 +3523,25 @@ export default function App() {
           if (!isCurrent()) return;
           const event = raw as MessageEvent;
           if (refreshingTranscript) {
-            // Answering must remain available even when a history read is slow.
-            // Keep the frame for ordered replay without advancing its cursor.
-            if (name === "ui_dialog_request" || name === "ui_dialog_closed") {
+            // Dialogs and delegate cards remain interactive during a slow
+            // snapshot. Keep frames for ordered replay without advancing the cursor.
+            const dialog =
+              name === "ui_dialog_request" || name === "ui_dialog_closed";
+            const seq = Number(event.lastEventId);
+            if (
+              seq > lastSeq.current &&
+              (dialog || name.startsWith("tool_execution_"))
+            ) {
               try {
-                const control = JSON.parse(event.data) as SeqEvent;
-                if (
-                  control.type === name &&
-                  Number(event.lastEventId) > lastSeq.current
-                )
-                  applyEvent(control, Number(event.lastEventId));
+                const update = JSON.parse(event.data) as SeqEvent;
+                if (update.type === name) {
+                  if (dialog) applyEvent(update, seq);
+                  else if (
+                    typeof update.toolName === "string" &&
+                    isDelegationTool(update.toolName)
+                  )
+                    applyToolExecution(update, seq);
+                }
               } catch {
                 // Malformed frames are ignored by the normal event reader too.
               }
@@ -3785,6 +3788,7 @@ export default function App() {
     };
   }, [
     applyEvent,
+    applyToolExecution,
     capabilities,
     clearAccess,
     handleEvent,

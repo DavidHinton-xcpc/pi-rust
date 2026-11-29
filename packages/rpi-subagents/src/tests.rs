@@ -339,6 +339,7 @@ fn forwards_deltas_and_returns_delegation_metadata_then_disposes() {
     };
     let result: Value = serde_json::from_str(&text).unwrap();
     assert_eq!(result["kind"], "rpi-delegation");
+    assert_eq!(result["progressPercent"], 100);
     assert_eq!(result["report"], "report");
     assert_eq!(result["sessionId"], "child-1");
     let calls = calls.lock().unwrap();
@@ -519,11 +520,16 @@ struct PollJob {
 
 impl PollJob {
     fn new() -> Self {
+        Self::with_estimate(None)
+    }
+
+    fn with_estimate(estimate: Option<ProgressEstimate>) -> Self {
         let (sender, receiver) = mpsc::channel();
         let handle = JOBS.insert_with_cancel(
             Job {
                 receiver,
                 progress: String::new(),
+                estimate,
                 completed: false,
                 worker: None,
             },
@@ -537,6 +543,16 @@ impl PollJob {
     }
 
     fn progress(&self) -> Vec<String> {
+        self.progress_payloads()
+            .into_iter()
+            .map(|value| {
+                assert_eq!(value["content"][0]["type"], "text");
+                value["content"][0]["text"].as_str().unwrap().to_owned()
+            })
+            .collect()
+    }
+
+    fn progress_payloads(&self) -> Vec<Value> {
         let result = poll(self.handle, Some(collect_progress), std::ptr::null_mut());
         // These polls remain pending with an empty payload, so there is no
         // terminal ABI string to reclaim or unsafe union access in the tests.
@@ -545,11 +561,7 @@ impl PollJob {
             progress
                 .take()
                 .into_iter()
-                .map(|text| {
-                    let value: Value = serde_json::from_str(&text).unwrap();
-                    assert_eq!(value["content"][0]["type"], "text");
-                    value["content"][0]["text"].as_str().unwrap().to_owned()
-                })
+                .map(|text| serde_json::from_str(&text).unwrap())
                 .collect()
         })
     }
@@ -559,6 +571,42 @@ impl Drop for PollJob {
     fn drop(&mut self) {
         destroy(self.handle);
     }
+}
+
+#[test]
+fn estimate_updates_without_text_keeps_text_and_stops_below_completion() {
+    let started = Instant::now();
+    let timeout = Duration::from_secs(300);
+    let job = PollJob::with_estimate(Some(ProgressEstimate {
+        started,
+        timeout,
+        published: None,
+    }));
+    let first = job.progress_payloads();
+    assert_eq!(first.len(), 1);
+    assert_eq!(first[0]["content"][0]["text"], "");
+    assert_eq!(
+        first[0]["details"],
+        json!({"kind":"rpi-delegation-progress","progressPercent":1})
+    );
+    job.send("Checking resources");
+    assert_eq!(job.progress(), vec!["Checking resources"]);
+    assert!(job.progress().is_empty());
+
+    let entry = JOBS.get(job.handle).unwrap();
+    let mut state = entry.lock();
+    let estimate = state.estimate.as_mut().unwrap();
+    assert_eq!(estimate.percentage_at(started + timeout / 2), 50);
+    assert_eq!(estimate.percentage_at(started + timeout * 2), 95);
+    estimate.started = Instant::now() - Duration::from_secs(1);
+    estimate.timeout = Duration::from_secs(1);
+    drop(state);
+
+    let current = job.progress_payloads();
+    assert_eq!(current.len(), 1);
+    assert_eq!(current[0]["details"]["progressPercent"], 95);
+    assert_eq!(current[0]["content"][0]["text"], "Checking resources");
+    assert!(job.progress().is_empty());
 }
 
 #[test]
@@ -625,6 +673,7 @@ fn destroy_joins_the_worker_and_retires_the_handle() {
         Job {
             receiver: rx,
             progress: String::new(),
+            estimate: None,
             completed: false,
             worker: Some(worker),
         },
