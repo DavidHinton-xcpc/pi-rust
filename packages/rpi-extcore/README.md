@@ -68,6 +68,10 @@ exact native selection, bounded persistent operation identities and owned idle
 coordination without changing Web/ACP contracts. Capability negotiation uses a
 bounded advertised pure native profile; unsupported backends fail closed.
 
+With local resource management v1, extcore uses advertised per-kind commands
+and shared recovery when available. It also supports the legacy `rpi resource`
+entry point and uses it for a single all-kind catalog with one inventory budget.
+
 `Service::resource_saved_history` is a nonexecuting, bounded canonical native
 reader for closed/blocked sessions, including pending history. It never opens an
 executable host, loads configured resources, repairs a transcript, or falls back

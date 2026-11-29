@@ -191,13 +191,13 @@ fn management_requires_kind_scope_operation_and_native_v1_input_bounds() {
     let request = list();
     let args = arguments(&request).unwrap();
     assert!(ResourceCapabilities { profile: profile() }
-        .require_management(&request, &args)
+        .management_arguments(&request, &args)
         .is_ok());
     for key in ["scopes", "operations"] {
         let mut p = profile();
         p["management"][key] = json!([]);
         assert!(ResourceCapabilities { profile: p }
-            .require_management(&request, &args)
+            .management_arguments(&request, &args)
             .is_err());
     }
     let mut request = LocalResourceRequest {
@@ -211,7 +211,7 @@ fn management_requires_kind_scope_operation_and_native_v1_input_bounds() {
     let mut p = profile();
     p["management"]["kinds"] = json!([]);
     assert!(ResourceCapabilities { profile: p }
-        .require_management(&request, &arguments(&request).unwrap())
+        .management_arguments(&request, &arguments(&request).unwrap())
         .is_err());
     request.operation = LocalResourceOperation::Inspect {
         kind: ResourceKind::Skill,
@@ -228,6 +228,100 @@ fn management_requires_kind_scope_operation_and_native_v1_input_bounds() {
         assert!(arguments(&request).is_err());
     }
 }
+#[test]
+fn management_prefers_scoped_commands_and_keeps_the_aggregate_catalog() {
+    use LocalResourceOperation::*;
+    let mut dual = profile();
+    dual["management"]["commands"] =
+        json!({"package":"package","skill":"skill","extension":"extension"});
+    dual["management"]["recoveryCommand"] = json!(["package", "recover"]);
+    let old = ResourceCapabilities { profile: profile() };
+    let new = ResourceCapabilities { profile: dual };
+    let source = std::env::temp_dir();
+    let version = Some("fixture-version".into());
+    for (operation, namespace) in [
+        (List, "resource"),
+        (Recover, "package"),
+        (
+            Inspect {
+                kind: ResourceKind::Package,
+                name: ".tools".into(),
+            },
+            "package",
+        ),
+        (
+            Remove {
+                kind: ResourceKind::Extension,
+                name: "fixture".into(),
+            },
+            "extension",
+        ),
+        (
+            Install {
+                kind: ResourceKind::Package,
+                name: "fixture".into(),
+                source: source.clone(),
+                version: version.clone(),
+            },
+            "package",
+        ),
+        (
+            Update {
+                kind: ResourceKind::Skill,
+                name: "fixture".into(),
+                source: source.clone(),
+                version: version.clone(),
+            },
+            "skill",
+        ),
+        (
+            Reinstall {
+                kind: ResourceKind::Extension,
+                name: "fixture".into(),
+                source: source.clone(),
+                version: version.clone(),
+            },
+            "extension",
+        ),
+    ] {
+        for scope in [ResourceScope::Project, ResourceScope::Global] {
+            let request = LocalResourceRequest {
+                operation: operation.clone(),
+                scope,
+                ..list()
+            };
+            let legacy = arguments(&request).unwrap();
+            assert_eq!(old.management_arguments(&request, &legacy).unwrap(), legacy);
+            let scoped = new.management_arguments(&request, &legacy).unwrap();
+            let mut expected = legacy.clone();
+            expected[0] = namespace.into();
+            if !matches!(operation, List | Recover) {
+                expected.remove(2);
+            }
+            assert_eq!(scoped, expected);
+        }
+    }
+    let request = LocalResourceRequest {
+        operation: Recover,
+        ..list()
+    };
+    let args = arguments(&request).unwrap();
+    let mut untrusted = new;
+    untrusted.profile["management"]["recoveryCommand"] = json!(["package", "install"]);
+    assert_eq!(
+        untrusted.management_arguments(&request, &args).unwrap(),
+        args
+    );
+    untrusted.profile["management"]["command"] = Value::Null;
+    assert_eq!(
+        untrusted
+            .management_arguments(&request, &args)
+            .unwrap_err()
+            .kind,
+        ResourceErrorKind::Unsupported
+    );
+}
+
 #[test]
 fn success_context_is_strict_but_native_usage_failure_can_have_null_context() {
     let request = list();

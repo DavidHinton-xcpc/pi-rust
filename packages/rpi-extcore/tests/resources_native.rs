@@ -79,6 +79,92 @@ async fn create(service: &Service, selection: ResourceSelection) -> String {
     value["sessionId"].as_str().unwrap().into()
 }
 
+#[tokio::test]
+#[ignore = "requires a trusted native binary; run explicitly and alone"]
+async fn trusted_native_resource_management_catalog() {
+    let bin = PathBuf::from(
+        std::env::var_os("RPI_RESOURCE_NATIVE_BIN").expect("explicit native binary required"),
+    );
+    assert!(
+        bin.is_absolute() && bin.is_file(),
+        "expected an absolute native binary path"
+    );
+    let root = tempfile::tempdir().unwrap();
+    let root = root.path().canonicalize().unwrap();
+    let project = root.join("project");
+    std::fs::create_dir(&project).unwrap();
+    std::env::set_var("RPI_CODING_AGENT_DIR", root.join("agent"));
+
+    let service = Service::new(BackendConfig {
+        project,
+        rpi_bin: bin,
+        session_dir: Some(root.join("sessions")),
+        registry: root.join("registry.json"),
+        ..BackendConfig::default()
+    })
+    .unwrap();
+    let project_id = service::list_projects(&service).await["defaultProjectId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let source = root.join("standalone");
+    put(
+        source.join("SKILL.md"),
+        "---\nname: standalone\ndescription: fixture\n---\nbody",
+    );
+    for scope in [ResourceScope::Project, ResourceScope::Global] {
+        let manage = |operation| {
+            service.manage_resources(LocalResourceRequest {
+                project_id: project_id.clone(),
+                scope,
+                operation,
+            })
+        };
+        let install = manage(LocalResourceOperation::Install {
+            kind: ResourceKind::Skill,
+            name: "standalone".into(),
+            source: source.clone(),
+            version: Some("1".into()),
+        })
+        .await
+        .unwrap();
+        assert!(install.success, "{install:?}");
+        let catalog = service
+            .resource_catalog(project_id.clone(), scope)
+            .await
+            .unwrap();
+        assert_eq!(catalog["scope"], json!(scope));
+        assert_eq!(catalog["kind"], Value::Null);
+        assert!(catalog["data"]["resources"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|item| item["kind"] == "skill"
+                && item["name"] == "standalone"
+                && item["installed"] == true));
+
+        let inspect = manage(LocalResourceOperation::Inspect {
+            kind: ResourceKind::Skill,
+            name: "standalone".into(),
+        })
+        .await
+        .unwrap();
+        assert!(inspect.success, "{inspect:?}");
+        assert_eq!(inspect.observation["kind"], "skill");
+        let remove = manage(LocalResourceOperation::Remove {
+            kind: ResourceKind::Skill,
+            name: "standalone".into(),
+        })
+        .await
+        .unwrap();
+        assert!(remove.success, "{remove:?}");
+        let recovery = manage(LocalResourceOperation::Recover).await.unwrap();
+        assert!(recovery.success, "{recovery:?}");
+        assert_eq!(recovery.observation["data"]["outcome"], "unchanged");
+    }
+    service.shutdown().await;
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "requires supplied trusted native binary and explicitly built cdylib fixture; see docs"]
 async fn trusted_native_resource_service_lifecycle() {

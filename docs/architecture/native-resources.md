@@ -179,6 +179,9 @@ shell; use the platform's executable/cdylib filenames):
 
 ```sh
 export RPI_RESOURCE_NATIVE_BIN="/absolute/native-target/debug/rpi"
+# Only the native executable is needed for the catalog and management test.
+cargo test --locked -p rpi-extcore --test resources_native \
+  trusted_native_resource_management_catalog -- --ignored --exact
 export RPI_RESOURCE_TEST_EXTENSION="/absolute/fixture-target/debug/libplugin_stub.so"
 cargo test --locked -p rpi-extcore --test resources_native \
   trusted_native_resource_service_lifecycle -- --ignored --exact --nocapture

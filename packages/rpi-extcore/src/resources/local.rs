@@ -247,11 +247,11 @@ impl ResourceCapabilities {
         }
         Ok(())
     }
-    fn require_management(
+    fn management_arguments(
         &self,
         request: &LocalResourceRequest,
         args: &[OsString],
-    ) -> ResourceResult<()> {
+    ) -> ResourceResult<Vec<OsString>> {
         let p = &self.profile["management"];
         let supports = |key: &str, value: &str| {
             p[key]
@@ -259,29 +259,47 @@ impl ResourceCapabilities {
                 .is_some_and(|a| a.iter().any(|v| v.as_str() == Some(value)))
         };
         let op = args[1].to_string_lossy();
-        let kind = if matches!(
-            request.operation,
-            LocalResourceOperation::List | LocalResourceOperation::Recover
-        ) {
-            None
-        } else {
-            Some(args[2].to_string_lossy())
+        let kind = match request.operation {
+            LocalResourceOperation::List | LocalResourceOperation::Recover => None,
+            _ => args[2].to_str(),
+        };
+        let unsupported = || {
+            ResourceError::new(
+                ResourceErrorKind::Unsupported,
+                "native management kind/scope/operation unsupported",
+            )
         };
         if p["version"] != 1
-            || p["command"] != "resource"
             || !supports("operations", &op)
             || !supports("scopes", request.scope.argument())
-            || kind.is_some_and(|k| !supports("kinds", &k))
+            || kind.is_some_and(|k| !supports("kinds", k))
             || p["explicitScopeRequired"] != true
             || p["build"] != false
             || p["network"] != false
         {
-            return Err(ResourceError::new(
-                ResourceErrorKind::Unsupported,
-                "native management kind/scope/operation unsupported",
-            ));
+            return Err(unsupported());
         }
-        Ok(())
+
+        // Keep one native catalog observation across all kinds with a shared
+        // inventory budget. Per-kind commands preserve the existing envelopes.
+        if let Some(kind) = kind.filter(|&kind| p["commands"][kind] == kind) {
+            let mut scoped = vec![kind.into(), args[1].clone()];
+            scoped.extend_from_slice(&args[3..]);
+            return Ok(scoped);
+        }
+        if op == "recover"
+            && p["recoveryCommand"]
+                .as_array()
+                .is_some_and(|command| matches!(command.as_slice(), [ns, verb] if ns == "package" && verb == "recover"))
+        {
+            let mut scoped = vec!["package".into(), args[1].clone()];
+            scoped.extend_from_slice(&args[2..]);
+            return Ok(scoped);
+        }
+        if p["command"] == "resource" {
+            return Ok(args.to_vec());
+        }
+        Err(unsupported())
     }
     pub fn require_exact(&self, transition: bool) -> ResourceResult<()> {
         let p = &self.profile;
@@ -452,9 +470,14 @@ pub(crate) async fn execute(
     tokio::task::spawn_blocking(move || {
         let _permit = permit;
         let caps = negotiate_sync(&bin, &cwd)?;
-        caps.require_management(&request, &args)?;
-        let (ok, raw, stderr) =
-            invoke(&bin, &cwd, &args, MAX_STATE_BYTES, Duration::from_secs(30))?;
+        let command = caps.management_arguments(&request, &args)?;
+        let (ok, raw, stderr) = invoke(
+            &bin,
+            &cwd,
+            &command,
+            MAX_STATE_BYTES,
+            Duration::from_secs(30),
+        )?;
         parse_envelope(ok, &raw, &stderr, &request, &args)
     })
     .await
