@@ -17658,7 +17658,7 @@ test.describe("delegation tool card", () => {
       await setup(page, language);
       const input = JSON.stringify({
         task: "Inspect unknown result",
-        maxTurns: 0,
+        maxTurns: -1,
         timeoutSeconds: 1,
       });
       const outputs: unknown[] = [
@@ -17715,6 +17715,30 @@ test.describe("delegation tool card", () => {
         });
         await card.locator(":scope > summary").click();
       }
+    });
+
+    test(`displays the effective unlimited turn budget in ${language}`, async ({
+      page,
+    }) => {
+      await setup(page, language);
+      await snapshot(page, [
+        { role: "assistant", content: [call("unlimited")] },
+        result("unlimited", text(JSON.stringify(native({ maxTurns: 0 })))),
+      ]);
+      await page.goto("/");
+      const card = page.locator(".delegation-card");
+      await card.locator(":scope > summary").click();
+      const execution = card.locator(".delegation-execution");
+      await execution.locator(":scope > summary").click();
+      const turnBudget = execution.locator("dl > div").filter({
+        has: page.getByText(language === "zh" ? "最大轮数" : "Maximum turns", {
+          exact: true,
+        }),
+      });
+      await expect(turnBudget.locator("dd")).toHaveText(
+        language === "zh" ? "无限制" : "Unlimited",
+      );
+      await expect(card.locator(".delegation-limit")).toHaveCount(0);
     });
 
     test(`stdout errors, cancellation and timeout are not success; turnLimited is only a warning in ${language}`, async ({

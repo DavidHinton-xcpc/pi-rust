@@ -515,9 +515,7 @@ fn delegate_schema() -> rpi_plugin_sdk::StableToolSchema {
 }
 
 fn delegate_schema_with_budget_policy(policy: BudgetPolicy) -> rpi_plugin_sdk::StableToolSchema {
-    let mut registered = schema(
-        "delegate_task",
-        "Delegate one bounded, non-recursive task to a host-managed in-memory child session, not a subagent subprocess or isolated worktree. The child inherits the current model/provider, tools, cwd and approval hooks; it shares the workspace and extension state. Supply necessary context, exact scope/file ownership, constraints, acceptance checks and expected report in task; do not assume the child knows the parent conversation. Coordinate overlapping writes. role is a label, not a tool/permission profile. The child cannot delegate further. Streams progress and returns a JSON report; review the report and verify acceptance, including turnLimited. Requires a host supporting IndependentRun.",
+    let mut parameters: Value = serde_json::from_str(
         r#"{
             "type": "object",
             "properties": {
@@ -549,10 +547,8 @@ fn delegate_schema_with_budget_policy(policy: BudgetPolicy) -> rpi_plugin_sdk::S
             "required": ["task"],
             "additionalProperties": true
         }"#,
-    );
-    let mut parameters: Value =
-        serde_json::from_str(&rpi_plugin_sdk::stb_text!(registered.parameters))
-            .expect("static delegate schema");
+    )
+    .expect("static delegate schema");
     if let Some(turns) = policy.max_turns {
         parameters["properties"]["maxTurns"] = json!({"type":"integer", "enum":[turns], "default":turns,
             "description":if turns == 0 { "Operator policy disables the turn limit. Timeout and cancellation still apply; omit maxTurns or use 0.".to_string() } else { format!("Operator policy fixes the per-child turn budget at {turns}.") }});
@@ -561,8 +557,11 @@ fn delegate_schema_with_budget_policy(policy: BudgetPolicy) -> rpi_plugin_sdk::S
         parameters["properties"]["timeoutSeconds"] = json!({"type":"integer", "enum":[seconds], "default":seconds,
             "description":format!("Operator policy fixes the child total wall-clock timeout at {seconds} seconds. Includes model generation, tools and waiting; independent of maxTurns.")});
     }
-    registered.parameters = StbString::from_string(parameters.to_string());
-    registered
+    schema(
+        "delegate_task",
+        "Delegate one bounded, non-recursive task to a host-managed in-memory child session, not a subagent subprocess or isolated worktree. The child inherits the current model/provider, tools, cwd and approval hooks; it shares the workspace and extension state. Supply necessary context, exact scope/file ownership, constraints, acceptance checks and expected report in task; do not assume the child knows the parent conversation. Coordinate overlapping writes. role is a label, not a tool/permission profile. The child cannot delegate further. Streams progress and returns a JSON report; review the report and verify acceptance, including turnLimited. Requires a host supporting IndependentRun.",
+        &parameters.to_string(),
+    )
 }
 
 fn register_plugin(api: &rpi_plugin_sdk::PluginApi) -> i32 {

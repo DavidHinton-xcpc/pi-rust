@@ -141,7 +141,7 @@ export function delegationInfo(
     progressPercent,
     turns: integer(native?.turns, 0),
     maxTurns:
-      integer(native?.maxTurns, 1, 32) ?? integer(input?.maxTurns, 1, 32),
+      integer(native?.maxTurns, 0, 32) ?? integer(input?.maxTurns, 0, 32),
     timeoutSeconds:
       integer(native?.timeoutSeconds, 10, 1800) ??
       integer(input?.timeoutSeconds, 10, 1800),

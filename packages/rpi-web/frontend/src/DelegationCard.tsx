@@ -25,7 +25,10 @@ export function DelegationCard({
   const t = (key: MessageKey) => translate(language, key);
   const waiting = row.status === "pending" || row.status === "running";
   const metadata: Array<[MessageKey, string | number | undefined]> = [
-    ["delegateMaxTurns", info.maxTurns],
+    [
+      "delegateMaxTurns",
+      info.maxTurns === 0 ? t("delegateUnlimitedTurns") : info.maxTurns,
+    ],
     [
       "delegateTimeout",
       info.timeoutSeconds === undefined ? undefined : `${info.timeoutSeconds}s`,
