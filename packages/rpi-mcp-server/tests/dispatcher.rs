@@ -66,7 +66,25 @@ impl Harness {
 
     /// Run the dispatcher, feed queued frames, then stop it and return every
     /// frame the server wrote. `reply` answers native commands.
-    async fn run<S>(mut self, reply: S) -> (Vec<Value>, Vec<Value>)
+    async fn run<S>(self, reply: S) -> (Vec<Value>, Vec<Value>)
+    where
+        S: Fn(&Value) -> Option<Value> + Send + 'static,
+    {
+        self.run_with_elicitation(reply, |frame| {
+            Some(json!({
+                "jsonrpc": "2.0",
+                "id": frame["id"],
+                "result": {"action": "accept", "content": {"choice": "Allow"}},
+            }))
+        })
+        .await
+    }
+
+    async fn run_with_elicitation<S>(
+        mut self,
+        reply: S,
+        mut on_elicitation: impl FnMut(&Value) -> Option<Value>,
+    ) -> (Vec<Value>, Vec<Value>)
     where
         S: Fn(&Value) -> Option<Value> + Send + 'static,
     {
@@ -118,14 +136,9 @@ impl Harness {
             let frame = serde_json::from_str::<Value>(&line).expect("server wrote valid JSON");
             // Answer agent-to-client requests the way a capable client would.
             if frame["method"] == "elicitation/create" {
-                replies.lock().unwrap().push_back(
-                    json!({
-                        "jsonrpc": "2.0",
-                        "id": frame["id"],
-                        "result": {"action": "accept", "content": {"choice": "Allow"}},
-                    })
-                    .to_string(),
-                );
+                if let Some(reply) = on_elicitation(&frame) {
+                    replies.lock().unwrap().push_back(reply.to_string());
+                }
             }
             frames.push(frame);
         }
@@ -336,8 +349,16 @@ async fn prompt_returns_settled_text_and_reports_progress() {
     ));
     // Acceptance is correlated by request id; the settlement then ends the run.
     harness.inject(
-        300,
-        json!({"type":"agent_settled","outcome":"completed","finalText":"pong"}),
+        200,
+        json!({"type":"message_update","eventType":"text_delta","delta":"你"}),
+    );
+    harness.inject(
+        400,
+        json!({"type":"message_update","eventType":"text_delta","delta":"🌊 pong"}),
+    );
+    harness.inject(
+        600,
+        json!({"type":"agent_settled","outcome":"completed","finalText":"你🌊 pong"}),
     );
     let (frames, _) = harness
         .run(|command| {
@@ -365,12 +386,19 @@ async fn prompt_returns_settled_text_and_reports_progress() {
     assert!(result["result"]["content"][0]["text"]
         .as_str()
         .unwrap()
-        .contains("pong"));
+        .contains("你🌊 pong"));
     // Progress notifications only appear when the client supplies a token.
     let progress: Vec<&Value> = frames
         .iter()
         .filter(|frame| frame["method"] == "notifications/progress")
         .collect();
+    assert_eq!(
+        progress
+            .iter()
+            .map(|frame| &frame["params"]["progress"])
+            .collect::<Vec<_>>(),
+        vec![&json!(1), &json!(7)]
+    );
     for frame in progress {
         assert_eq!(frame["params"]["progressToken"], "p1");
     }
@@ -565,6 +593,108 @@ async fn answers_approval_dialogs_through_elicitation() {
             .get("deniedApprovals")
             .is_none(),
         "{result:#?}"
+    );
+}
+
+fn pending_elicitation_prompt() -> Harness {
+    let mut harness = Harness::new();
+    harness.push(request(
+        1,
+        "initialize",
+        json!({"protocolVersion":"2025-06-18","capabilities":{"elicitation":{}}}),
+    ));
+    harness.push(request(
+        2,
+        "tools/call",
+        json!({"name":"rpi_prompt","arguments":{"message":"fixture"}}),
+    ));
+    harness
+}
+
+fn accept_prompt_with_dialog(events: &TestEvents, command: &Value) -> Option<Value> {
+    events
+        .send(json!({
+            "type":"ui_dialog_request",
+            "requestId":"pending-dialog",
+            "title":"Choose a fixture value",
+            "ui":{"kind":"input","timeout":300},
+        }))
+        .unwrap();
+    Some(json!({
+        "type":"response","id":command["id"],"success":true,
+        "data":{"accepted":true},
+    }))
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cancelled_prompt_settles_without_an_elicitation_reply() {
+    let harness = pending_elicitation_prompt();
+    let events = harness.events.clone();
+    let (frames, commands) = harness
+        .run_with_elicitation(
+            move |command| match command["type"].as_str() {
+                Some("prompt") => accept_prompt_with_dialog(&events, command),
+                Some("abort") => Some(json!({"type":"agent_settled","outcome":"aborted"})),
+                _ => None,
+            },
+            |_| {
+                Some(json!({
+                    "jsonrpc":"2.0",
+                    "method":"notifications/cancelled",
+                    "params":{"requestId":2},
+                }))
+            },
+        )
+        .await;
+
+    assert!(commands.iter().any(|frame| frame["type"] == "abort"));
+    assert!(!commands
+        .iter()
+        .any(|frame| frame["type"] == "ui_dialog_response"));
+    let response = frames
+        .iter()
+        .find(|frame| frame["id"] == 2)
+        .expect("the settled prompt must return while elicitation is unanswered");
+    assert_eq!(
+        response["result"]["structuredContent"]["error"],
+        "prompt cancelled"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn host_close_finishes_a_prompt_waiting_on_elicitation() {
+    let harness = pending_elicitation_prompt();
+    let events = harness.events.clone();
+    let host = harness.events.clone();
+    let (frames, commands) = harness
+        .run_with_elicitation(
+            move |command| {
+                if command["type"] == "prompt" {
+                    accept_prompt_with_dialog(&events, command)
+                } else {
+                    None
+                }
+            },
+            move |_| {
+                let host = host.clone();
+                tokio::spawn(async move {
+                    host.send_projected(json!({"type":"host_closed"})).await;
+                });
+                None
+            },
+        )
+        .await;
+
+    assert!(!commands
+        .iter()
+        .any(|frame| frame["type"] == "ui_dialog_response"));
+    let response = frames
+        .iter()
+        .find(|frame| frame["id"] == 2)
+        .expect("native closure must complete the call while elicitation is unanswered");
+    assert_eq!(
+        response["result"]["structuredContent"]["error"],
+        "rpi session ended before the prompt completed"
     );
 }
 

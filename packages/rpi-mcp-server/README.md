@@ -182,6 +182,9 @@ capability during `initialize`:
 - over HTTP the request is delivered on the prompt's SSE stream, so a client that
   asked for JSON responses (or a dialog raised outside a streaming call) is
   denied instead.
+- cancelling the prompt or closing the native host releases the pending
+  elicitation. The bridge completes the call upon native settlement or
+  termination.
 
 Use `--bypass` only for a trusted client and workspace when a run must be allowed
 to use gated tools.
@@ -217,12 +220,10 @@ to use gated tools.
 
 ## Not implemented
 
-MCP prompts, sampling and elicitation. Approval
-requests are denied rather than bridged to the client.
-There is no `--mcp` HTTP listener, no credential bridging and no MCP-level
-authentication: the bridge inherits the native host's provider credentials and
-runs tools with the configured workspace's privileges. Only connect it to a
-trusted MCP client.
+MCP prompt templates and sampling are unsupported. HTTP serving is available
+through the standalone bridge. The bridge inherits the native host's provider
+credentials and runs tools with the configured workspace's privileges. Only
+connect it to a trusted MCP client.
 
 ## Validation
 
@@ -233,8 +234,8 @@ cargo clippy --locked -p rpi-mcp-server --all-targets -- -D warnings
 
 `tests/dispatcher.rs` drives the real dispatcher against a scripted native host
 (`rpi-extcore` `test-support`): framing, `initialize` gating, method errors, tool
-validation, prompt settlement, approval denial, resource reads and subscription
-notifications.
+validation, prompt settlement, approval elicitation and denial, cancellation of
+an unanswered elicitation, resource reads and subscription notifications.
 It does not replace a run against a real `rpi` binary.
 
 `tests/http.rs` starts a loopback listener and covers the HTTP session lifecycle

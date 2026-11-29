@@ -80,10 +80,13 @@ is not part of `rpi-mcp-core` and must not add server policy there:
   `tools/call` requests, 64 queued outbound frames and a 256 KiB tool-result text
   ceiling. Closing stdin drains already-dispatched calls (bounded by 600 s);
   `SessionShutdown` or an I/O error aborts them.
-- MCP prompts, sampling, elicitation and permission-dialog bridging are
-  outside the adapter's supported surface. The adapter has no approval
-  channel, so it answers native `ui_dialog_request` events with
-  `cancelled: true` and reports the denial in the tool result.
+- The adapter maps answerable native `ui_dialog_request` events to
+  `elicitation/create` for clients that advertise elicitation. Core validates
+  the answer against the native dialog. Unsupported, declined or expired
+  requests are denied and recorded in the tool result. Cancellation or native
+  closure releases the pending client request. The native run tracker still
+  determines when the call completes. MCP prompt templates and sampling are
+  outside the supported surface.
 - Resource updates are settlement-driven: the adapter subscribes to the native
   event stream and emits `notifications/resources/updated` for subscribed URIs
   when a run settles. It does not poll the transcript.

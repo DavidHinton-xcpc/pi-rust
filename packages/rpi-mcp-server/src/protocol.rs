@@ -101,7 +101,7 @@ pub struct McpServer {
 struct ServerState {
     initialized: bool,
     /// Request id of the tool call that currently drives the native run.
-    active: Option<String>,
+    active: Option<ActiveCall>,
     /// Resource URIs this client subscribed to.
     subscribed: HashSet<String>,
     /// One session-wide watcher that turns settlements into resource updates.
@@ -110,6 +110,26 @@ struct ServerState {
     elicitation: bool,
     /// Agent-to-client requests awaiting their response, keyed by our id.
     pending_client: HashMap<String, oneshot::Sender<Value>>,
+}
+
+struct ActiveCall {
+    key: String,
+    cancellation_requested: bool,
+}
+
+struct PendingClientRequest<'a> {
+    state: &'a Mutex<ServerState>,
+    key: String,
+}
+
+impl Drop for PendingClientRequest<'_> {
+    fn drop(&mut self) {
+        self.state
+            .lock()
+            .expect("server state")
+            .pending_client
+            .remove(&self.key);
+    }
 }
 
 impl McpServer {
@@ -200,26 +220,18 @@ impl McpServer {
             .expect("server state")
             .pending_client
             .insert(key.clone(), sender);
+        let _pending = PendingClientRequest {
+            state: &self.state,
+            key,
+        };
         let frame = json!({"jsonrpc":"2.0","id":id,"method":method,"params":params});
-        if send(out, frame).await.is_err() {
-            self.state
-                .lock()
-                .expect("server state")
-                .pending_client
-                .remove(&key);
-            return None;
-        }
-        match tokio::time::timeout(deadline, receiver).await {
-            Ok(Ok(value)) => Some(value),
-            _ => {
-                self.state
-                    .lock()
-                    .expect("server state")
-                    .pending_client
-                    .remove(&key);
-                None
-            }
-        }
+        tokio::time::timeout(deadline, async {
+            send(out, frame).await.ok()?;
+            receiver.await.ok()
+        })
+        .await
+        .ok()
+        .flatten()
     }
 
     /// Route a client response to the request that is waiting for it.
@@ -250,7 +262,10 @@ impl McpServer {
         if state.active.is_some() {
             return false;
         }
-        state.active = Some(key);
+        state.active = Some(ActiveCall {
+            key,
+            cancellation_requested: false,
+        });
         true
     }
 
@@ -258,17 +273,20 @@ impl McpServer {
         self.state.lock().expect("server state").active = None;
     }
 
-    /// Whether a cancellation frame targets the in-flight native run.
-    fn take_cancelled(&self, id: &Value) -> bool {
+    /// Record cancellation while retaining the run claim until settlement.
+    fn request_cancellation(&self, id: &Value) -> bool {
         let Some(key) = request_id_key(id) else {
             return false;
         };
         let mut state = self.state.lock().expect("server state");
-        if state.active.as_deref() == Some(key.as_str()) {
-            state.active = None;
-            return true;
+        let Some(active) = state.active.as_mut() else {
+            return false;
+        };
+        if active.key != key || active.cancellation_requested {
+            return false;
         }
-        false
+        active.cancellation_requested = true;
+        true
     }
 
     /// Methods answered without owning the native run.
@@ -545,6 +563,26 @@ impl McpServer {
         ))
     }
 
+    async fn wait_for_host_close(&self) {
+        // Subscribe first so closure between the snapshot and the wait is visible.
+        let mut events = self.session.subscribe();
+        if self.session.snapshot().await.status == "closed" {
+            return;
+        }
+        loop {
+            match events.recv().await {
+                Ok(event) if event.value["type"] == "host_closed" => return,
+                Err(broadcast::error::RecvError::Closed) => return,
+                Err(broadcast::error::RecvError::Lagged(_))
+                    if self.session.snapshot().await.status == "closed" =>
+                {
+                    return;
+                }
+                _ => {}
+            }
+        }
+    }
+
     async fn operation(
         &self,
         message: Option<String>,
@@ -556,6 +594,7 @@ impl McpServer {
             None => self.session.begin_compaction(None).await?,
         };
         let mut text = String::new();
+        let mut progress_chars = 0;
         let mut cancelled = false;
         let mut denied: Vec<String> = Vec::new();
         loop {
@@ -572,21 +611,31 @@ impl McpServer {
             // the client advertised that capability; otherwise it is denied so
             // the run cannot stay pending forever.
             if event["type"] == "ui_dialog_request" {
+                if cancelled {
+                    continue;
+                }
                 if let Some(request_id) = event["requestId"].as_str() {
                     let title = event["title"]
                         .as_str()
                         .filter(|title| !title.trim().is_empty())
                         .unwrap_or("approval");
-                    let response = self
-                        .answer_dialog(request_id, &event, out)
-                        .await
-                        .unwrap_or_else(|| {
-                            json!({
-                                "type": "ui_dialog_response",
-                                "requestId": request_id,
-                                "cancelled": true,
-                            })
-                        });
+                    let answer = tokio::select! {
+                        biased;
+                        _ = run.cancellation.changed() => {
+                            cancelled = true;
+                            continue;
+                        }
+                        // Drop the client wait and let the tracker read native closure.
+                        _ = self.wait_for_host_close() => continue,
+                        answer = self.answer_dialog(request_id, &event, out) => answer,
+                    };
+                    let response = answer.unwrap_or_else(|| {
+                        json!({
+                            "type": "ui_dialog_response",
+                            "requestId": request_id,
+                            "cancelled": true,
+                        })
+                    });
                     if response["cancelled"] == Value::Bool(true)
                         && denied.len() < MAX_DENIED_APPROVALS
                     {
@@ -609,12 +658,13 @@ impl McpServer {
                 };
                 text.push_str(chunk);
                 if let Some(token) = &progress_token {
+                    progress_chars += chunk.chars().count();
                     let notification = json!({
                         "jsonrpc": "2.0",
                         "method": "notifications/progress",
                         "params": {
                             "progressToken": token,
-                            "progress": text.chars().count(),
+                            "progress": progress_chars,
                             "message": "agent output",
                         },
                     });
@@ -632,10 +682,7 @@ impl McpServer {
                         "outcome": format_outcome(outcome),
                     });
                     if !denied.is_empty() {
-                        let note = format!(
-                            "\n\n[denied {} approval request(s): MCP has no approval channel]",
-                            denied.len()
-                        );
+                        let note = format!("\n\n[denied {} approval request(s)]", denied.len());
                         let text = result["text"].as_str().unwrap_or_default().to_string();
                         result["text"] = json!(format!("{text}{note}"));
                         result["deniedApprovals"] = json!(denied);
@@ -770,7 +817,7 @@ where
                     .params
                     .as_ref()
                     .and_then(|params| params.get("requestId"))
-                    .filter(|value| server.take_cancelled(value))
+                    .filter(|value| server.request_cancellation(value))
                 {
                     let _ = target;
                     if server.session.abort_run().await.is_err() {
@@ -1247,6 +1294,45 @@ mod tests {
         assert_eq!(request_id_key(&json!("abc")), Some("abc".into()));
         assert_eq!(request_id_key(&json!(null)), None);
         assert_eq!(request_id_key(&json!({})), None);
+    }
+
+    #[tokio::test]
+    async fn dropping_a_client_request_removes_its_reply_slot() {
+        let (input, _native) = tokio::io::duplex(1024);
+        let (session, _events) = HostSession::test_connection(input, 4);
+        let server = McpServer::from_session(session);
+        let (out, mut frames) = mpsc::channel(1);
+        let mut request = Box::pin(server.client_request(
+            "elicitation/create",
+            json!({}),
+            Duration::from_secs(30),
+            &out,
+        ));
+
+        assert!(futures_util::poll!(&mut request).is_pending());
+        let frame = frames.try_recv().unwrap();
+        assert_eq!(server.state.lock().unwrap().pending_client.len(), 1);
+        drop(request);
+        assert!(server.state.lock().unwrap().pending_client.is_empty());
+        assert!(!server.resolve_client_response(&json!({
+            "jsonrpc":"2.0","id":frame["id"],"result":{"action":"accept"},
+        })));
+    }
+
+    #[tokio::test]
+    async fn cancelled_call_retains_its_claim_until_it_finishes() {
+        let (input, _native) = tokio::io::duplex(1024);
+        let (session, _events) = HostSession::test_connection(input, 4);
+        let server = McpServer::from_session(session);
+
+        assert!(server.claim(&json!(2)));
+        assert!(server.request_cancellation(&json!(2)));
+        assert!(!server.request_cancellation(&json!(2)));
+        assert!(!server.claim(&json!(3)));
+        server.release();
+        assert!(server.claim(&json!(3)));
+        assert!(!server.request_cancellation(&json!(2)));
+        assert!(server.request_cancellation(&json!(3)));
     }
 
     #[test]
