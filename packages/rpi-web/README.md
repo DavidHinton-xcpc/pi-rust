@@ -575,9 +575,10 @@ Environment variables are read at startup; restart the service after changing th
 - Before upgrading, let active tasks finish, back up these data locations, and stop Web. Replace the executable and complete matching `assets/` directory, retain the same projects, registry, session directories, and service user, then restart and check `--version`.
 
 Web Settings uses the last update inventory for up to 30 minutes. **Check now**
-requests a fresh inventory. Checks waiting on the same refresh can share its
-result. When refresh is unavailable, Settings shows the last known inventory
-with the refresh error.
+requests a fresh inventory. Checks waiting on a refresh for the same proxy
+setting can share its result. A check after a proxy change uses the new
+setting. When refresh is unavailable, Settings shows the last known
+inventory with the refresh error.
 
 ## Troubleshooting
 

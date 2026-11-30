@@ -32,6 +32,7 @@ const MAX_TASKS: usize = 32;
 #[derive(Clone)]
 pub(crate) struct UpdateState {
     config: Arc<AppConfig>,
+    settings_path: Result<PathBuf, String>,
     cache: Arc<Mutex<Option<Arc<UpdateInventory>>>>,
     tasks: Arc<Mutex<HashMap<String, UpdateTask>>>,
     /// One install at a time: `rpi update` replaces a running binary and the
@@ -50,12 +51,13 @@ pub(crate) struct UpdateState {
 
 struct UpdateInventory {
     response: Value,
+    proxy: Option<String>,
     expires_at: Instant,
 }
 
 impl UpdateInventory {
-    fn is_fresh(&self) -> bool {
-        Instant::now() < self.expires_at
+    fn is_fresh_for(&self, proxy: Option<&str>) -> bool {
+        self.proxy.as_deref() == proxy && Instant::now() < self.expires_at
     }
 }
 
@@ -111,6 +113,7 @@ struct StatusQuery {
 pub(crate) fn routes(config: Arc<AppConfig>) -> Router {
     let state = Arc::new(UpdateState {
         config,
+        settings_path: settings_path(),
         cache: Arc::new(Mutex::new(None)),
         tasks: Arc::new(Mutex::new(HashMap::new())),
         installing: Arc::new(Mutex::new(false)),
@@ -130,19 +133,23 @@ async fn check(
     Query(query): Query<CheckQuery>,
 ) -> Json<Value> {
     let observed = remembered_inventory(&state);
-    if let Some(inventory) = observed
-        .as_ref()
-        .filter(|inventory| !query.force && inventory.is_fresh())
-    {
-        return Json(inventory.response.clone());
+    if !query.force {
+        if let Some(inventory) = &observed {
+            let proxy = saved_proxy(&state).await;
+            if inventory.is_fresh_for(proxy.as_deref()) {
+                return Json(inventory.response.clone());
+            }
+        }
     }
 
     let _checking = state.checking.lock().await;
+    // The setting may have changed while this request was queued.
+    let proxy = saved_proxy(&state).await;
     let cached = remembered_inventory(&state);
     // A force request can share a refresh completed while it was waiting.
     // Queueing alone does not make the same cached inventory a new result.
     if let Some(inventory) = cached.as_ref().filter(|entry| {
-        entry.is_fresh()
+        entry.is_fresh_for(proxy.as_deref())
             && (!query.force
                 || observed
                     .as_ref()
@@ -155,15 +162,17 @@ async fn check(
     if !inventory_supported(&state).await {
         return Json(unavailable_response(
             cached.as_deref(),
+            proxy.as_deref(),
             "This rpi build has no `rpi updates` command; install a newer native rpi to check for updates."
                 .into(),
         ));
     }
-    let refresh = run_cli_json(&state, &["updates", "refresh", "--json"]).await;
+    let refresh = run_cli_json(&state, &["updates", "refresh", "--json"], proxy.as_deref()).await;
     let (inventory, mut error) = match refresh {
         Ok(value) => (Some(value), None),
         Err(message) => {
-            let fallback = run_cli_json(&state, &["updates", "check", "--json"]).await;
+            let fallback =
+                run_cli_json(&state, &["updates", "check", "--json"], proxy.as_deref()).await;
             match fallback {
                 Ok(value) => (
                     Some(value),
@@ -172,6 +181,7 @@ async fn check(
                 Err(cached_error) => {
                     return Json(unavailable_response(
                         cached.as_deref(),
+                        proxy.as_deref(),
                         format!("{message}; cached check also failed: {cached_error}"),
                     ));
                 }
@@ -185,11 +195,10 @@ async fn check(
         if let Some(message) = error.take() {
             object.insert("error".into(), json!(message));
         }
-        let proxy = saved_proxy();
         object.insert("proxyConfigured".into(), json!(proxy.is_some()));
         object.insert("proxy".into(), json!(proxy));
     }
-    remember_inventory(&state, &response);
+    remember_inventory(&state, &response, proxy);
     Json(response)
 }
 
@@ -217,7 +226,7 @@ fn normalize_inventory(value: &mut Value) {
 }
 
 async fn set_proxy(
-    State(_state): State<Arc<UpdateState>>,
+    State(state): State<Arc<UpdateState>>,
     Json(request): Json<ProxyRequest>,
 ) -> Result<Json<Value>, (axum::http::StatusCode, Json<Value>)> {
     let proxy = request
@@ -232,7 +241,7 @@ async fn set_proxy(
             ));
         }
     }
-    if let Err(message) = write_saved_proxy(proxy.as_deref()) {
+    if let Err(message) = write_saved_proxy(&state, proxy.as_deref()) {
         return Err((
             axum::http::StatusCode::INTERNAL_SERVER_ERROR,
             Json(json!({ "error": message })),
@@ -288,7 +297,8 @@ async fn install(
     let owned_args: Vec<String> = args.iter().map(|value| (*value).to_owned()).collect();
     let owned_id = task_id.clone();
     tokio::spawn(async move {
-        let output = run_cli_command(&runtime, &owned_args).await;
+        let proxy = saved_proxy(&runtime).await;
+        let output = run_cli_command(&runtime, &owned_args, proxy.as_deref()).await;
         let (state_name, message, log) = match output {
             Ok(output) if output.status.success() => (
                 "succeeded",
@@ -370,20 +380,24 @@ fn remembered_inventory(state: &UpdateState) -> Option<Arc<UpdateInventory>> {
     state.cache.lock().expect("update cache poisoned").clone()
 }
 
-fn remember_inventory(state: &UpdateState, value: &Value) {
+fn remember_inventory(state: &UpdateState, value: &Value, proxy: Option<String>) {
     let inventory = Arc::new(UpdateInventory {
         response: value.clone(),
+        proxy,
         expires_at: Instant::now() + CHECK_CACHE_TTL,
     });
     *state.cache.lock().expect("update cache poisoned") = Some(inventory);
 }
 
-fn unavailable_response(stale: Option<&UpdateInventory>, error: String) -> Value {
+fn unavailable_response(
+    stale: Option<&UpdateInventory>,
+    proxy: Option<&str>,
+    error: String,
+) -> Value {
     let mut response = stale.map_or_else(|| json!({}), |inventory| inventory.response.clone());
     normalize_inventory(&mut response);
     if let Some(object) = response.as_object_mut() {
         object.insert("error".into(), json!(error));
-        let proxy = saved_proxy();
         object.insert("proxyConfigured".into(), json!(proxy.is_some()));
         object.insert("proxy".into(), json!(proxy));
     }
@@ -438,9 +452,13 @@ fn help_lists_updates(help: &str) -> bool {
 /// object check is therefore the only honest support test — anything else is
 /// reported as an unsupported binary instead of surfacing model text as an
 /// update inventory.
-async fn run_cli_json(state: &Arc<UpdateState>, args: &[&str]) -> Result<Value, String> {
+async fn run_cli_json(
+    state: &UpdateState,
+    args: &[&str],
+    proxy: Option<&str>,
+) -> Result<Value, String> {
     let owned_args: Vec<String> = args.iter().map(|value| (*value).to_owned()).collect();
-    let output = run_cli_command(state, &owned_args).await?;
+    let output = run_cli_command(state, &owned_args, proxy).await?;
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr).trim().to_owned();
         return Err(if stderr.is_empty() {
@@ -465,16 +483,17 @@ async fn run_cli_json(state: &Arc<UpdateState>, args: &[&str]) -> Result<Value, 
 }
 
 async fn run_cli_command(
-    state: &Arc<UpdateState>,
+    state: &UpdateState,
     args: &[String],
+    proxy: Option<&str>,
 ) -> Result<std::process::Output, String> {
     let mut command = tokio::process::Command::new(&state.config.rpi_bin);
     command.args(args).current_dir(&state.config.project);
-    if let Some(proxy) = saved_proxy() {
+    if let Some(proxy) = proxy {
         // An explicit shell proxy wins, matching the native CLI's own rule.
         for key in ["HTTP_PROXY", "HTTPS_PROXY"] {
             if std::env::var_os(key).is_none() {
-                command.env(key, &proxy);
+                command.env(key, proxy);
             }
         }
     }
@@ -521,9 +540,9 @@ fn settings_path() -> Result<PathBuf, String> {
         .ok_or_else(|| "could not resolve the rpi agent directory".to_owned())
 }
 
-fn saved_proxy() -> Option<String> {
-    let path = settings_path().ok()?;
-    let text = std::fs::read_to_string(path).ok()?;
+async fn saved_proxy(state: &UpdateState) -> Option<String> {
+    let path = state.settings_path.as_ref().ok()?;
+    let text = tokio::fs::read_to_string(path).await.ok()?;
     let value: Value = serde_json::from_str(&text).ok()?;
     value
         .get("httpProxy")
@@ -533,9 +552,9 @@ fn saved_proxy() -> Option<String> {
         .map(str::to_owned)
 }
 
-fn write_saved_proxy(proxy: Option<&str>) -> Result<(), String> {
-    let path = settings_path()?;
-    let mut value = match std::fs::read_to_string(&path) {
+fn write_saved_proxy(state: &UpdateState, proxy: Option<&str>) -> Result<(), String> {
+    let path = state.settings_path.as_ref().map_err(Clone::clone)?;
+    let mut value = match std::fs::read_to_string(path) {
         Ok(text) if text.trim().is_empty() => json!({}),
         Ok(text) => serde_json::from_str(&text)
             .map_err(|error| format!("cannot parse {}: {error}", path.display()))?,
@@ -559,7 +578,7 @@ fn write_saved_proxy(proxy: Option<&str>) -> Result<(), String> {
     }
     let bytes = serde_json::to_vec_pretty(&value)
         .map_err(|error| format!("cannot serialize settings: {error}"))?;
-    write_atomically(&path, &bytes)
+    write_atomically(path, &bytes)
         .map_err(|error| format!("cannot write {}: {error}", path.display()))
 }
 
@@ -653,7 +672,9 @@ mod tests {
     }
 
     fn state_with(bin: std::path::PathBuf) -> Arc<super::UpdateState> {
+        let settings_path = bin.with_extension("settings.json");
         Arc::new(super::UpdateState {
+            settings_path: Ok(settings_path),
             config: Arc::new(crate::server::AppConfig {
                 rpi_bin: bin,
                 ..Default::default()
@@ -737,6 +758,7 @@ printf '%s\n' '{"host":{"name":"rpi","latest":"fresh"},"extensions":[]}'
         super::remember_inventory(
             &state,
             &json!({"checkedAt":super::now_ms(),"host":{"latest":"cached"},"extensions":[]}),
+            None,
         );
 
         let cached = super::check(
@@ -770,12 +792,92 @@ printf '%s\n' '{"host":{"name":"rpi","latest":"fresh"},"extensions":[]}'
         assert_eq!(invocations.lines().count(), 1);
     }
 
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_check_after_proxy_save_does_not_share_the_older_refresh() {
+        use std::future::Future;
+        use std::os::unix::fs::PermissionsExt;
+
+        let root = std::env::temp_dir().join(format!("rpi-proxy-refresh-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&root).unwrap();
+        let cli = root.join("rpi");
+        let started = root.join("rpi.started");
+        let release = root.join("rpi.release");
+        std::fs::write(
+            &cli,
+            r#"#!/bin/sh
+test "$1" = updates && test "$2" = refresh || exit 1
+if ! test -e "$0.started"; then
+    touch "$0.started"
+    attempts=0
+    while ! test -e "$0.release"; do
+        attempts=$((attempts + 1))
+        test "$attempts" -lt 300 || exit 1
+        sleep .01
+    done
+    version=first
+else
+    version=second
+fi
+printf '{"host":{"latest":"%s"},"extensions":[]}\n' "$version"
+"#,
+        )
+        .unwrap();
+        std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let state = state_with(cli);
+        *state.inventory_support.lock().unwrap() = Some(true);
+        let save = |proxy: &str| {
+            super::set_proxy(
+                super::State(state.clone()),
+                super::Json(super::ProxyRequest {
+                    proxy: Some(proxy.to_owned()),
+                }),
+            )
+        };
+        let saved = save("http://127.0.0.1:31111").await.unwrap();
+        assert_eq!(saved.0["proxy"], "http://127.0.0.1:31111");
+
+        let first = tokio::spawn(super::check(
+            super::State(state.clone()),
+            super::Query(super::CheckQuery { force: true }),
+        ));
+        tokio::time::timeout(super::Duration::from_secs(2), async {
+            while !started.is_file() {
+                tokio::time::sleep(super::Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        let saved = save("http://127.0.0.1:31112").await.unwrap();
+        assert_eq!(saved.0["proxy"], "http://127.0.0.1:31112");
+        let mut second = Box::pin(super::check(
+            super::State(state.clone()),
+            super::Query(super::CheckQuery { force: true }),
+        ));
+        std::future::poll_fn(|cx| {
+            assert!(second.as_mut().poll(cx).is_pending());
+            std::task::Poll::Ready(())
+        })
+        .await;
+        std::fs::write(&release, "").unwrap();
+        let (first, second) = tokio::join!(first, second);
+        let first = first.unwrap().0;
+        let second = second.0;
+        std::fs::remove_dir_all(&root).unwrap();
+
+        assert_eq!(first["host"]["latest"], "first");
+        assert_eq!(first["proxy"], "http://127.0.0.1:31111");
+        assert_eq!(second["host"]["latest"], "second");
+        assert_eq!(second["proxy"], "http://127.0.0.1:31112");
+    }
+
     #[tokio::test]
     async fn an_expired_inventory_can_still_be_used_when_refresh_is_unavailable() {
         let state = state_with(std::path::PathBuf::new());
         *state.inventory_support.lock().unwrap() = Some(false);
         *state.cache.lock().unwrap() = Some(Arc::new(super::UpdateInventory {
             response: json!({"checkedAt":1,"host":{"latest":"last known"},"extensions":[]}),
+            proxy: None,
             expires_at: super::Instant::now(),
         }));
         let response = super::check(
