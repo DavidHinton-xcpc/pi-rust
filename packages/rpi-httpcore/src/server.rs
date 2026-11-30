@@ -19,6 +19,8 @@ use auth::{allowed_hosts, configured_password};
 use middleware::{admit_owner, image_cache_control, touch_session_activity};
 use response::HttpReply;
 
+const HTTP_SHUTDOWN_GRACE: Duration = Duration::from_secs(8);
+
 #[derive(Clone)]
 struct AppState {
     backend: Arc<Service>,
@@ -166,39 +168,51 @@ async fn serve_with_native(
     });
     std::io::Write::flush(&mut std::io::stdout())?;
     let mut shutdown_receiver = state.shutdown.clone();
-    let serving = std::future::IntoFuture::into_future(
+    let mut serving = std::future::IntoFuture::into_future(
         axum::serve(listener, router).with_graceful_shutdown(async move {
             if !*shutdown_receiver.borrow_and_update() {
                 let _ = shutdown_receiver.changed().await;
             }
         }),
     );
-    tokio::pin!(serving);
-    let stopped_by_signal = tokio::select! {
+    let result = tokio::select! {
         result = &mut serving => {
-            result?;
-            false
+            state.backend.shutdown().await;
+            result
         }
         _ = stop => {
             println!("  Status      Stopping...");
-            let _ = shutdown.send(true);
-            let _ = tokio::time::timeout(std::time::Duration::from_secs(8), async {
-                state.admission.drain().await;
-                state.backend.shutdown().await;
-                let _ = serving.await;
-            }).await;
-            true
+            graceful_stop(&state, &shutdown, serving, HTTP_SHUTDOWN_GRACE).await
         }
     };
-    if !stopped_by_signal {
-        state.backend.shutdown().await;
-    }
     if let Some(reaper) = idle_reaper {
         reaper.abort();
         let _ = reaper.await;
     }
+    result?;
     println!("  Status      Stopped");
     Ok(())
+}
+
+async fn graceful_stop(
+    state: &AppState,
+    shutdown: &watch::Sender<bool>,
+    serving: impl std::future::Future<Output = std::io::Result<()>>,
+    grace: Duration,
+) -> std::io::Result<()> {
+    state.admission.begin_drain().await;
+    shutdown.send_replace(true);
+    let deadline = tokio::time::Instant::now() + grace;
+    // Keep polling Axum so it closes the listener while admitted handlers
+    // finish. The HTTP deadline cannot skip or cancel native owner cleanup.
+    let ((), transport) = tokio::join!(
+        async {
+            let _ = tokio::time::timeout_at(deadline, state.admission.wait_drained()).await;
+            state.backend.shutdown().await;
+        },
+        tokio::time::timeout_at(deadline, serving),
+    );
+    transport.unwrap_or(Ok(()))
 }
 
 /// Build only the API routes around an existing shared service.
@@ -304,6 +318,99 @@ mod tests {
     use serde_json::{json, Value};
     use std::{convert::Infallible, sync::Arc};
     use tokio::sync::broadcast;
+
+    #[tokio::test]
+    async fn an_admitted_request_cannot_skip_core_shutdown_when_http_grace_expires() {
+        let config = crate::config::AppConfig::default();
+        let backend = service::Service::new(service::BackendConfig {
+            project: config.project.clone(),
+            registry: std::env::temp_dir()
+                .join(format!("rpi-http-drain-{}.json", uuid::Uuid::new_v4())),
+            ..service::BackendConfig::default()
+        })
+        .unwrap();
+        let (shutdown, receiver) = tokio::sync::watch::channel(false);
+        let state = super::app_state(backend.clone(), &config, receiver);
+        let _request = state.admission.try_admit().await.unwrap();
+
+        super::graceful_stop(
+            &state,
+            &shutdown,
+            std::future::pending(),
+            std::time::Duration::ZERO,
+        )
+        .await
+        .unwrap();
+
+        assert!(*state.shutdown.borrow());
+        assert!(!state.admission.is_accepting());
+        let (kind, reply) = service::open_session(&backend, "no-such-session".into()).await;
+        assert_eq!(kind, ReplyKind::Unavailable, "{reply}");
+        assert_eq!(reply["error"], "service shutting down");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn http_grace_expiry_does_not_interrupt_native_cleanup() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let root = std::env::temp_dir().join(format!("rpi-http-stop-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        let executable = root.join("native");
+        std::fs::write(
+            &executable,
+            r#"#!/bin/sh
+printf '%s\n' '{"type":"ready","protocol":"rpi"}'
+while IFS= read -r line; do
+    case "$line" in
+        *'"type":"stop"'*)
+            while [ ! -e release ]; do sleep 0.02; done
+            printf 'finished\n' > stopped
+            exit 0
+            ;;
+    esac
+done
+"#,
+        )
+        .unwrap();
+        std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let backend = service::Service::new(service::BackendConfig {
+            project: root.clone(),
+            registry: root.join("registry.json"),
+            rpi_bin: executable,
+            session_dir: Some(root.join("sessions")),
+            ..service::BackendConfig::default()
+        })
+        .unwrap();
+        let (kind, reply) =
+            service::create_session(&backend, CreateSessionRequest::default()).await;
+        assert_eq!(kind, ReplyKind::Created, "{reply}");
+        let id = reply["sessionId"].as_str().unwrap();
+        let host = backend.live_session(id).await.unwrap();
+        let (shutdown, receiver) = tokio::sync::watch::channel(false);
+        let state = super::app_state(
+            backend.clone(),
+            &crate::config::AppConfig::default(),
+            receiver,
+        );
+        let release = root.join("release");
+        let serving = async {
+            std::fs::write(&release, "")?;
+            std::future::pending().await
+        };
+        super::graceful_stop(&state, &shutdown, serving, std::time::Duration::ZERO)
+            .await
+            .unwrap();
+
+        let marker = std::fs::read_to_string(root.join("stopped"));
+        let status = host.snapshot().await.status;
+        // Ensure the fixture is reaped even if graceful stop regresses.
+        std::fs::write(release, "").unwrap();
+        backend.shutdown().await;
+        std::fs::remove_dir_all(root).unwrap();
+        assert_eq!(marker.unwrap(), "finished\n");
+        assert_eq!(status, "closed");
+    }
 
     #[tokio::test]
     async fn child_sse_preserves_independent_snapshot_boundary_and_typed_updates() {
