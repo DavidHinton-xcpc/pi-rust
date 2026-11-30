@@ -159,12 +159,19 @@ async fn check(
     }
     // Never invoke an unknown subcommand: this CLI sends unrecognized
     // arguments to the prompt path, which spends a model turn per call.
-    if !inventory_supported(&state).await {
+    let support_error = match inventory_supported(&state).await {
+        Ok(true) => None,
+        Ok(false) => Some(
+            "This rpi build has no `rpi updates` command; install a newer native rpi to check for updates."
+                .into(),
+        ),
+        Err(error) => Some(error),
+    };
+    if let Some(error) = support_error {
         return Json(unavailable_response(
             cached.as_deref(),
             proxy.as_deref(),
-            "This rpi build has no `rpi updates` command; install a newer native rpi to check for updates."
-                .into(),
+            error,
         ));
     }
     let refresh = run_cli_json(&state, &["updates", "refresh", "--json"], proxy.as_deref()).await;
@@ -404,33 +411,36 @@ fn unavailable_response(
     response
 }
 
-/// Whether the configured native binary implements `rpi updates`.
+/// Probe the native binary's static help for `rpi updates`.
 ///
-/// `rpi --help` is a static usage dump, so this is a cheap local probe rather
-/// than a network or model operation. The answer is cached: the binary cannot
-/// change under a running service except through an update, which restarts it.
-async fn inventory_supported(state: &Arc<UpdateState>) -> bool {
+/// Cache the result of a successful help command for the lifetime of the
+/// service. Execution failures can recover on the next check.
+async fn inventory_supported(state: &UpdateState) -> Result<bool, String> {
     if let Some(known) = *state
         .inventory_support
         .lock()
         .expect("update support cache")
     {
-        return known;
+        return Ok(known);
     }
     let mut command = tokio::process::Command::new(&state.config.rpi_bin);
     command
         .arg("--help")
         .current_dir(&state.config.project)
         .stdin(std::process::Stdio::null());
-    let supported = match command.output().await {
-        Ok(output) => help_lists_updates(&String::from_utf8_lossy(&output.stdout)),
-        Err(_) => false,
-    };
+    let output = command
+        .output()
+        .await
+        .map_err(|error| format!("Could not run `rpi --help`: {error}"))?;
+    if !output.status.success() {
+        return Err(format!("`rpi --help` exited with {}", output.status));
+    }
+    let supported = help_lists_updates(&String::from_utf8_lossy(&output.stdout));
     *state
         .inventory_support
         .lock()
         .expect("update support cache") = Some(supported);
-    supported
+    Ok(supported)
 }
 
 /// Whether a `rpi --help` dump advertises the `updates` subcommand.
@@ -721,16 +731,71 @@ mod tests {
             "rpi-old",
             "#!/bin/sh\nprintf 'Subcommands:\\n  update  Update the rpi CLI\\n'\n",
         );
-        assert!(!super::inventory_supported(&state_with(old.clone())).await);
-        // The second call reuses the cached answer instead of probing again.
-        assert!(!super::inventory_supported(&state_with(old)).await);
+        let old_state = state_with(old.clone());
+        assert!(!super::inventory_supported(&old_state).await.unwrap());
+        std::fs::remove_file(old).unwrap();
+        // A successful help probe can be reused.
+        assert!(!super::inventory_supported(&old_state).await.unwrap());
 
         let new = write(
             "rpi-new",
             "#!/bin/sh\nprintf 'Subcommands:\\n  updates check --json  Report update state\\n'\n",
         );
-        assert!(super::inventory_supported(&state_with(new)).await);
+        assert!(super::inventory_supported(&state_with(new)).await.unwrap());
         std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn an_update_check_recovers_after_help_probe_failures() {
+        use axum::extract::{Query, State};
+        use std::os::unix::fs::PermissionsExt;
+
+        let root = std::env::temp_dir().join(format!("rpi-probe-retry-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&root).unwrap();
+        let cli = root.join("rpi");
+        let calls = root.join("rpi.calls");
+        let state = state_with(cli.clone());
+        let check = || super::check(State(state.clone()), Query(super::CheckQuery { force: true }));
+
+        let missing = check().await.0;
+
+        std::fs::write(
+            &cli,
+            r#"#!/bin/sh
+if [ "$1" = --help ]; then
+    printf 'Subcommands:\n  updates check --json  Report update state\n'
+    if [ ! -f "$0.ready" ]; then exit 3; fi
+    exit 0
+fi
+printf 'inventory\n' >> "$0.calls"
+printf '%s\n' '{"host":{"name":"rpi","latest":"recovered"},"extensions":[]}'
+"#,
+        )
+        .unwrap();
+        std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let failed = check().await.0;
+        let ran_before_ready = calls.exists();
+        std::fs::write(root.join("rpi.ready"), "").unwrap();
+        let recovered = check().await.0;
+        std::fs::remove_dir_all(root).unwrap();
+
+        assert_eq!(recovered["host"]["latest"], "recovered", "{recovered}");
+        assert!(
+            missing["error"]
+                .as_str()
+                .unwrap_or_default()
+                .starts_with("Could not run `rpi --help`"),
+            "{missing}"
+        );
+        assert!(
+            failed["error"]
+                .as_str()
+                .unwrap_or_default()
+                .starts_with("`rpi --help` exited with"),
+            "{failed}"
+        );
+        assert!(!ran_before_ready);
     }
 
     #[cfg(unix)]
