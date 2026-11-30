@@ -142,7 +142,7 @@ async fn check(
         }
     }
 
-    let _checking = state.checking.lock().await;
+    let checking = Arc::clone(&state.checking).lock_owned().await;
     // The setting may have changed while this request was queued.
     let proxy = saved_proxy(&state).await;
     let cached = remembered_inventory(&state);
@@ -157,9 +157,35 @@ async fn check(
     }) {
         return Json(inventory.response.clone());
     }
+    // Keep the gate until the CLI finishes and its result is cached, even
+    // when the client disconnects while waiting for that result.
+    let refresh_state = Arc::clone(&state);
+    let refresh = tokio::spawn(async move {
+        let _checking = checking;
+        refresh_inventory(&refresh_state, cached.as_deref(), proxy).await
+    });
+    match refresh.await {
+        Ok(response) => Json(response),
+        Err(error) => {
+            let cached = remembered_inventory(&state);
+            let proxy = saved_proxy(&state).await;
+            Json(unavailable_response(
+                cached.as_deref(),
+                proxy.as_deref(),
+                format!("Update inventory task failed: {error}"),
+            ))
+        }
+    }
+}
+
+async fn refresh_inventory(
+    state: &UpdateState,
+    cached: Option<&UpdateInventory>,
+    proxy: Option<String>,
+) -> Value {
     // Never invoke an unknown subcommand: this CLI sends unrecognized
     // arguments to the prompt path, which spends a model turn per call.
-    let support_error = match inventory_supported(&state).await {
+    let support_error = match inventory_supported(state).await {
         Ok(true) => None,
         Ok(false) => Some(
             "This rpi build has no `rpi updates` command; install a newer native rpi to check for updates."
@@ -168,29 +194,25 @@ async fn check(
         Err(error) => Some(error),
     };
     if let Some(error) = support_error {
-        return Json(unavailable_response(
-            cached.as_deref(),
-            proxy.as_deref(),
-            error,
-        ));
+        return unavailable_response(cached, proxy.as_deref(), error);
     }
-    let refresh = run_cli_json(&state, &["updates", "refresh", "--json"], proxy.as_deref()).await;
+    let refresh = run_cli_json(state, &["updates", "refresh", "--json"], proxy.as_deref()).await;
     let (inventory, mut error) = match refresh {
         Ok(value) => (Some(value), None),
         Err(message) => {
             let fallback =
-                run_cli_json(&state, &["updates", "check", "--json"], proxy.as_deref()).await;
+                run_cli_json(state, &["updates", "check", "--json"], proxy.as_deref()).await;
             match fallback {
                 Ok(value) => (
                     Some(value),
                     Some(format!("Could not refresh update information: {message}")),
                 ),
                 Err(cached_error) => {
-                    return Json(unavailable_response(
-                        cached.as_deref(),
+                    return unavailable_response(
+                        cached,
                         proxy.as_deref(),
                         format!("{message}; cached check also failed: {cached_error}"),
-                    ));
+                    );
                 }
             }
         }
@@ -205,8 +227,8 @@ async fn check(
         object.insert("proxyConfigured".into(), json!(proxy.is_some()));
         object.insert("proxy".into(), json!(proxy));
     }
-    remember_inventory(&state, &response, proxy);
-    Json(response)
+    remember_inventory(state, &response, proxy);
+    response
 }
 
 /// Guarantee the shape the Web client reads.
@@ -854,6 +876,72 @@ printf '%s\n' '{"host":{"name":"rpi","latest":"fresh"},"extensions":[]}'
 
         assert_eq!(first.0["host"]["latest"], "fresh");
         assert_eq!(second.0["host"]["latest"], "fresh");
+        assert_eq!(invocations.lines().count(), 1);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn dropping_the_request_does_not_release_a_running_refresh() {
+        use std::future::Future;
+        use std::os::unix::fs::PermissionsExt;
+
+        let root = std::env::temp_dir().join(format!("rpi-refresh-drop-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&root).unwrap();
+        let cli = root.join("rpi");
+        let calls = root.join("rpi.calls");
+        let release = root.join("rpi.release");
+        std::fs::write(
+            &cli,
+            r#"#!/bin/sh
+test "$1" = updates && test "$2" = refresh || exit 1
+printf 'refresh\n' >> "$0.calls"
+attempts=0
+while ! test -e "$0.release"; do
+    attempts=$((attempts + 1))
+    test "$attempts" -lt 300 || exit 1
+    sleep .01
+done
+printf '%s\n' '{"host":{"latest":"fresh"},"extensions":[]}'
+"#,
+        )
+        .unwrap();
+        std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let state = state_with(cli);
+        *state.inventory_support.lock().unwrap() = Some(true);
+        let check = || {
+            super::check(
+                super::State(state.clone()),
+                super::Query(super::CheckQuery { force: true }),
+            )
+        };
+        let first = tokio::spawn(check());
+        tokio::time::timeout(super::Duration::from_secs(2), async {
+            while !calls.is_file() {
+                tokio::time::sleep(super::Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        first.abort();
+        assert!(first.await.unwrap_err().is_cancelled());
+        let gate_stayed_locked = state.checking.try_lock().is_err();
+
+        let mut second = Box::pin(check());
+        std::future::poll_fn(|cx| {
+            assert!(second.as_mut().poll(cx).is_pending());
+            std::task::Poll::Ready(())
+        })
+        .await;
+        std::fs::write(&release, "").unwrap();
+        let response = second.await.0;
+        let invocations = std::fs::read_to_string(&calls).unwrap();
+        std::fs::remove_dir_all(root).unwrap();
+
+        assert!(
+            gate_stayed_locked,
+            "dropping the request unlocked a running refresh"
+        );
+        assert_eq!(response["host"]["latest"], "fresh");
         assert_eq!(invocations.lines().count(), 1);
     }
 
