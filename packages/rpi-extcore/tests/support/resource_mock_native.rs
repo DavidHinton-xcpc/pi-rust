@@ -107,7 +107,10 @@ fn main() {
             "get_resource_state" => {
                 reads += 1;
                 if fork && reads >= 2 && Path::new("pause-readback").exists() {
-                    std::fs::write("readback-paused", &id).unwrap();
+                    // The tests read the ID as soon as the marker appears.
+                    let staged = format!("readback-paused-{id}.tmp");
+                    std::fs::write(&staged, &id).unwrap();
+                    std::fs::rename(staged, "readback-paused").unwrap();
                     for _ in 0..1000 {
                         if !Path::new("pause-readback").exists() {
                             break;
