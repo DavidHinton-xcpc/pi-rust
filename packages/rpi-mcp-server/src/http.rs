@@ -26,10 +26,10 @@ use std::{
     net::SocketAddr,
     pin::Pin,
     sync::{
-        atomic::{AtomicU64, AtomicUsize, Ordering},
+        atomic::{AtomicUsize, Ordering},
         Arc, Mutex,
     },
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    time::Duration,
 };
 use tokio::{
     net::TcpListener,
@@ -262,7 +262,8 @@ struct HttpSession {
     inbound: mpsc::Sender<Frame>,
     updates: broadcast::Sender<Value>,
     stop: watch::Sender<bool>,
-    last_used: AtomicU64,
+    // A retired session cannot record activity again.
+    last_used: Mutex<Option<Instant>>,
     task: Mutex<Option<tokio::task::JoinHandle<()>>>,
     streams: Mutex<StreamRegistry>,
     /// Retained server notifications for `GET /mcp`, addressable by `Last-Event-ID`.
@@ -316,7 +317,7 @@ impl HttpSession {
             inbound,
             updates,
             stop,
-            last_used: AtomicU64::new(now_ms()),
+            last_used: Mutex::new(Some(Instant::now())),
             task: Mutex::new(Some(task)),
             streams: Mutex::new(StreamRegistry::default()),
             notifications: notification_log.clone(),
@@ -356,12 +357,13 @@ impl HttpSession {
         })
     }
 
-    fn touch(&self) {
-        self.last_used.store(now_ms(), Ordering::Relaxed);
-    }
-
-    fn idle_for(&self) -> Duration {
-        Duration::from_millis(now_ms().saturating_sub(self.last_used.load(Ordering::Relaxed)))
+    fn touch(&self) -> bool {
+        let mut last_used = self.last_used.lock().expect("session activity");
+        let Some(last_used) = last_used.as_mut() else {
+            return false;
+        };
+        *last_used = Instant::now();
+        true
     }
 
     /// A session with an unfinished stream is never idle: a long prompt would
@@ -375,11 +377,17 @@ impl HttpSession {
             .any(|stream| stream.is_live())
     }
 
-    fn is_reapable(&self) -> bool {
-        self.idle_for() >= SESSION_IDLE && !self.has_live_stream()
+    fn retire_if_idle(&self) -> bool {
+        let mut last_used = self.last_used.lock().expect("session activity");
+        if last_used.is_none_or(|time| time.elapsed() < SESSION_IDLE) || self.has_live_stream() {
+            return false;
+        }
+        *last_used = None;
+        true
     }
 
     async fn shutdown(&self) {
+        *self.last_used.lock().expect("session activity") = None;
         self.stop.send_replace(true);
         let task = self.task.lock().expect("session task").take();
         if let Some(task) = task {
@@ -436,11 +444,18 @@ pub struct AppState {
 
 impl AppState {
     fn session(&self, id: &str) -> Option<Arc<HttpSession>> {
-        self.sessions
-            .lock()
-            .expect("sessions")
-            .get(id)
-            .map(|entry| Arc::clone(&entry.session))
+        let sessions = self.sessions.lock().expect("sessions");
+        let session = &sessions.get(id)?.session;
+        session.touch().then(|| Arc::clone(session))
+    }
+
+    fn take_idle_session(&self, id: &str) -> Option<Arc<HttpSession>> {
+        let mut sessions = self.sessions.lock().expect("sessions");
+        if sessions.get(id)?.session.retire_if_idle() {
+            sessions.remove(id).map(|entry| entry.session)
+        } else {
+            None
+        }
     }
 
     async fn create(&self) -> Result<Arc<HttpSession>, HttpError> {
@@ -601,13 +616,6 @@ fn is_loopback_host(host: &str) -> bool {
             .unwrap_or(false)
 }
 
-fn now_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|elapsed| elapsed.as_millis() as u64)
-        .unwrap_or_default()
-}
-
 /// Parse one POST body into JSON-RPC frames.
 fn parse_frames(body: &[u8]) -> Result<Vec<Value>, HttpError> {
     let value: Value = serde_json::from_slice(body)
@@ -715,8 +723,6 @@ async fn handle_post(State(state): State<AppState>, headers: HeaderMap, body: By
                 .into_response()
         }
     };
-    session.touch();
-
     let ids: HashSet<Value> = frames
         .iter()
         .filter(|frame| is_request(frame))
@@ -1089,7 +1095,6 @@ async fn handle_get(State(state): State<AppState>, headers: HeaderMap) -> Respon
     let Some(session) = state.session(&id) else {
         return (StatusCode::NOT_FOUND, "unknown or expired MCP session").into_response();
     };
-    session.touch();
     let after = if let Some(raw_cursor) = headers.get("last-event-id") {
         let Some((stream_id, seq)) = raw_cursor.to_str().ok().and_then(parse_event_id) else {
             return (StatusCode::BAD_REQUEST, "invalid Last-Event-ID").into_response();
@@ -1114,17 +1119,24 @@ async fn reap_idle(state: AppState) {
     let mut ticker = tokio::time::interval(Duration::from_secs(60));
     loop {
         ticker.tick().await;
-        let expired: Vec<String> = state
-            .sessions
-            .lock()
-            .expect("sessions")
-            .iter()
-            .filter(|(_, entry)| entry.session.is_reapable())
-            .map(|(id, _)| id.clone())
-            .collect();
-        for id in expired {
+        reap_idle_pass(&state).await;
+    }
+}
+
+async fn reap_idle_pass(state: &AppState) {
+    let ids: Vec<_> = state
+        .sessions
+        .lock()
+        .expect("sessions")
+        .keys()
+        .cloned()
+        .collect();
+    for id in ids {
+        // Closing an earlier session can take long enough for this one to
+        // receive a new request. Check activity as part of taking the session.
+        if let Some(session) = state.take_idle_session(&id) {
             eprintln!("[rpi-mcp] retiring idle MCP session");
-            state.remove(&id).await;
+            session.shutdown().await;
         }
     }
 }
@@ -1170,7 +1182,9 @@ async fn handle_websocket(
             Err(error) => return error.into_response(),
         },
     };
-    session.touch();
+    if !session.touch() {
+        return (StatusCode::NOT_FOUND, "unknown or expired MCP session").into_response();
+    }
     let (replies, outbound) = broadcast::channel(OUTBOUND_BUFFER);
     upgrade
         .max_message_size(MAX_BODY)
@@ -1214,7 +1228,9 @@ async fn pump(
                         Some(Ok(Message::Close(_))) | None | Some(Err(_)) => break,
                         Some(Ok(_)) => continue,
                     };
-                    session.touch();
+                    if !session.touch() {
+                        break;
+                    }
                     let frame = Frame { text, reply_to: Some(replies.clone()) };
                     if session.inbound.send(frame).await.is_err() {
                         break;
@@ -1573,6 +1589,69 @@ mod tests {
             "stream jumped past an evicted frame: {frame:?}"
         );
         assert!(body.next().await.is_none());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn idle_sweep_keeps_a_session_used_while_another_session_shuts_down() {
+        let mut state = state(None, &[]);
+        state.factory = Arc::new(|| {
+            Box::pin(async {
+                let (stdin, _peer) = tokio::io::duplex(4096);
+                let (host, _events) = rpi_extcore::host::HostSession::test_connection(stdin, 4);
+                Ok(McpServer::from_session(host))
+            })
+        });
+        let first = state.create().await.unwrap();
+        let second = state.create().await.unwrap();
+        let mut first_stopped = first.stop.subscribe();
+        let mut second_stopped = second.stop.subscribe();
+        let (release, gate) = watch::channel(false);
+
+        for session in [&first, &second] {
+            let mut task = session.task.lock().unwrap();
+            let dispatcher = task.take().unwrap();
+            let mut gate = gate.clone();
+            *task = Some(tokio::spawn(async move {
+                let _ = gate.wait_for(|released| *released).await;
+                let _ = dispatcher.await;
+            }));
+        }
+
+        tokio::time::advance(SESSION_IDLE).await;
+        let registry = state.clone();
+        let sweep = tokio::spawn(async move { reap_idle_pass(&registry).await });
+        let active = tokio::time::timeout(Duration::from_secs(1), async {
+            tokio::select! {
+                result = first_stopped.changed() => {
+                    result.unwrap();
+                    &second
+                },
+                result = second_stopped.changed() => {
+                    result.unwrap();
+                    &first
+                },
+            }
+        })
+        .await
+        .expect("the first idle session was not retired");
+        let request_headers = headers(&[("mcp-session-id", &active.id)]);
+        let request = Bytes::from_static(br#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#);
+        let response = handle_post(State(state.clone()), request_headers, request).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        release.send_replace(true);
+        tokio::time::timeout(Duration::from_secs(2), sweep)
+            .await
+            .unwrap()
+            .unwrap();
+
+        let remaining = state.sessions.lock().unwrap().len();
+        let active_survived = state.session(&active.id).is_some();
+        state.shutdown_all().await;
+        assert_eq!(remaining, 1);
+        assert!(
+            active_survived,
+            "the reaper closed a session after a successful ping"
+        );
     }
 
     #[tokio::test]

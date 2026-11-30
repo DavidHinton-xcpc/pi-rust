@@ -112,8 +112,10 @@ arguments, defaults and limits.
 
 16 MiB per frame/body/WebSocket message, 16 concurrent `tools/call` requests,
 8 HTTP sessions by default, 16 retained streams per session, 512 retained SSE
-events per stream, 256 KiB of model-visible text per result, 600 s per request,
-15-minute idle session retirement.
+events per stream, 256 KiB of model-visible text per result, 600 s per request.
+HTTP sessions become eligible for retirement after 15 minutes without
+MCP activity. The reaper checks every minute and keeps sessions with an
+unfinished POST stream.
 
 ## Troubleshooting
 
