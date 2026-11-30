@@ -249,6 +249,9 @@ async fn reopen_disconnected_local_host_requires_saved_history_and_native_writer
             .write_all(b"{\"type\":\"error\",\"message\":\"writer lease is already held\"}\n")
             .await
             .unwrap();
+        // Another test can fork while the file is open. Release the lock
+        // explicitly even if a child briefly retains the open descriptor.
+        FileExt::unlock(&old_lease).unwrap();
         drop(old_lease);
         drop(busy);
 
