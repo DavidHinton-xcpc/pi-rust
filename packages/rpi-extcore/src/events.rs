@@ -21,24 +21,35 @@ pub fn replay_stream(
         .map(|event| event.seq)
         .unwrap_or_default()
         .max(after.unwrap_or_default());
-    stream::iter(replay.into_iter().map(StreamItem::Event)).chain(stream::unfold(
-        (receiver, cursor),
-        |(mut receiver, cursor)| async move {
-            loop {
-                match receiver.recv().await {
-                    Ok(event) if event.seq <= cursor => continue,
-                    Ok(event) => {
-                        let cursor = event.seq;
-                        return Some((StreamItem::Event(event), (receiver, cursor)));
-                    }
-                    Err(broadcast::error::RecvError::Lagged(dropped)) => {
-                        return Some((StreamItem::ResyncRequired { dropped }, (receiver, cursor)))
-                    }
-                    Err(broadcast::error::RecvError::Closed) => return None,
+    let live = stream::unfold((receiver, cursor), |(mut receiver, cursor)| async move {
+        let mut lagged = false;
+        loop {
+            match receiver.recv().await {
+                Ok(event) if event.seq <= cursor => continue,
+                Ok(event) => {
+                    // Replay may already cover the frames the receiver dropped.
+                    // The next new event tells us which sequences are still missing.
+                    let dropped = if lagged {
+                        event.seq.saturating_sub(cursor).saturating_sub(1)
+                    } else {
+                        0
+                    };
+                    let gap = (dropped != 0).then_some(StreamItem::ResyncRequired { dropped });
+                    let cursor = event.seq;
+                    return Some(((gap, event), (receiver, cursor)));
                 }
+                Err(broadcast::error::RecvError::Lagged(_)) => lagged = true,
+                Err(broadcast::error::RecvError::Closed) => return None,
             }
-        },
-    ))
+        }
+    })
+    .flat_map(|(gap, event)| {
+        stream::iter(
+            gap.into_iter()
+                .chain(std::iter::once(StreamItem::Event(event))),
+        )
+    });
+    stream::iter(replay.into_iter().map(StreamItem::Event)).chain(live)
 }
 
 /// A snapshot of the replay boundary, acquired after subscribing to live events.
@@ -72,6 +83,33 @@ mod tests {
     use super::*;
     use serde_json::json;
     use std::time::Duration;
+
+    #[tokio::test]
+    async fn live_lag_only_counts_events_missing_after_replay() {
+        let event = |seq| BufferedEvent {
+            seq,
+            value: json!({"type":"message_update"}),
+        };
+        for (replay_last, expected) in [
+            (4, vec![Ok(1), Ok(2), Ok(3), Ok(4), Ok(5), Ok(6)]),
+            (2, vec![Ok(1), Ok(2), Err(2), Ok(5), Ok(6)]),
+        ] {
+            let (sender, receiver) = broadcast::channel(2);
+            for seq in 1..=6 {
+                sender.send(event(seq)).unwrap();
+            }
+            drop(sender);
+            let replay = (1..=replay_last).map(event).collect();
+            let actual: Vec<_> = replay_stream(replay, receiver, Some(0))
+                .map(|item| match item {
+                    StreamItem::Event(event) => Ok(event.seq),
+                    StreamItem::ResyncRequired { dropped } => Err(dropped),
+                })
+                .collect()
+                .await;
+            assert_eq!(actual, expected, "replay through sequence {replay_last}");
+        }
+    }
 
     #[tokio::test]
     async fn a_cursor_from_an_older_host_does_not_hide_new_live_events() {
