@@ -121,6 +121,86 @@ async fn session_cap_and_graceful_shutdown() {
     assert!(result.is_ok(), "{result:?}");
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn deleting_a_session_ends_pending_post_and_live_readers() {
+    use futures_util::StreamExt;
+    use std::time::Duration;
+
+    let commands = Arc::new(Mutex::new(Vec::new()));
+    let factory = recording_factory(Arc::clone(&commands));
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        serve_listener(listener, HttpOptions::new(address.to_string()), factory).await
+    });
+
+    let session = open_session(&format!("http://{address}")).await;
+    let url = format!("http://{address}/mcp");
+    let mut get = client()
+        .get(&url)
+        .header("mcp-session-id", &session)
+        .header("accept", "text/event-stream")
+        .send()
+        .await
+        .unwrap()
+        .bytes_stream();
+    let (mut socket, _) =
+        tokio_tungstenite::connect_async(format!("ws://{address}/mcp/ws?session={session}"))
+            .await
+            .unwrap();
+    assert!(socket.next().await.unwrap().unwrap().is_text());
+
+    let post = tokio::spawn(
+        client()
+            .post(&url)
+            .header("mcp-session-id", &session)
+            .json(
+                &json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{
+                    "name":"rpi_prompt","arguments":{"message":"no settlement"}
+                }}),
+            )
+            .send(),
+    );
+    tokio::time::timeout(Duration::from_secs(3), async {
+        while !commands
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|cmd| cmd["type"] == "prompt")
+        {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+
+    let deleted = client()
+        .delete(&url)
+        .header("mcp-session-id", &session)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(deleted.status(), 204);
+    let failed = tokio::time::timeout(Duration::from_secs(2), post)
+        .await
+        .expect("DELETE must wake a pending JSON POST")
+        .unwrap()
+        .unwrap();
+    assert_eq!(failed.status(), 503);
+    assert!(tokio::time::timeout(Duration::from_secs(2), get.next())
+        .await
+        .expect("DELETE must end standalone SSE")
+        .is_none());
+    let terminal = tokio::time::timeout(Duration::from_secs(2), socket.next())
+        .await
+        .expect("DELETE must end the private WebSocket");
+    assert!(match terminal {
+        None | Some(Err(_)) => true,
+        Some(Ok(frame)) => frame.is_close(),
+    });
+    server.abort();
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn concurrent_initializes_cannot_exceed_the_session_cap() {
     let factory: SessionFactory = Arc::new(|| {
