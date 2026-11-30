@@ -3,9 +3,11 @@ mod admission;
 mod child;
 #[cfg(unix)]
 pub(crate) mod local_socket;
+mod replay;
 mod resources;
 mod startup;
 use admission::{ExecutionAdmission, ExecutionProjection, ExecutionTicket};
+use replay::ReplayHistory;
 pub(crate) use resources::{ExitConfirmation, ResourceFence};
 use std::{
     collections::{HashMap, VecDeque},
@@ -20,10 +22,6 @@ use tokio::{
     io::{AsyncBufRead, AsyncBufReadExt, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader},
     sync::{broadcast, mpsc, oneshot, Mutex, RwLock},
 };
-
-/// How many projected events a session keeps so a page reload can rebuild the
-/// transcript without asking the native host for history.
-const HISTORY_LIMIT: usize = 512;
 
 async fn read_startup_frame(
     reader: &mut (impl AsyncBufRead + Unpin),
@@ -414,7 +412,7 @@ struct HostRuntime {
     events: broadcast::Sender<BufferedEvent>,
     pending: Pending,
     state: Arc<RwLock<HostState>>,
-    history: Arc<Mutex<VecDeque<BufferedEvent>>>,
+    history: Arc<Mutex<ReplayHistory>>,
     seq: Arc<AtomicU64>,
     timings: StdMutex<Option<crate::timing::ToolTimings>>,
     closed: Mutex<bool>,
@@ -1097,7 +1095,7 @@ impl HostSession {
             updated_at: created_at,
             last_seq: 0,
         }));
-        let history: Arc<Mutex<VecDeque<BufferedEvent>>> = Arc::new(Mutex::new(VecDeque::new()));
+        let history: Arc<Mutex<ReplayHistory>> = Arc::new(Mutex::new(ReplayHistory::default()));
         let seq = Arc::new(AtomicU64::new(0));
         let runtime = Arc::new(HostRuntime {
             execution: Arc::new(StdMutex::new(ExecutionAdmission::from_ready(&ready))),
@@ -1537,7 +1535,7 @@ impl HostSession {
                     updated_at: 0,
                     last_seq: 0,
                 })),
-                history: Arc::new(Mutex::new(VecDeque::new())),
+                history: Arc::new(Mutex::new(ReplayHistory::default())),
                 seq: Arc::new(AtomicU64::new(0)),
                 timings: StdMutex::new(None),
                 closed: Mutex::new(false),
@@ -1630,7 +1628,7 @@ impl HostSession {
     pub async fn history_boundary(&self) -> Result<u64, String> {
         let history = self.runtime.history.lock().await;
         let latest = self.runtime.seq.load(Ordering::SeqCst);
-        if history.back().map_or(0, |event| event.seq) != latest {
+        if history.latest() != latest {
             return Err("history event publication in flight; retry load".into());
         }
         Ok(latest)
@@ -1640,7 +1638,7 @@ impl HostSession {
         self.cancellation.subscribe()
     }
 
-    /// Replayable projection of everything this session has emitted.
+    /// Retained projected events in sequence order.
     pub async fn history(&self, after: Option<u64>) -> Vec<BufferedEvent> {
         self.buffered_replay(after).await.2
     }
@@ -1652,12 +1650,9 @@ impl HostSession {
         after: Option<u64>,
     ) -> (u64, bool, Vec<BufferedEvent>) {
         let history = self.runtime.history.lock().await;
-        let latest = history.back().map_or(0, |event| event.seq);
-        let gap = crate::service::replay_gap(after, history.front().map(|event| event.seq), latest);
-        let first = after.map_or(0, |after| {
-            history.partition_point(|event| event.seq <= after)
-        });
-        let replay = history.range(first..).cloned().collect();
+        let latest = history.latest();
+        let gap = history.has_gap(after);
+        let replay = history.after(after.unwrap_or_default()).cloned().collect();
         (latest, gap, replay)
     }
 
@@ -1670,13 +1665,13 @@ impl HostSession {
         mut project: impl FnMut(&BufferedEvent) -> Result<Option<T>, E>,
     ) -> Result<(u64, Vec<T>), ReplayError<E>> {
         let history = self.runtime.history.lock().await;
-        let last = history.back().map_or(0, |event| event.seq);
-        if crate::service::replay_gap(after.into(), history.front().map(|e| e.seq), last) {
+        let last = history.latest();
+        if history.has_gap(Some(after)) {
             return Err(ReplayError::Gap);
         }
         let mut cursor = after;
         let mut selected = Vec::new();
-        for event in history.iter().filter(|event| event.seq > after) {
+        for event in history.after(after) {
             if cursor.checked_add(1) != Some(event.seq) {
                 return Err(ReplayError::Gap);
             }
@@ -2242,7 +2237,7 @@ impl TestEvents {
 /// derived status, then fan it out to live subscribers.
 async fn publish(
     events: &broadcast::Sender<BufferedEvent>,
-    history: &Arc<Mutex<VecDeque<BufferedEvent>>>,
+    history: &Arc<Mutex<ReplayHistory>>,
     state: &Arc<RwLock<HostState>>,
     seq: &AtomicU64,
     value: Value,
@@ -2252,7 +2247,7 @@ async fn publish(
 
 async fn publish_with_execution(
     events: &broadcast::Sender<BufferedEvent>,
-    history: &Arc<Mutex<VecDeque<BufferedEvent>>>,
+    history: &Arc<Mutex<ReplayHistory>>,
     state: &Arc<RwLock<HostState>>,
     seq: &AtomicU64,
     mut value: Value,
@@ -2345,10 +2340,7 @@ async fn publish_with_execution(
         }
     }
     let buffered = BufferedEvent { seq: next, value };
-    if history.len() >= HISTORY_LIMIT {
-        history.pop_front();
-    }
-    history.push_back(buffered.clone());
+    history.push(&buffered);
     let _ = events.send(buffered);
 }
 
@@ -2784,7 +2776,7 @@ mod tests {
     #[tokio::test]
     async fn dialog_closure_matches_the_current_request_and_restores_running_status() {
         let (events, _) = broadcast::channel(16);
-        let history = Arc::new(Mutex::new(VecDeque::new()));
+        let history = Arc::new(Mutex::new(ReplayHistory::default()));
         let state = Arc::new(RwLock::new(HostState {
             live_message: Default::default(),
             status: "ready".into(),
@@ -3091,5 +3083,75 @@ mod tests {
             .await
             .unwrap_err()
             .contains("timed out"));
+    }
+
+    #[tokio::test]
+    async fn oversized_replay_event_is_live_and_advances_the_boundary() {
+        let (writer, _peer) = tokio::io::duplex(1024);
+        let (host, events) = HostSession::test_connection(writer, 8);
+        events.send_projected(json!({"type":"message_start"})).await;
+        let mut live = host.subscribe();
+        events
+            .send_projected(json!({"type":"message_end","text":"x".repeat(replay::BYTE_BUDGET)}))
+            .await;
+        assert_eq!(live.recv().await.unwrap().seq, 2);
+        assert_eq!(host.history_boundary().await.unwrap(), 2);
+
+        let stale = crate::events::Subscription::new(&host, Some(1)).await;
+        assert!(stale.gap && stale.replay.is_empty());
+        assert!(matches!(
+            host.map_history(1, |event| Ok::<_, ()>(Some(event.seq)))
+                .await,
+            Err(ReplayError::Gap)
+        ));
+
+        let resumed = crate::events::Subscription::new(&host, Some(2)).await;
+        assert!(!resumed.gap && resumed.replay.is_empty());
+        events.send_projected(json!({"type":"host_closed"})).await;
+        let stream = crate::events::replay_stream(resumed.replay, resumed.receiver, resumed.after);
+        futures_util::pin_mut!(stream);
+        use futures_util::StreamExt as _;
+        match stream.next().await {
+            Some(crate::events::StreamItem::Event(event)) => {
+                assert_eq!(event.seq, 3);
+                assert_eq!(event.value["type"], "host_closed");
+            }
+            _ => panic!("expected the next live event after the oversized one"),
+        }
+        let (latest, gap, history) = host.buffered_replay(Some(2)).await;
+        assert_eq!(latest, 3);
+        assert!(!gap);
+        assert_eq!(history[0].seq, 3);
+    }
+
+    #[tokio::test]
+    async fn replay_history_bounds_retained_text_bytes() {
+        let (writer, _peer) = tokio::io::duplex(1024);
+        let (host, events) = HostSession::test_connection(writer, 8);
+        let chunk = "x".repeat(128 * 1024);
+        for _ in 0..256 {
+            events
+                .send_projected(
+                    json!({"type":"message_start","message":{"role":"assistant","content":[]}}),
+                )
+                .await;
+            events
+                .send_projected(
+                    json!({"type":"message_update","eventType":"text_delta","delta":chunk}),
+                )
+                .await;
+        }
+        let (latest, gap, history) = host.buffered_replay(Some(0)).await;
+        assert_eq!(latest, 512);
+        assert!(gap);
+        let bytes: usize = history
+            .iter()
+            .filter_map(|event| event.value["delta"].as_str().map(str::len))
+            .sum();
+        assert!(
+            bytes <= 8 * 1024 * 1024,
+            "replay retained {bytes} bytes of text across {} events",
+            history.len()
+        );
     }
 }

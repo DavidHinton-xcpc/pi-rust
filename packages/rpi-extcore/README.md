@@ -508,6 +508,17 @@ ownership are unchanged.
 
 `HostSession::subscribe_raw` is an internal adapter feed, including native response frames. Request callers receive their original IDs; native request IDs are isolated internally. Slow live subscribers receive an explicit resync requirement rather than silently truncated success. ACP treats overflow of its prompt stream as a failed run and stops that backend, retaining its established behavior.
 
+### Projected event replay limits
+
+Each session retains a contiguous suffix of at most 512 projected events, with
+an 8 MiB budget for retained event data. The budget accounts for text, keys,
+and values, including cumulative messages added by projection. Actual heap
+use also includes allocator and container overhead. An individual event that
+exceeds the budget still reaches live subscribers and advances the sequence.
+Older cursors that cross evicted events receive a resync signal. A snapshot
+whose event window was evicted returns `snapshot_events_evicted` so the caller
+can fetch a new snapshot. The budget applies to the replay cache.
+
 ### Compact native message updates
 
 Native hosts may advertise `ready.semantics.messageUpdates` as `compact-deltas`;
