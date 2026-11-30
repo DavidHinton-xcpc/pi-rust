@@ -1,0 +1,51 @@
+name: Repair release CDN mirror
+
+on:
+  workflow_dispatch:
+    inputs:
+      source_ref:
+        description: Full source commit SHA shared by the selected release tags
+        type: string
+        required: true
+      package_releases:
+        description: JSON array of published package release tags
+        type: string
+        default: '[]'
+      bundle_tag:
+        description: Published aggregate bundle tag
+        type: string
+      web_tag:
+        description: Published Web tag for both the extension and standalone assets
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  mirror:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Backfill verified GitHub Release assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE_REF: ${{ inputs.source_ref }}
+          PACKAGE_RELEASES: ${{ inputs.package_releases }}
+          BUNDLE_TAG: ${{ inputs.bundle_tag }}
+          WEB_TAG: ${{ inputs.web_tag }}
+          RPI_RUSTFS_ENDPOINT: ${{ secrets.RPI_RUSTFS_ENDPOINT }}
+          RPI_RUSTFS_BUCKET: ${{ secrets.RPI_RUSTFS_BUCKET }}
+          RPI_RUSTFS_ACCESS_KEY: ${{ secrets.RPI_RUSTFS_ACCESS_KEY }}
+          RPI_RUSTFS_SECRET_KEY: ${{ secrets.RPI_RUSTFS_SECRET_KEY }}
+          RPI_CDN_BASE_URL: ${{ secrets.RPI_CDN_BASE_URL }}
+        run: |
+          python .github/scripts/prebuilt-assets.py mirror --require-config \
+            --repository "$GITHUB_REPOSITORY" --source-ref "$SOURCE_REF" \
+            --tags "$PACKAGE_RELEASES" --bundle-tag "$BUNDLE_TAG" --web-tag "$WEB_TAG"

@@ -261,7 +261,6 @@ jobs:
             --bundle-tag "$BUNDLE_TAG" --tags "$PACKAGE_RELEASES"
       - name: Optionally mirror immutable release files to RustFS
         id: rustfs_mirror
-        continue-on-error: true
         env:
           GH_TOKEN: ${{ github.token }}
           SOURCE_REF: ${{ needs.source.outputs.revision }}
@@ -277,7 +276,7 @@ jobs:
             --repository "$GITHUB_REPOSITORY" --source-ref "$SOURCE_REF" \
             --bundle-tag "$BUNDLE_TAG" --tags "$PACKAGE_RELEASES"
       - name: Report RustFS mirror failure
-        if: steps.rustfs_mirror.outcome == 'failure'
+        if: failure() && steps.rustfs_mirror.outcome == 'failure'
         run: |
-          echo "::warning::RustFS/CDN mirror failed; GitHub Releases remain canonical."
-          echo "- WARNING: RustFS/CDN mirror failed; GitHub Releases remain canonical." >> "$GITHUB_STEP_SUMMARY"
+          echo "::error::RustFS/CDN mirror failed. Retry from the published GitHub Release using release-cdn.yml."
+          echo "- RustFS/CDN mirror failed. Use \`release-cdn.yml\` to retry from the published GitHub Release." >> "$GITHUB_STEP_SUMMARY"

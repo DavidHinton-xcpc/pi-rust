@@ -253,7 +253,6 @@ jobs:
             --packages-only --output dist/web-extension
       - name: Optionally mirror Web release files to RustFS
         id: rustfs_mirror
-        continue-on-error: true
         env:
           GH_TOKEN: ${{ github.token }}
           SOURCE_REF: ${{ inputs.source_ref }}
@@ -271,7 +270,7 @@ jobs:
             --repository "$GITHUB_REPOSITORY" --source-ref "$SOURCE_REF" \
             --tags "[\"$RELEASE_TAG\"]" --packages-only --output dist/web-extension
       - name: Report RustFS mirror failure
-        if: steps.rustfs_mirror.outcome == 'failure'
+        if: failure() && steps.rustfs_mirror.outcome == 'failure'
         run: |
-          echo "::warning::RustFS/CDN Web mirror failed; GitHub Releases remain canonical."
-          echo "- WARNING: RustFS/CDN Web mirror failed; GitHub Releases remain canonical." >> "$GITHUB_STEP_SUMMARY"
+          echo "::error::RustFS/CDN Web mirror failed. Retry from the published GitHub Release using release-cdn.yml."
+          echo "- RustFS/CDN Web mirror failed. Use \`release-cdn.yml\` to retry from the published GitHub Release." >> "$GITHUB_STEP_SUMMARY"

@@ -203,13 +203,14 @@ The workflow then publishes crates, creates per-package tags/Releases, and
 calls the cross-platform build workflow directly. This direct call is needed
 because pushes/releases made with `GITHUB_TOKEN` do not trigger another
 workflow automatically (see [GitHub's token event behavior](https://docs.github.com/en/actions/concepts/security/github_token)).
-When organization policy permits Actions PR creation,
-the built-in token is sufficient. Otherwise set `RELEASE_GITHUB_TOKEN` to a
-repository-scoped GitHub App token or fine-grained personal access token with
-Contents and Pull requests write permissions. This token is used for the PR
-API only; it does not bypass `main` protection. A version-PR push triggered by
-that token is skipped by the release workflow because the original run already
-publishes the merged commit.
+For unattended version PRs, set `RELEASE_GITHUB_TOKEN` to a repository-scoped
+fine-grained personal access token with Pull requests write permission, or a
+GitHub App installation token supplied at execution time. The built-in
+`GITHUB_TOKEN` can create the PR when repository settings allow it, but does
+not trigger the `pull_request_target` workflow that supplies `require-issue`.
+With the built-in token, a maintainer must update the reviewed version PR to
+trigger the check before the workflow's wait expires. Both paths use the same
+protected merge.
 
 To resume a partial Cargo release after `main` has advanced, dispatch
 `release-cargo.yml` on `main` with `mode=publish` and `source_ref` set to the
@@ -230,8 +231,7 @@ GNU platform bundles from its supplied tag; individual musl package assets are
 built according to each crate's target declaration.
 
 Repository prerequisites: `CARGO_REGISTRY_TOKEN` with publishing permission
-for all extension crates, Actions PR creation enabled or `RELEASE_GITHUB_TOKEN`,
-and permission for the workflow token to push its release branch and create
+for all extension crates, the version PR setup above, and permission for the workflow token to push its release branch and create
 Releases. `main` remains protected against direct pushes, including bot pushes.
 
 ## Optional RustFS/CDN mirror
@@ -266,11 +266,20 @@ otherwise downloads and verifies the attached release asset. The workflow copies
 the original manifest after its archives. Rerunning a release can therefore fill
 in missing CDN objects even when the rebuilt archives differ.
 
-The mirror is skipped when no RustFS settings are present. A partial
-configuration fails clearly rather than silently publishing an incomplete
-mirror. Existing objects are checked for size and the recorded SHA-256 before
-they are preserved; versioned objects are never overwritten with different
-content. Configure the RustFS bucket/CDN for public object reads without
-public listing, writing or deleting, and use a short cache for manifests and
-long immutable caching for versioned archives. The client continues to trust
-the GitHub manifest and uses the CDN only as an optional archive accelerator.
+Automatic mirroring is skipped when no RustFS settings are present. A partial
+configuration fails the mirror. The uploader retries transient errors and
+checks the destination again before each attempt. It verifies the size and
+SHA-256 of existing objects and uses conditional writes for missing objects.
+Configure the RustFS bucket/CDN for public object reads without public listing,
+writing or deleting. Use a short cache for manifests and long immutable caching
+for versioned archives. The client trusts the GitHub manifest and uses the CDN
+as an optional archive accelerator.
+
+A configured mirror failure appears as a failed asset job for the bundle and
+Web workflows. The independent extension workflow can still finalize its GitHub
+Release when its optional mirror reports a warning. To repair a mirror without
+rebuilding or re-publishing, dispatch `release-cdn.yml` on `main` with the full
+`source_ref` shared by the releases. Pass `package_releases` as a JSON array of
+package tags, `bundle_tag` for a bundle or `web_tag` to copy both Web manifests
+and their archives. Select at least one release. The repair workflow fails if
+RustFS is unconfigured or a selected object cannot be verified or uploaded.

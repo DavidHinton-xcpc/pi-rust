@@ -131,8 +131,7 @@ class WebReleaseTests(unittest.TestCase):
             with mock.patch.object(web.assets, "rustfs_configuration", return_value={"RPI_CDN_BASE_URL": ""}), \
                     mock.patch.object(web.assets, "check_tag_source"), \
                     mock.patch.object(web.assets, "_download_release_asset", side_effect=download), \
-                    mock.patch.object(web.assets.shutil, "which", return_value=None), \
-                    mock.patch.object(web.assets, "_stdlib_mirror", side_effect=upload):
+                    mock.patch.object(web.assets, "_mirror_object", side_effect=upload):
                 web.mirror(args)
             self.assertEqual(uploaded, list(remote.items()))
 

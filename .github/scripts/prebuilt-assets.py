@@ -2,16 +2,18 @@
 
 import argparse
 from contextlib import closing
+from datetime import datetime, timezone
 import hashlib
 import hmac
+from http.client import HTTPException
 import json
 import os
 import pathlib
 import re
-import shutil
 import subprocess
 import tarfile
 import tempfile
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -384,111 +386,128 @@ def _object_key(tag, path):
     return f"rpi-package/releases/{tag}/{path.name}"
 
 
-def _aws_head_command(aws, config, key):
-    return [aws, "s3api", "head-object", "--bucket", config["RPI_RUSTFS_BUCKET"],
-            "--key", key, "--endpoint-url", config["RPI_RUSTFS_ENDPOINT"], "--no-cli-pager"]
-
-
-def _aws_copy_command(aws, config, tag, path):
-    key = _object_key(tag, path)
-    if path.suffix == ".json":
-        content_type = "application/json"
-        cache_control = "public,max-age=60,s-maxage=60,must-revalidate"
-    elif path.name.endswith(".sha256"):
-        content_type = "text/plain"
-        cache_control = "public,max-age=31536000,immutable"
-    else:
-        content_type = "application/octet-stream"
-        cache_control = "public,max-age=31536000,immutable"
-    return [aws, "s3", "cp", str(path),
-            f"s3://{config['RPI_RUSTFS_BUCKET']}/{key}",
-            "--endpoint-url", config["RPI_RUSTFS_ENDPOINT"], "--only-show-errors",
-            "--content-type", content_type, "--cache-control", cache_control,
-            "--metadata", f"sha256={digest(path)}"]
-
-
-def _is_missing_object(result):
-    output = ((result.stdout or "") + "\\n" + (result.stderr or "")).lower()
-    return "nosuchkey" in output or "status code: 404" in output or "(404)" in output
-
-
-def _verify_existing_object(result, path):
-    try:
-        metadata = json.loads(result.stdout or "{}")
-    except json.JSONDecodeError as error:
-        raise RuntimeError(f"Cannot verify existing immutable CDN object: {path.name}") from error
-    if metadata.get("ContentLength") != path.stat().st_size:
-        raise ValueError(f"Immutable CDN object has a different size: {path.name}")
-    remote_sha = (metadata.get("Metadata") or {}).get("sha256")
-    if remote_sha and remote_sha != digest(path):
-        raise ValueError(f"Immutable CDN object has a different checksum: {path.name}")
-
-
-def _sign_request(config, method, key, body=b""):
-    """Minimal S3 Signature V4 request for the no-AWS-CLI fallback."""
+def _sign_request(config, method, key, payload_hash=None, extra_headers=None):
     endpoint = urllib.parse.urlparse(config["RPI_RUSTFS_ENDPOINT"])
-    now = __import__("datetime").datetime.now(__import__("datetime").timezone.utc)
-    amz_date = now.strftime("%Y%m%dT%H%M%SZ")
-    date = now.strftime("%Y%m%d")
-    payload_hash = hashlib.sha256(body).hexdigest()
-    path = "/" + urllib.parse.quote(config["RPI_RUSTFS_BUCKET"] + "/" + key, safe="/-_.~")
-    host = endpoint.netloc
-    headers = {"host": host, "x-amz-content-sha256": payload_hash, "x-amz-date": amz_date}
+    amz_date = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    date = amz_date[:8]
+    path = urllib.parse.quote(
+        f"{endpoint.path.rstrip('/')}/{config['RPI_RUSTFS_BUCKET']}/{key}", safe="/-_.~"
+    )
+    headers = {
+        "host": endpoint.netloc,
+        "x-amz-content-sha256": payload_hash or hashlib.sha256(b"").hexdigest(),
+        "x-amz-date": amz_date,
+        **(extra_headers or {}),
+    }
     canonical_headers = "".join(f"{name}:{headers[name]}\n" for name in sorted(headers))
     signed_headers = ";".join(sorted(headers))
-    canonical = "\n".join((method, path, "", canonical_headers, signed_headers, payload_hash))
+    request_hash = hashlib.sha256("\n".join((
+        method, path, "", canonical_headers, signed_headers, headers["x-amz-content-sha256"],
+    )).encode()).hexdigest()
     scope = f"{date}/us-east-1/s3/aws4_request"
-    string_to_sign = "\n".join(("AWS4-HMAC-SHA256", amz_date, scope, hashlib.sha256(canonical.encode()).hexdigest()))
-    def sign(key_bytes, value):
-        return hmac.new(key_bytes, value.encode(), hashlib.sha256).digest()
-    signing_key = sign(sign(sign(sign(("AWS4" + config["RPI_RUSTFS_SECRET_KEY"]).encode(), date), "us-east-1"), "s3"), "aws4_request")
-    signature = hmac.new(signing_key, string_to_sign.encode(), hashlib.sha256).hexdigest()
-    headers["Authorization"] = f"AWS4-HMAC-SHA256 Credential={config['RPI_RUSTFS_ACCESS_KEY']}/{scope}, SignedHeaders={signed_headers}, Signature={signature}"
+    string_to_sign = "\n".join(("AWS4-HMAC-SHA256", amz_date, scope, request_hash))
+    signing_key = ("AWS4" + config["RPI_RUSTFS_SECRET_KEY"]).encode()
+    for component in (date, "us-east-1", "s3", "aws4_request"):
+        signing_key = hmac.digest(signing_key, component.encode(), "sha256")
+    signature = hmac.digest(signing_key, string_to_sign.encode(), "sha256").hex()
+    headers["Authorization"] = (
+        f"AWS4-HMAC-SHA256 Credential={config['RPI_RUSTFS_ACCESS_KEY']}/{scope}, "
+        f"SignedHeaders={signed_headers}, Signature={signature}"
+    )
     return urllib.parse.urlunparse((endpoint.scheme, endpoint.netloc, path, "", "", "")), headers
 
 
-def _stdlib_mirror(config, tag, path):
-    key = _object_key(tag, path)
+class _NoS3Redirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+_S3_OPENER = urllib.request.build_opener(_NoS3Redirect())
+
+
+def _s3_request(config, method, key, *, data=None, sha256=None, headers=None):
+    url, signed = _sign_request(config, method, key, sha256, headers)
+    request = urllib.request.Request(url, data=data, headers=signed, method=method)
+    return _S3_OPENER.open(request, timeout=90)
+
+
+def _existing_object_matches(config, key, size, sha256):
     try:
-        url, headers = _sign_request(config, "HEAD", key)
-        with urllib.request.urlopen(urllib.request.Request(url, headers=headers, method="HEAD")) as response:
+        with _s3_request(config, "HEAD", key) as response:
             length = response.headers.get("Content-Length")
-            if length and int(length) != path.stat().st_size:
-                raise ValueError(f"Immutable CDN object has a different size: {path.name}")
             remote_sha = response.headers.get("x-amz-meta-sha256")
-            if remote_sha and remote_sha != digest(path):
-                raise ValueError(f"Immutable CDN object has a different checksum: {path.name}")
-            print(f"Preserving existing immutable CDN object: {key}")
-            return
     except urllib.error.HTTPError as error:
         if error.code != 404:
-            raise RuntimeError(f"CDN HEAD request failed for {key}: HTTP {error.code}") from error
-    body = path.read_bytes()
-    url, headers = _sign_request(config, "PUT", key, body)
-    headers["content-type"] = "application/json" if path.suffix == ".json" else (
-        "text/plain" if path.name.endswith(".sha256") else "application/octet-stream")
-    headers["cache-control"] = ("public,max-age=60,s-maxage=60,must-revalidate"
-                                 if path.suffix == ".json" else "public,max-age=31536000,immutable")
-    headers["x-amz-meta-sha256"] = digest(path)
-    headers["content-length"] = str(len(body))
-    request = urllib.request.Request(url, data=body, headers=headers, method="PUT")
-    with urllib.request.urlopen(request):
-        pass
+            raise
+        error.close()
+        return False
+    if length != str(size):
+        raise ValueError(f"Immutable CDN object has a different size: {key}")
+    if not remote_sha:
+        with _s3_request(config, "GET", key) as response:
+            remote_sha = hashlib.file_digest(response, "sha256").hexdigest()
+    if remote_sha != sha256:
+        raise ValueError(f"Immutable CDN object has a different checksum: {key}")
+    return True
+
+
+def _mirror_object(config, tag, path):
+    key = _object_key(tag, path)
+    size = path.stat().st_size
+    sha256 = digest(path)
+    is_manifest = path.suffix == ".json"
+    headers = {
+        "content-type": "application/json" if is_manifest else "application/octet-stream",
+        "cache-control": ("public,max-age=60,s-maxage=60,must-revalidate" if is_manifest
+                          else "public,max-age=31536000,immutable"),
+        "content-length": str(size),
+        "if-none-match": "*",
+        "x-amz-meta-sha256": sha256,
+    }
+    for attempt in range(4):
+        try:
+            if _existing_object_matches(config, key, size, sha256):
+                print(f"Preserving existing immutable CDN object: {key}", flush=True)
+                return
+            with path.open("rb") as body, _s3_request(
+                config, "PUT", key, data=body, sha256=sha256, headers=headers
+            ):
+                print(f"Mirrored CDN object: {key}", flush=True)
+                return
+        except urllib.error.HTTPError as error:
+            error.close()
+            detail = f"HTTP {error.code}"
+            if error.code not in (408, 409, 412, 429, 500, 502, 503, 504) or attempt == 3:
+                raise RuntimeError(f"CDN transfer failed for {key}: {detail}") from error
+        except (urllib.error.URLError, TimeoutError, ConnectionError, HTTPException) as error:
+            detail = type(error).__name__
+            if attempt == 3:
+                raise RuntimeError(f"CDN transfer failed for {key}: {detail}") from error
+        print(f"Retrying CDN object {key} after {detail}", flush=True)
+        time.sleep(2 ** attempt)
 
 
 def mirror(args):
     config = rustfs_configuration()
     if config is None:
+        if args.require_config:
+            raise ValueError("RustFS mirror is not configured")
         print("RustFS mirror not configured; skipping optional CDN mirror.")
         return
     root = pathlib.Path(args.output)
     tags = json.loads(args.tags)
+    if not isinstance(tags, list) or any(not isinstance(tag, str) for tag in tags):
+        raise ValueError("Mirror tags must be a JSON array of strings")
     if args.dry_run:
         mirror_upload(config, mirror_files(root, tags, args.bundle_tag), dry_run=True)
         return
     manifests = [(tag, "rpi-extension.json") for tag in tags]
     if args.bundle_tag and args.bundle_tag != "unused":
         manifests.append((args.bundle_tag, "rpi-packages.json"))
+    if args.web_tag:
+        manifests.extend((args.web_tag, name) for name in ("rpi-web-release.json", "rpi-extension.json"))
+    if not manifests:
+        raise ValueError("Mirroring requires at least one release tag")
     with closing(canonical_mirror_files(root, args.repository, args.source_ref, manifests)) as files:
         mirror_upload(config, files)
 
@@ -497,31 +516,11 @@ def mirror_upload(config, files, *, dry_run=False):
     base = config["RPI_CDN_BASE_URL"]
     destination = base + "/rpi-package/releases/" if base else "configured S3 endpoint"
     print(f"RustFS mirror enabled for immutable release files ({destination})")
-    aws = shutil.which("aws")
-    if dry_run:
-        for tag, path in files:
-            print("DRY-RUN", " ".join(_aws_copy_command(aws or "aws", config, tag, path)))
-        return
-    if aws:
-        command_env = os.environ.copy()
-        command_env.update({"AWS_ACCESS_KEY_ID": config["RPI_RUSTFS_ACCESS_KEY"],
-                            "AWS_SECRET_ACCESS_KEY": config["RPI_RUSTFS_SECRET_KEY"],
-                            "AWS_EC2_METADATA_DISABLED": "true"})
-        for tag, path in files:
-            key = _object_key(tag, path)
-            head = subprocess.run(_aws_head_command(aws, config, key), env=command_env,
-                                  capture_output=True, text=True)
-            if head.returncode == 0:
-                _verify_existing_object(head, path)
-                print(f"Preserving existing immutable CDN object: {key}")
-                continue
-            if not _is_missing_object(head):
-                raise RuntimeError(f"Cannot inspect CDN object before immutable upload: {key}")
-            subprocess.run(_aws_copy_command(aws, config, tag, path), env=command_env, check=True)
-    else:
-        print("AWS CLI unavailable; using the standard-library S3 uploader.")
-        for tag, path in files:
-            _stdlib_mirror(config, tag, path)
+    for tag, path in files:
+        if dry_run:
+            print(f"DRY-RUN PUT s3://{config['RPI_RUSTFS_BUCKET']}/{_object_key(tag, path)}")
+        else:
+            _mirror_object(config, tag, path)
 
 
 def publish(args):
@@ -608,16 +607,20 @@ def main():
     parser.add_argument("--repository")
     parser.add_argument("--source-ref")
     parser.add_argument("--bundle-tag", default="unused")
+    parser.add_argument("--web-tag", help="Mirror both published manifests for this Web release")
+    parser.add_argument("--require-config", action="store_true", help="Fail if the CDN mirror is disabled")
     parser.add_argument("--tags", default="[]", help="JSON array of per-package release tags")
     parser.add_argument("--packages-only", action="store_true", help="Build/publish selected packages without the full workspace bundle")
     parser.add_argument("--output", default="dist/release-assets")
-    parser.add_argument("--dry-run", action="store_true", help="Print mirror commands without uploading")
+    parser.add_argument("--dry-run", action="store_true", help="Print local mirror destinations without uploading")
     parser.add_argument("--metadata-root", help="workspace checkout used for package target declarations")
     args = parser.parse_args()
     if args.command == "build" and (not args.target or not args.repository or not args.source_ref):
         parser.error("build requires --target, --repository and --source-ref")
     if args.command == "publish" and (not args.repository or not args.source_ref):
         parser.error("publish requires --repository and --source-ref")
+    if args.command == "mirror" and args.dry_run and args.web_tag:
+        parser.error("--web-tag reads published assets and requires a live mirror")
     (build if args.command == "build" else publish if args.command == "publish" else mirror)(args)
 
 

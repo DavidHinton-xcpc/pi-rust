@@ -235,5 +235,5 @@ jobs:
       - name: Report RustFS mirror failure
         if: steps.rustfs_mirror.outcome == 'failure'
         run: |
-          echo "::warning::RustFS/CDN mirror failed; GitHub Releases remain canonical."
-          echo "- WARNING: RustFS/CDN mirror failed; GitHub Releases remain canonical." >> "$GITHUB_STEP_SUMMARY"
+          echo "::warning::RustFS/CDN mirror failed. Retry using release-cdn.yml after the GitHub Release is published."
+          echo "- RustFS/CDN mirror failed. Use \`release-cdn.yml\` after the GitHub Release is published." >> "$GITHUB_STEP_SUMMARY"
