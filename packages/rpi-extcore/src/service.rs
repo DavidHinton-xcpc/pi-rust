@@ -832,22 +832,27 @@ pub async fn create_session(
     state: &Service,
     requested: CreateSessionRequest,
 ) -> (ReplyKind, Value) {
+    // The caller owns the wait. Once admitted, the service owns completion
+    // through registry publication or native cleanup.
+    let lifecycle = Arc::clone(&state.session_lifecycle).lock_owned().await;
     let owner = state.clone();
-    tokio::spawn(async move { create_session_owned(&owner, requested).await })
-        .await
-        .unwrap_or_else(|_| {
-            (
-                ReplyKind::Internal,
-                json!({"error":"session creation owner failed"}),
-            )
-        })
+    tokio::spawn(async move {
+        let _lifecycle = lifecycle;
+        create_session_owned(&owner, requested).await
+    })
+    .await
+    .unwrap_or_else(|_| {
+        (
+            ReplyKind::Internal,
+            json!({"error":"session creation owner failed"}),
+        )
+    })
 }
 
 async fn create_session_owned(
     state: &Service,
     requested: CreateSessionRequest,
 ) -> (ReplyKind, Value) {
-    let _lifecycle = state.session_lifecycle.lock().await;
     if state.is_closing() {
         return session_start_unavailable();
     }
@@ -1271,19 +1276,23 @@ async fn fork_session_owned(
 
 /// Reopen a remembered session whose native host is not running.
 pub async fn open_session(state: &Service, id: String) -> (ReplyKind, Value) {
+    // Transfer the admission guard to the owner so concurrent opens cannot
+    // start two native writers for the same transcript.
+    let lifecycle = Arc::clone(&state.session_lifecycle).lock_owned().await;
     let owner = state.clone();
-    tokio::spawn(async move { open_session_owned(&owner, id).await })
-        .await
-        .unwrap_or_else(|_| {
-            (
-                ReplyKind::Internal,
-                json!({"error":"session restoration owner failed"}),
-            )
-        })
+    tokio::spawn(async move {
+        let _lifecycle = lifecycle;
+        open_session_owned(&owner, id).await
+    })
+    .await
+    .unwrap_or_else(|_| {
+        (
+            ReplyKind::Internal,
+            json!({"error":"session restoration owner failed"}),
+        )
+    })
 }
 async fn open_session_owned(state: &Service, id: String) -> (ReplyKind, Value) {
-    // Concurrent tabs must not spawn two native writers for the same transcript.
-    let _lifecycle = state.session_lifecycle.lock().await;
     if state.is_closing() {
         return session_start_unavailable();
     }

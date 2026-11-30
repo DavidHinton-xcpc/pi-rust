@@ -237,6 +237,10 @@ installed-extension qualification, Unix native execution or deployment.
 - Keep ACP v1 initialization, capability negotiation, history replay, permissions/questions, model configuration, error categories and Zed registration.
 - Keep existing Web and ACP transcript/metadata locations. The native host owns transcripts; supplemental indexes and timings do not replace them.
 - Use validated native ready frames in both adapters. Offline peers now advertise the same handshake as the real host.
+- Create and ordinary reopen wait for lifecycle admission in the request
+  future. Cancellation while queued removes the request from admission.
+  After admission, the service retains completion and cleanup across
+  request cancellation.
 - Service shutdown closes session admission before waiting for the lifecycle
   lock. Create, reopen, fork, clone and area attachment recheck admission with
   the registry write lock before publishing a newly prepared host. A refused

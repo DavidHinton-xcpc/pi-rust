@@ -512,6 +512,55 @@ exit 1
         service.shutdown().await;
     }
 
+    #[tokio::test]
+    async fn cancelled_session_requests_waiting_for_lifecycle_do_not_start_hosts() {
+        let f = Fixture::new(GATED_READY_SCRIPT);
+        let config = f.service().await.config.clone();
+        let mut registry = crate::registry::Registry::load(config.registry.clone()).unwrap();
+        let mut recorded = registry.get("startup-test").unwrap().clone();
+        recorded.session_id = "queued-reopen".into();
+        registry.upsert(recorded).unwrap();
+        let service = Service::new(config).unwrap();
+        let owner = service.clone();
+        let first = tokio::spawn(async move { open_session(&owner, "startup-test".into()).await });
+        f.wait_started().await;
+
+        let mut create = Box::pin(create_session(&service, CreateSessionRequest::default()));
+        assert!(futures_util::poll!(&mut create).is_pending());
+        drop(create);
+        let mut reopen = Box::pin(open_session(&service, "queued-reopen".into()));
+        assert!(futures_util::poll!(&mut reopen).is_pending());
+        drop(reopen);
+        tokio::task::yield_now().await;
+
+        // Place a live-open request behind anything still admitted to the
+        // lifecycle lock, so it can observe completion without starting a host.
+        let owner = service.clone();
+        let barrier =
+            tokio::spawn(async move { open_session(&owner, "startup-test".into()).await });
+        std::fs::write(f.root.join("release"), "").unwrap();
+        let (first, barrier) = tokio::time::timeout(Duration::from_secs(8), async {
+            (first.await.unwrap(), barrier.await.unwrap())
+        })
+        .await
+        .unwrap();
+        service.shutdown().await;
+
+        assert_eq!(first.1["status"], "ready", "{first:?}");
+        assert_eq!(barrier.1["status"], "ready", "{barrier:?}");
+        let registry = crate::registry::Registry::load(service.config.registry.clone()).unwrap();
+        let starts = std::fs::read_to_string(f.root.join("started")).unwrap();
+        assert!(
+            registry.entries().len() == 2
+                && registry.get("queued-reopen").unwrap().updated_at == 1
+                && starts.lines().count() == 1,
+            "recorded sessions: {}, reopened timestamp: {}, native starts: {}",
+            registry.entries().len(),
+            registry.get("queued-reopen").unwrap().updated_at,
+            starts.lines().count()
+        );
+    }
+
     async fn assert_shutdown_refuses_pending_start(creating: bool) {
         let f = Fixture::new(GATED_READY_SCRIPT);
         let service = f.service().await;
