@@ -165,7 +165,7 @@ cargo run --locked -p rpi-httpcore -- --project /path/to/project --rpi-bin /path
 同样的仅 API 服务。
 
 `rpi-extcore` 同时作为可复用的 crates.io 库发布。应用可通过兼容的小版本线依赖
-`rpi-extcore = "0.1"`；它要求 Rust 1.78+，并在运行时需要兼容的原生
+`rpi-extcore = "0.2"`，使用 Rust 1.88 或更新版本，并在运行时提供兼容的原生
 `rpi --mode rpc` 可执行程序。参见 [rpi-extcore](packages/rpi-extcore/README.md)、
 [rpi-httpcore](packages/rpi-httpcore/README.md) 与
 [架构契约](docs/architecture/extension-core.md)。这些新包就是普通 Rust 库；现有扩展的

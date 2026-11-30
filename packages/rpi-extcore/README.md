@@ -106,22 +106,22 @@ These APIs do not grant installed-reference or project authorization to callers.
 
 ## Use as a crates.io dependency
 
-`rpi-extcore` is published as an ordinary Rust library. Depend on the `0.1`
+`rpi-extcore` is published as an ordinary Rust library. Depend on the `0.2`
 minor line so compatible patch releases can be selected automatically:
 
 ```toml
 [dependencies]
-rpi-extcore = "0.1"
+rpi-extcore = "0.2"
 ```
 
-The crate requires Rust 1.78 or newer. It does not start a server by itself;
+The crate requires Rust 1.88 or newer. It does not start a server by itself;
 applications create one [`service::Service`] per backend and pass its `Arc` to
 protocol adapters. The `test-support` feature is intended for adapter fixtures
 and is not required by normal consumers:
 
 ```toml
 [dev-dependencies]
-rpi-extcore = { version = "0.1", features = ["test-support"] }
+rpi-extcore = { version = "0.2", features = ["test-support"] }
 ```
 
 The public API is protocol-neutral, but it still expects a compatible native
