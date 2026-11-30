@@ -894,3 +894,80 @@ async fn stdio_shutdown_drains_a_delayed_tool_result_for_a_half_closed_reader() 
         "fixture/model"
     );
 }
+
+#[tokio::test]
+async fn immediate_mcp_cancellation_prevents_prompt_and_compaction() {
+    for (tool, command) in [("rpi_prompt", "prompt"), ("rpi_compact", "compact")] {
+        check_immediate_cancellation(tool, command).await;
+    }
+}
+
+async fn check_immediate_cancellation(tool: &str, run_command: &str) {
+    let Harness {
+        server,
+        events,
+        downstream,
+        ..
+    } = Harness::new();
+    let (out, peer) = tokio::io::duplex(8192);
+    let (_stop, stopped) = watch::channel(false);
+    let mut inputs = [
+        request(1, "initialize", json!({})),
+        request(
+            2,
+            "tools/call",
+            json!({"name":tool,"arguments":{"message":"cancel before dispatch"}}),
+        ),
+        json!({"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":2}}),
+    ]
+    .into_iter();
+    let serving = serve(
+        server,
+        || {
+            Ok(inputs
+                .next()
+                .map_or(InputLine::Eof, |line| InputLine::Line(line.to_string())))
+        },
+        None,
+        stopped,
+        out,
+    );
+    let native = async {
+        let mut commands = BufReader::new(downstream).lines();
+        let mut observed = Vec::new();
+        while let Some(line) = commands.next_line().await.unwrap() {
+            let command: Value = serde_json::from_str(&line).unwrap();
+            let kind = command["type"].as_str().unwrap();
+            observed.push(kind.to_owned());
+            if kind == run_command {
+                events.send(json!({"type":"response","id":command["id"],"success":true,"data":{"accepted":true}})).unwrap();
+                events.send(json!({"type":"agent_settled","outcome":"completed","finalText":"fixture reply"})).unwrap();
+            }
+        }
+        observed
+    };
+    let reader = async {
+        let mut replies = BufReader::new(peer).lines();
+        let mut frames = Vec::new();
+        while let Some(line) = replies.next_line().await.unwrap() {
+            frames.push(serde_json::from_str::<Value>(&line).unwrap());
+        }
+        frames
+    };
+    let (code, observed, frames) = tokio::time::timeout(Duration::from_secs(5), async {
+        tokio::join!(serving, native, reader)
+    })
+    .await
+    .unwrap();
+    assert_eq!(code, 0);
+    assert!(
+        !observed.iter().any(|kind| kind == run_command),
+        "native commands: {observed:?}; MCP replies: {frames:?}"
+    );
+    let response = frames.iter().find(|frame| frame["id"] == 2).unwrap();
+    assert_eq!(response["result"]["isError"], true);
+    assert_eq!(
+        response["result"]["structuredContent"]["error"],
+        "prompt cancelled"
+    );
+}

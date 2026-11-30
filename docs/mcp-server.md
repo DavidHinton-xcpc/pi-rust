@@ -119,7 +119,7 @@ events per stream, 256 KiB of model-visible text per result, 600 s per request,
 | SSE stream ends after a reconnect | Resume with `Last-Event-ID`; a stream whose events expired also answers `404`. |
 | `429 too many MCP sessions` | `--max-sessions` reached; `DELETE /mcp` or raise the limit. |
 | `-32603 another tool call is already driving the agent` | One prompt at a time per session; wait or `rpi_abort`. |
-| Prompt returns `isError` with `prompt cancelled` | `notifications/cancelled` aborted the run. |
+| Prompt returns `isError` with `prompt cancelled` | The request was cancelled before starting or the native run reported cancellation. |
 | `deniedApprovals` in the result | A dialog was denied: the client did not advertise `elicitation`, declined it, did not answer, or the dialog had no answerable shape. |
 | Prompt never settles | In this environment the native child can stall after `message_start`; check `rpi --mode rpc` directly before blaming the adapter. |
 

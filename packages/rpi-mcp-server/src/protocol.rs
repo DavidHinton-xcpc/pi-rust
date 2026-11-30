@@ -6,7 +6,7 @@
 
 use rpi_extcore::host::{HostSession, SessionOptions};
 use rpi_extcore::process::resolve_rpi_executable;
-use rpi_extcore::run::RunOutcome;
+use rpi_extcore::run::{PromptRun, RunOutcome};
 use rpi_plugin_sdk::stdio::{InputLine, StdinLines};
 use serde_json::{json, Map, Value};
 use std::collections::{HashMap, HashSet};
@@ -104,8 +104,10 @@ pub struct McpServer {
 #[derive(Default)]
 struct ServerState {
     initialized: bool,
-    /// Request id of the tool call that currently drives the native run.
-    active: Option<ActiveCall>,
+    /// Keep the established one-prompt admission rule for MCP.
+    prompt_claimed: bool,
+    /// Dispatched tools, including requests whose tasks have not run yet.
+    pending_tools: HashMap<Value, watch::Sender<bool>>,
     /// Resource URIs this client subscribed to.
     subscribed: HashSet<String>,
     /// One session-wide watcher that turns settlements into resource updates.
@@ -113,17 +115,36 @@ struct ServerState {
     /// Whether the client advertised the `elicitation` capability.
     elicitation: bool,
     /// Agent-to-client requests awaiting their response, keyed by our id.
-    pending_client: HashMap<String, oneshot::Sender<Value>>,
+    pending_client: HashMap<Value, oneshot::Sender<Value>>,
 }
 
-struct ActiveCall {
-    key: String,
-    cancellation_requested: bool,
+struct PromptClaim<'a>(&'a Mutex<ServerState>);
+
+impl Drop for PromptClaim<'_> {
+    fn drop(&mut self) {
+        self.0.lock().expect("server state").prompt_claimed = false;
+    }
+}
+
+struct PendingToolCall {
+    server: Arc<McpServer>,
+    id: Value,
+}
+
+impl Drop for PendingToolCall {
+    fn drop(&mut self) {
+        self.server
+            .state
+            .lock()
+            .expect("server state")
+            .pending_tools
+            .remove(&self.id);
+    }
 }
 
 struct PendingClientRequest<'a> {
     state: &'a Mutex<ServerState>,
-    key: String,
+    id: Value,
 }
 
 impl Drop for PendingClientRequest<'_> {
@@ -132,7 +153,7 @@ impl Drop for PendingClientRequest<'_> {
             .lock()
             .expect("server state")
             .pending_client
-            .remove(&self.key);
+            .remove(&self.id);
     }
 }
 
@@ -217,16 +238,15 @@ impl McpServer {
         out: &mpsc::Sender<Value>,
     ) -> Option<Value> {
         let id = Value::String(uuid::Uuid::new_v4().to_string());
-        let key = request_id_key(&id)?;
         let (sender, receiver) = oneshot::channel();
         self.state
             .lock()
             .expect("server state")
             .pending_client
-            .insert(key.clone(), sender);
+            .insert(id.clone(), sender);
         let _pending = PendingClientRequest {
             state: &self.state,
-            key,
+            id: id.clone(),
         };
         let frame = json!({"jsonrpc":"2.0","id":id,"method":method,"params":params});
         tokio::time::timeout(deadline, async {
@@ -243,54 +263,62 @@ impl McpServer {
         let Some(id) = frame.get("id") else {
             return false;
         };
-        let Some(key) = request_id_key(id) else {
-            return false;
-        };
         let pending = self
             .state
             .lock()
             .expect("server state")
             .pending_client
-            .remove(&key);
+            .remove(id);
         pending
             .map(|sender| sender.send(frame.clone()).is_ok())
             .unwrap_or(false)
     }
 
-    /// Claim the native run for `id`, so a later cancellation can be matched.
-    fn claim(&self, id: &Value) -> bool {
-        let Some(key) = request_id_key(id) else {
-            return false;
-        };
+    fn claim_prompt(&self) -> Option<PromptClaim<'_>> {
         let mut state = self.state.lock().expect("server state");
-        if state.active.is_some() {
-            return false;
+        if state.prompt_claimed {
+            return None;
         }
-        state.active = Some(ActiveCall {
-            key,
-            cancellation_requested: false,
-        });
-        true
+        state.prompt_claimed = true;
+        Some(PromptClaim(&self.state))
     }
 
-    fn release(&self) {
-        self.state.lock().expect("server state").active = None;
+    fn register_tool_call(
+        self: &Arc<Self>,
+        id: &Value,
+    ) -> Result<(PendingToolCall, watch::Receiver<bool>), RpcError> {
+        if !matches!(id, Value::String(_) | Value::Number(_)) {
+            return Err(RpcError::invalid_request(
+                "request ID must be a string or number",
+            ));
+        }
+        let mut state = self.state.lock().expect("server state");
+        let std::collections::hash_map::Entry::Vacant(entry) =
+            state.pending_tools.entry(id.clone())
+        else {
+            return Err(RpcError::invalid_request("duplicate tool request ID"));
+        };
+        let (signal, cancelled) = watch::channel(false);
+        entry.insert(signal);
+        Ok((
+            PendingToolCall {
+                server: self.clone(),
+                id: id.clone(),
+            },
+            cancelled,
+        ))
     }
 
-    /// Record cancellation while retaining the run claim until settlement.
-    fn request_cancellation(&self, id: &Value) -> bool {
-        let Some(key) = request_id_key(id) else {
-            return false;
-        };
-        let mut state = self.state.lock().expect("server state");
-        let Some(active) = state.active.as_mut() else {
-            return false;
-        };
-        if active.key != key || active.cancellation_requested {
-            return false;
+    fn request_cancellation(&self, id: &Value) {
+        if let Some(signal) = self
+            .state
+            .lock()
+            .expect("server state")
+            .pending_tools
+            .get(id)
+        {
+            signal.send_replace(true);
         }
-        active.cancellation_requested = true;
-        true
     }
 
     /// Methods answered without owning the native run.
@@ -452,6 +480,7 @@ impl McpServer {
         id: &Value,
         params: Option<Value>,
         out: &mpsc::Sender<Value>,
+        mut cancelled: watch::Receiver<bool>,
     ) {
         let call = match self.initialized() {
             true => parse_tool_call(params),
@@ -464,22 +493,34 @@ impl McpServer {
                 return;
             }
         };
-        if call.name == "rpi_prompt" && !self.claim(id) {
-            let _ = send(
-                out,
-                error_response(
-                    id.clone(),
-                    RpcError::new(-32603, "another tool call is already driving the agent"),
-                ),
-            )
-            .await;
-            return;
-        }
-        let tracked = call.name == "rpi_prompt";
-        let result = self.execute(call, out).await;
-        if tracked {
-            self.release();
-        }
+        let is_run = matches!(call.name.as_str(), "rpi_prompt" | "rpi_compact");
+        let was_cancelled = *cancelled.borrow();
+        let result = if was_cancelled {
+            Err(if is_run {
+                "prompt cancelled"
+            } else {
+                "tool call cancelled"
+            }
+            .into())
+        } else {
+            let _claim = if call.name == "rpi_prompt" {
+                let Some(claim) = self.claim_prompt() else {
+                    let _ = send(
+                        out,
+                        error_response(
+                            id.clone(),
+                            RpcError::new(-32603, "another tool call is already driving the agent"),
+                        ),
+                    )
+                    .await;
+                    return;
+                };
+                Some(claim)
+            } else {
+                None
+            };
+            self.execute(call, out, &mut cancelled).await
+        };
         let response = match result {
             Ok(value) => ok_response(id.clone(), tool_result(value, false)),
             Err(error) => ok_response(id.clone(), tool_result(json!({"error":error}), true)),
@@ -491,12 +532,13 @@ impl McpServer {
         self: &Arc<Self>,
         call: ToolCall,
         out: &mpsc::Sender<Value>,
+        cancelled: &mut watch::Receiver<bool>,
     ) -> Result<Value, String> {
         let arguments = call.arguments;
         match call.name.as_str() {
             "rpi_prompt" => {
                 let message = string_argument(&arguments, "message")?;
-                self.operation(Some(message), out, call.progress_token)
+                self.operation(Some(message), out, call.progress_token, cancelled)
                     .await
             }
             "rpi_state" => self.session.state().await,
@@ -520,7 +562,8 @@ impl McpServer {
                 if !self.session.supports_command("compact") {
                     return Err("native host does not support compact".into());
                 }
-                self.operation(None, out, call.progress_token).await
+                self.operation(None, out, call.progress_token, cancelled)
+                    .await
             }
             "rpi_abort" => self
                 .session
@@ -532,8 +575,6 @@ impl McpServer {
         }
     }
 
-    /// One native run (prompt or compaction), settled by acceptance plus
-    /// settlement, with progress notifications when the client sent a token.
     /// Translate a native dialog into `elicitation/create` when the client can
     /// answer one. `None` means "deny", which the caller turns into a response.
     async fn answer_dialog(
@@ -596,11 +637,35 @@ impl McpServer {
         message: Option<String>,
         out: &mpsc::Sender<Value>,
         progress_token: Option<Value>,
+        cancelled: &mut watch::Receiver<bool>,
     ) -> Result<Value, String> {
         let mut run = match message {
             Some(message) => self.session.begin_prompt(message).await?,
             None => self.session.begin_compaction(None).await?,
         };
+        let drive = self.drive_operation(&mut run, out, progress_token);
+        tokio::pin!(drive);
+        // Only the request that owns the run lease can enqueue abort, after the
+        // run command. Poll cancellation even while sending client progress.
+        tokio::select! {
+            biased;
+            result = &mut drive => result,
+            true = async { cancelled.wait_for(|flag| *flag).await.is_ok() } => {
+                if self.session.abort_run().await.is_err() {
+                    eprintln!("[rpi-mcp] failed to abort the cancelled run");
+                }
+                drive.await
+            }
+        }
+    }
+
+    /// Read progress until the native tracker observes authoritative settlement.
+    async fn drive_operation(
+        &self,
+        run: &mut PromptRun,
+        out: &mpsc::Sender<Value>,
+        progress_token: Option<Value>,
+    ) -> Result<Value, String> {
         let mut text = String::new();
         let mut progress_chars = 0;
         let mut cancelled = false;
@@ -900,12 +965,8 @@ where
                     .params
                     .as_ref()
                     .and_then(|params| params.get("requestId"))
-                    .filter(|value| server.request_cancellation(value))
                 {
-                    let _ = target;
-                    if server.session.abort_run().await.is_err() {
-                        eprintln!("[rpi-mcp] failed to abort the cancelled run");
-                    }
+                    server.request_cancellation(target);
                 }
             }
             continue;
@@ -923,11 +984,22 @@ where
                     continue;
                 }
             };
-            let server = Arc::clone(server);
+            let (registration, cancelled) = match server.register_tool_call(&id) {
+                Ok(request) => request,
+                Err(error) => {
+                    if send(sender, error_response(id, error)).await.is_err() {
+                        return InputEnd::Failed;
+                    }
+                    continue;
+                }
+            };
             let sender = sender.clone();
             calls.spawn(async move {
                 let _permit = permit;
-                server.call_tool(&id, request.params, &sender).await;
+                registration
+                    .server
+                    .call_tool(&id, request.params, &sender, cancelled)
+                    .await;
             });
             continue;
         }
@@ -1024,14 +1096,6 @@ fn string_argument(arguments: &Map<String, Value>, key: &str) -> Result<String, 
         .filter(|value| !value.is_empty())
         .map(str::to_string)
         .ok_or_else(|| format!("{key} must be a non-empty string"))
-}
-
-fn request_id_key(value: &Value) -> Option<String> {
-    match value {
-        Value::String(value) if !value.is_empty() => Some(value.clone()),
-        Value::Number(value) => Some(value.to_string()),
-        _ => None,
-    }
 }
 
 fn truncate(text: &str, limit: usize) -> String {
@@ -1337,14 +1401,6 @@ mod tests {
         assert_eq!(call.progress_token, Some(json!("p1")));
     }
 
-    #[test]
-    fn request_ids_normalize_for_cancellation_matching() {
-        assert_eq!(request_id_key(&json!(7)), Some("7".into()));
-        assert_eq!(request_id_key(&json!("abc")), Some("abc".into()));
-        assert_eq!(request_id_key(&json!(null)), None);
-        assert_eq!(request_id_key(&json!({})), None);
-    }
-
     #[tokio::test]
     async fn lost_native_run_events_retire_the_backend_before_releasing_the_run() {
         use tokio::io::{AsyncBufReadExt, BufReader, DuplexStream, Lines};
@@ -1471,19 +1527,71 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn cancelled_call_retains_its_claim_until_it_finishes() {
+    async fn cancelled_call_retains_its_claim_and_matches_only_the_typed_id() {
         let (input, _native) = tokio::io::duplex(1024);
         let (session, _events) = HostSession::test_connection(input, 4);
-        let server = McpServer::from_session(session);
+        let server = Arc::new(McpServer::from_session(session));
 
-        assert!(server.claim(&json!(2)));
-        assert!(server.request_cancellation(&json!(2)));
-        assert!(!server.request_cancellation(&json!(2)));
-        assert!(!server.claim(&json!(3)));
-        server.release();
-        assert!(server.claim(&json!(3)));
-        assert!(!server.request_cancellation(&json!(2)));
-        assert!(server.request_cancellation(&json!(3)));
+        let (number, number_cancelled) = server.register_tool_call(&json!(2)).unwrap();
+        let (_string, string_cancelled) = server.register_tool_call(&json!("2")).unwrap();
+        assert!(server.register_tool_call(&json!(2)).is_err());
+        let claim = server.claim_prompt().unwrap();
+        server.request_cancellation(&json!(2));
+        assert!(*number_cancelled.borrow());
+        assert!(!*string_cancelled.borrow());
+        assert!(server.claim_prompt().is_none());
+        drop(claim);
+        drop(number);
+        assert!(server.claim_prompt().is_some());
+        let (_next, next_cancelled) = server.register_tool_call(&json!(2)).unwrap();
+        assert!(!*next_cancelled.borrow());
+    }
+
+    #[tokio::test]
+    async fn cancellation_reaches_native_while_progress_queue_is_full() {
+        use tokio::io::{AsyncBufReadExt, BufReader};
+
+        let (input, native) = tokio::io::duplex(1024);
+        let mut commands = BufReader::new(native).lines();
+        let (session, events) = HostSession::test_connection(input, 8);
+        let server = McpServer::from_session(session);
+        let (out, mut frames) = mpsc::channel(1);
+        out.send(Value::Null).await.unwrap();
+        let (signal, mut cancelled) = watch::channel(false);
+        let mut operation = Box::pin(server.operation(
+            Some("fixture".into()),
+            &out,
+            Some(json!("progress")),
+            &mut cancelled,
+        ));
+
+        assert!(futures_util::poll!(&mut operation).is_pending());
+        let command: Value =
+            serde_json::from_str(&commands.next_line().await.unwrap().unwrap()).unwrap();
+        assert_eq!(command["type"], "prompt");
+        events.send(json!({"type":"response","id":command["id"],"success":true,"data":{"accepted":true}})).unwrap();
+        events
+            .send(json!({"type":"message_update","eventType":"text_delta","delta":"blocked"}))
+            .unwrap();
+        assert!(futures_util::poll!(&mut operation).is_pending());
+        assert_eq!(out.capacity(), 0);
+
+        signal.send_replace(true);
+        assert!(futures_util::poll!(&mut operation).is_pending());
+        let abort = tokio::time::timeout(Duration::from_secs(2), commands.next_line())
+            .await
+            .expect("abort must not wait for the client")
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            serde_json::from_str::<Value>(&abort).unwrap()["type"],
+            "abort"
+        );
+        events
+            .send(json!({"type":"agent_settled","outcome":"aborted"}))
+            .unwrap();
+        assert_eq!(frames.recv().await, Some(Value::Null));
+        assert_eq!(operation.await, Err("prompt cancelled".into()));
     }
 
     #[test]
