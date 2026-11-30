@@ -399,9 +399,15 @@ Get-CimInstance Win32_Process -Filter ('ParentProcessId = ' + $env:SMOKE_PARENT)
                                            headers={'Last-Event-ID': completed_cursor})
         with opener.open(completed, timeout=5) as response:
             assert response.status == 204, response.status
+        stale = urllib.request.Request(base + held_path + '/events',
+                                       headers={'Last-Event-ID': str(int(completed_cursor) + 1)})
+        with opener.open(stale, timeout=5) as response:
+            retained = response.read()
+            assert b'event: resync_required' in retained
+            assert b'"terminal":true' in retained
         request(held_path, method='DELETE')
         fixtures.remove(held)
-        checks.update(terminalResume204=True)
+        checks.update(terminalResume204=True, terminalGapReported=True)
         # Restart is the sole preserve path; archive releases native file locks first.
         stop(preserve={sid})
         start()

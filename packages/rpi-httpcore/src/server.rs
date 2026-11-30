@@ -456,6 +456,7 @@ mod tests {
                 false,
                 Some(5),
                 false,
+                tokio::sync::watch::channel(false).1,
             );
             let body = axum::body::to_bytes(Sse::new(stream).into_response().into_body(), 4096)
                 .await
@@ -479,6 +480,7 @@ mod tests {
                 false,
                 None,
                 false,
+                tokio::sync::watch::channel(false).1,
             ),
             security,
             axum::http::HeaderMap::new(),
@@ -512,6 +514,7 @@ mod tests {
                 false,
                 None,
                 false,
+                tokio::sync::watch::channel(false).1,
             ),
             security.clone(),
             headers.clone(),

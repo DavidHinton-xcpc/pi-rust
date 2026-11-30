@@ -9,7 +9,7 @@ use futures_util::{future::Either, stream, Stream, StreamExt};
 use rpi_extcore::{events::StreamItem, host::BufferedEvent};
 use serde_json::{json, Value};
 use std::{convert::Infallible, future::Future, pin::Pin, sync::Arc};
-use tokio::sync::broadcast;
+use tokio::sync::{broadcast, watch};
 
 #[derive(Debug, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -68,6 +68,7 @@ pub(super) async fn events(
                 subscription.gap,
                 subscription.after,
                 subscription.terminal,
+                subscription.closing,
             ),
             state.security,
             headers,
@@ -89,37 +90,45 @@ pub(super) fn event_stream(
     gap: bool,
     after: Option<u64>,
     terminal: bool,
+    closing: watch::Receiver<bool>,
 ) -> impl Stream<Item = Result<Event, Infallible>> {
     let head: Vec<Result<Event, Infallible>> =
         std::iter::once(Ok(Event::default().event("ready").data(ready.to_string())))
-            .chain(gap.then(|| {
-                Ok(Event::default()
-                    .event("resync_required")
-                    .data("{\"type\":\"resync_required\"}"))
-            }))
+            .chain(gap.then(|| Ok(resync_frame(None, terminal || *closing.borrow()))))
             .collect();
     let events = if terminal {
         Either::Left(stream::iter(replay.into_iter().map(StreamItem::Event)))
     } else {
         Either::Right(rpi_extcore::events::replay_stream(replay, receiver, after))
     };
-    let tail = stream::unfold(Some(Box::pin(events)), |events| async move {
-        let mut events = events?;
+    let tail = stream::unfold(Some((Box::pin(events), closing)), |state| async move {
+        let (mut events, closing) = state?;
         let (output, closed) = match events.next().await? {
             StreamItem::Event(event) => {
                 let closed = event.value["type"] == "host_closed";
                 (to_sse(event), closed)
             }
-            StreamItem::ResyncRequired { dropped } => (
-                Event::default()
-                    .event("resync_required")
-                    .data(json!({"type":"resync_required","code":"event_stream_lagged","dropped":dropped}).to_string()),
-                false,
-            ),
+            StreamItem::ResyncRequired { dropped } => {
+                (resync_frame(Some(dropped), *closing.borrow()), false)
+            }
         };
-        Some((Ok(output), (!closed).then_some(events)))
+        Some((Ok(output), (!closed).then_some((events, closing))))
     });
     stream::iter(head).chain(tail)
+}
+
+fn resync_frame(dropped: Option<u64>, terminal: bool) -> Event {
+    let mut data = json!({"type": "resync_required"});
+    if let Some(dropped) = dropped {
+        data["code"] = json!("event_stream_lagged");
+        data["dropped"] = json!(dropped);
+    }
+    if terminal {
+        data["terminal"] = json!(true);
+    }
+    Event::default()
+        .event("resync_required")
+        .data(data.to_string())
 }
 
 // The middleware checks only the initial HTTP request. A long-lived stream must
@@ -187,6 +196,66 @@ mod tests {
     use std::time::Duration;
 
     #[tokio::test]
+    async fn a_terminal_replay_gap_carries_the_closed_boundary() {
+        let (_sender, receiver) = broadcast::channel(4);
+        let stream = event_stream(
+            json!({"type":"ready"}),
+            vec![BufferedEvent {
+                seq: 3,
+                value: json!({"type":"host_closed"}),
+            }],
+            receiver,
+            true,
+            Some(1),
+            true,
+            watch::channel(false).1,
+        );
+        let body = axum::body::to_bytes(Sse::new(stream).into_response().into_body(), 4096)
+            .await
+            .unwrap();
+        let text = String::from_utf8(body.to_vec()).unwrap();
+        assert!(text.contains("event: resync_required"));
+        assert!(text.contains(r#""terminal":true"#), "{text}");
+        assert!(text.contains("event: host_closed"));
+    }
+
+    #[tokio::test]
+    async fn a_live_gap_reports_closure_when_the_host_starts_closing() {
+        let (sender, receiver) = broadcast::channel(2);
+        let (closing, closed) = watch::channel(false);
+        let stream = event_stream(
+            json!({"type":"ready"}),
+            Vec::new(),
+            receiver,
+            false,
+            Some(1),
+            false,
+            closed,
+        );
+        for seq in 2..=5 {
+            let event_type = if seq == 5 {
+                "host_closed"
+            } else {
+                "message_update"
+            };
+            sender
+                .send(BufferedEvent {
+                    seq,
+                    value: json!({"type":event_type}),
+                })
+                .unwrap();
+        }
+        closing.send_replace(true);
+        let body = axum::body::to_bytes(Sse::new(stream).into_response().into_body(), 4096)
+            .await
+            .unwrap();
+        let text = String::from_utf8(body.to_vec()).unwrap();
+        assert!(text.contains(r#""dropped":2"#), "{text}");
+        assert!(text.contains(r#""terminal":true"#), "{text}");
+        assert!(text.contains("event: host_closed"));
+    }
+
+    #[tokio::test]
     async fn terminal_event_ends_the_stream_even_if_the_host_is_still_owned() {
         let (sender, receiver) = broadcast::channel(4);
         let stream = event_stream(
@@ -196,6 +265,7 @@ mod tests {
             false,
             None,
             false,
+            watch::channel(false).1,
         );
         futures_util::pin_mut!(stream);
         assert!(stream.next().await.is_some());
@@ -223,6 +293,7 @@ mod tests {
             false,
             Some(1),
             true,
+            watch::channel(false).1,
         );
         futures_util::pin_mut!(stream);
         assert!(stream.next().await.is_some());

@@ -61,6 +61,9 @@ For compatibility the default registry remains `~/.rpi-web/sessions.json`. Run o
 
 The root event stream ends after delivering the complete `host_closed` frame.
 A resume at the terminal cursor returns HTTP 204 to stop EventSource retries.
+When the server detects a gap on a closing or closed host, the
+`resync_required` payload includes `terminal: true` so Web stops recovery
+for that host.
 
 ## Project catalog
 

@@ -60,6 +60,8 @@ pub struct Subscription {
     pub gap: bool,
     /// The replay boundary already includes the host's terminal event.
     pub terminal: bool,
+    /// Set as soon as the native host starts closing.
+    pub closing: tokio::sync::watch::Receiver<bool>,
     /// Effective cursor for live delivery after accounting for the host's boundary.
     pub after: Option<u64>,
 }
@@ -95,6 +97,7 @@ impl Subscription {
             receiver,
             gap,
             terminal,
+            closing: session.closed_receiver(),
             after,
         }
     }

@@ -3564,9 +3564,29 @@ export default function App() {
       stream = next;
       source.current = next;
       let rearmPending = false;
-      next.addEventListener("resync_required", () => {
-        next.close();
-        if (isCurrent()) setConnectionRevision((value) => value + 1);
+      const stopTerminalReads = () => {
+        bufferedEvents = [];
+        requests.abort();
+      };
+      next.addEventListener("resync_required", (raw) => {
+        if (!isCurrent()) return;
+        let terminal = false;
+        try {
+          const hint = JSON.parse((raw as MessageEvent<string>).data) as {
+            terminal?: boolean;
+          } | null;
+          terminal = hint?.terminal === true;
+        } catch {
+          // Older services may omit the recovery details.
+        }
+        if (terminal) {
+          const seq = lastSeq.current;
+          applyEvent({ type: "host_closed", seq }, seq);
+          stopTerminalReads();
+        } else {
+          next.close();
+          setConnectionRevision((value) => value + 1);
+        }
       });
       let priorStatus = "ready";
       next.onopen = () => {
@@ -3582,6 +3602,11 @@ export default function App() {
         next.addEventListener(name, (raw) => {
           if (!isCurrent()) return;
           const event = raw as MessageEvent;
+          if (name === "host_closed") {
+            handleEvent(event);
+            if (hostClosedRef.current) stopTerminalReads();
+            return;
+          }
           if (refreshingTranscript) {
             // Dialogs and delegate cards remain interactive during a slow
             // snapshot. Keep frames for ordered replay without advancing the cursor.
