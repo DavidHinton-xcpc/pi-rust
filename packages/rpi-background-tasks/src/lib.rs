@@ -253,7 +253,11 @@ fn persist_snapshot(owner: &str) -> Result<(), String> {
     // session's newest `background-tasks` record would then describe the older
     // state (a finished job showing as `running` again). Holding the gate
     // across both steps makes the append order match the state order.
-    let _gate = APPEND_GATE.lock().unwrap_or_else(|p| p.into_inner());
+    let gate = APPEND_GATE.lock().unwrap_or_else(|p| p.into_inner());
+    append_snapshot(owner, &gate)
+}
+
+fn append_snapshot(owner: &str, _gate: &std::sync::MutexGuard<'_, ()>) -> Result<(), String> {
     let payload = {
         let table = table().lock().unwrap_or_else(|p| p.into_inner());
         snapshot_json(&table, owner)
@@ -485,9 +489,10 @@ fn spawn_reader<R: Read + Send + 'static>(
 /// Reap one job: record its terminal status, then persist a snapshot.
 /// `fallback` is used when the exit status cannot be read.
 fn settle(id: u64, exit: Option<i32>, fallback: &'static str) {
-    // The snapshot is appended to the owning session's transcript, so the owner
-    // has to come out of the same locked read that settles the row.
-    let changed = {
+    // A kill racing the watcher must wait for the winning settlement's append
+    // before it can observe the terminal status and return.
+    let gate = APPEND_GATE.lock().unwrap_or_else(|p| p.into_inner());
+    let owner = {
         let mut table = table().lock().unwrap_or_else(|p| p.into_inner());
         let Some(job) = table.jobs.iter_mut().find(|job| job.id == id) else {
             return;
@@ -512,11 +517,9 @@ fn settle(id: u64, exit: Option<i32>, fallback: &'static str) {
         // more. Keep the tree handle: descendants may still be alive and must
         // remain killable.
         job.child = None;
-        Some(owner)
+        owner
     };
-    if let Some(owner) = changed {
-        let _ = persist_snapshot(&owner);
-    }
+    let _ = append_snapshot(&owner, &gate);
 }
 
 /// Wait for the child off the tool thread, then settle its row. The table owns
