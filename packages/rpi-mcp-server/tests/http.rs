@@ -337,6 +337,36 @@ async fn creates_a_session_and_routes_requests() {
 }
 
 #[tokio::test]
+async fn large_post_batch_collects_replies_while_dispatching_requests() {
+    let base = start(None).await;
+    let sid = open_session(&base).await;
+    let batch: Vec<Value> = (1..=512)
+        .map(|id| json!({"jsonrpc":"2.0","id":id,"method":"ping"}))
+        .collect();
+    let response = client()
+        .post(format!("{base}/mcp"))
+        .header("mcp-session-id", sid)
+        .json(&batch)
+        .send()
+        .await
+        .unwrap();
+    let status = response.status();
+    let body = response.text().await.unwrap();
+    assert_eq!(status, 200, "{body}");
+    let replies: Vec<Value> = serde_json::from_str(&body).unwrap();
+    assert_eq!(replies.len(), batch.len());
+    let mut ids: Vec<u64> = replies
+        .iter()
+        .map(|reply| {
+            assert_eq!(reply["result"], json!({}));
+            reply["id"].as_u64().unwrap()
+        })
+        .collect();
+    ids.sort_unstable();
+    assert_eq!(ids, (1..=512).collect::<Vec<_>>());
+}
+
+#[tokio::test]
 async fn batch_replies_preserve_numeric_and_string_ids() {
     let base = start(None).await;
     let sid = open_session(&base).await;
@@ -788,6 +818,45 @@ mod resumption {
             .send()
             .await
             .expect("prompt")
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn large_streaming_batch_drains_replies_before_dispatch_finishes() {
+        let sse = start().await;
+        let mut batch: Vec<Value> = (1..=400)
+            .map(|id| json!({"jsonrpc":"2.0","id":id,"method":"ping"}))
+            .collect();
+        batch.push(
+            json!({"jsonrpc":"2.0","id":401,"method":"tools/call","params":{
+                "name":"rpi_prompt","arguments":{"message":"hi"}
+            }}),
+        );
+        let response = client()
+            .post(&sse.url)
+            .header("mcp-session-id", &sse.session)
+            .header("accept", "application/json, text/event-stream")
+            .json(&batch)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), 200);
+        let mut body = response.text().await.unwrap();
+        let replies = parse(&mut body);
+        assert_eq!(replies.len(), batch.len());
+        let mut ids: Vec<u64> = replies
+            .iter()
+            .map(|(_, reply)| {
+                assert!(reply["result"].is_object(), "{reply}");
+                reply["id"].as_u64().unwrap()
+            })
+            .collect();
+        ids.sort_unstable();
+        assert_eq!(ids, (1..=401).collect::<Vec<_>>());
+        let terminal = replies
+            .iter()
+            .find(|(_, reply)| reply["id"] == 401)
+            .unwrap();
+        assert_eq!(terminal.1["result"]["isError"], false);
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

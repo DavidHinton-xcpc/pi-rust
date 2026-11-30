@@ -62,7 +62,8 @@ trusted proxy or keep it on loopback.
 
 If the HTTP reply deadline expires, a JSON POST returns `504`. If the reply
 source closes first, it returns `503`. An open SSE response emits a JSON-RPC
-error for each unanswered request before it ends.
+error for each unanswered request before it ends. The deadline covers both
+queuing the requests and gathering their replies.
 
 ### Stream resumption
 

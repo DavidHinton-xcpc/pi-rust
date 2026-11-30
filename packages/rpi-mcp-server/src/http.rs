@@ -718,36 +718,39 @@ async fn handle_post(State(state): State<AppState>, headers: HeaderMap, body: By
     // A resumed POST replays the retained stream and must NOT execute its body:
     // forwarding first would start a second run and settle the original stream
     // with a "another tool call is already driving the agent" error.
-    if wants_stream(&frames, &headers) {
+    let stream_requested = wants_stream(&frames, &headers);
+    if stream_requested {
         if let Some(resume) = header(&headers, "last-event-id").and_then(parse_event_id) {
             return resume_stream(&session, resume, &state, &headers);
         }
     }
 
     let mut outbound = session.outbound.subscribe();
-    for frame in &frames {
-        if session.inbound.send(frame.to_string()).await.is_err() {
-            return (StatusCode::SERVICE_UNAVAILABLE, "session is shutting down").into_response();
-        }
-    }
+    let deadline = Instant::now() + REQUEST_DEADLINE;
+    let forward = forward_frames(session.inbound.clone(), frames, deadline);
     if ids.is_empty() {
         // Notifications and responses only: 202 with no body.
-        return StatusCode::ACCEPTED.into_response();
+        return match forward.await {
+            Ok(()) => StatusCode::ACCEPTED.into_response(),
+            Err(error) => with_cors(&state, &headers, error.into_response()),
+        };
     }
 
-    let deadline = Instant::now() + REQUEST_DEADLINE;
-    if wants_stream(&frames, &headers) {
+    if stream_requested {
         let stream = StreamState::new();
         session
             .streams
             .lock()
             .expect("streams")
             .insert(Arc::clone(&stream));
-        spawn_stream(Arc::clone(&stream), outbound, ids, deadline);
+        spawn_stream(Arc::clone(&stream), outbound, ids, deadline, forward);
         return stream_response(&session.id, stream, 0, &state, &headers);
     }
-    let responses = match gather(&mut outbound, ids, deadline).await {
-        Ok(responses) => responses,
+
+    // Dispatch and drain together: a valid batch can produce more replies than
+    // the outbound ring holds before its final request enters the queue.
+    let responses = match tokio::try_join!(forward, gather(&mut outbound, ids, deadline)) {
+        Ok(((), responses)) => responses,
         Err(error) => return with_cors(&state, &headers, error.into_response()),
     };
     let body = match responses.len() {
@@ -772,6 +775,29 @@ fn with_cors(state: &AppState, headers: &HeaderMap, mut response: Response) -> R
         }
     }
     response
+}
+
+/// Forward in request order under the same deadline used to gather replies.
+async fn forward_frames(
+    inbound: mpsc::Sender<String>,
+    frames: Vec<Value>,
+    deadline: Instant,
+) -> Result<(), HttpError> {
+    tokio::time::timeout_at(deadline, async {
+        for frame in frames {
+            inbound.send(frame.to_string()).await.map_err(|_| {
+                HttpError::new(StatusCode::SERVICE_UNAVAILABLE, "session is shutting down")
+            })?;
+        }
+        Ok(())
+    })
+    .await
+    .map_err(|_| {
+        HttpError::new(
+            StatusCode::GATEWAY_TIMEOUT,
+            "timed out queuing MCP requests",
+        )
+    })?
 }
 
 /// Read one dispatcher frame within the original request's deadline.
@@ -825,36 +851,37 @@ fn spawn_stream(
     mut outbound: broadcast::Receiver<Value>,
     ids: HashSet<Value>,
     deadline: Instant,
+    forward: impl Future<Output = Result<(), HttpError>> + Send + 'static,
 ) {
     tokio::spawn(async move {
         let mut pending = ids;
-        while !pending.is_empty() {
-            let frame = match recv_outbound(&mut outbound, deadline).await {
-                Ok(frame) => frame,
-                Err(HttpError(_, message)) => {
-                    for id in pending.drain() {
-                        stream.append(json!({
-                            "jsonrpc": "2.0",
-                            "id": id,
-                            "error": {
-                                "code": -32603,
-                                "message": message,
-                            },
-                        }));
-                    }
-                    break;
+        let drained = async {
+            while !pending.is_empty() {
+                let frame = recv_outbound(&mut outbound, deadline).await?;
+                if frame.get("method").is_some() {
+                    // Progress and other server messages stream as they arrive.
+                    stream.append(frame);
+                    continue;
                 }
-            };
-            if frame.get("method").is_some() {
-                // Progress and other server messages stream as they arrive.
-                stream.append(frame);
-                continue;
+                let Some(id) = frame.get("id") else {
+                    continue;
+                };
+                if pending.remove(id) {
+                    stream.append(frame);
+                }
             }
-            let Some(id) = frame.get("id") else {
-                continue;
-            };
-            if pending.remove(id) {
-                stream.append(frame);
+            Ok(())
+        };
+        if let Err(HttpError(_, message)) = tokio::try_join!(forward, drained) {
+            for id in pending {
+                stream.append(json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "error": {
+                        "code": -32603,
+                        "message": message,
+                    },
+                }));
             }
         }
         stream.finish();
@@ -1622,7 +1649,13 @@ mod tests {
         sender.send(json!({"id":1,"result":{}})).unwrap();
         let stream = StreamState::new();
         let ids = HashSet::from([json!(1), json!("unanswered")]);
-        spawn_stream(stream.clone(), receiver, ids, Instant::now());
+        spawn_stream(
+            stream.clone(),
+            receiver,
+            ids,
+            Instant::now(),
+            std::future::ready(Ok(())),
+        );
         let response = stream_response("session", stream, 0, &state(None, &[]), &HeaderMap::new());
         let bytes = axum::body::to_bytes(response.into_body(), 4096)
             .await
@@ -1651,6 +1684,7 @@ mod tests {
             receiver,
             ids.clone(),
             Instant::now() + REQUEST_DEADLINE,
+            std::future::ready(Ok(())),
         );
 
         let response = stream_response("session", stream, 0, &state(None, &[]), &HeaderMap::new());
