@@ -336,6 +336,33 @@ async fn creates_a_session_and_routes_requests() {
     assert_eq!(status, 404);
 }
 
+#[tokio::test]
+async fn batch_replies_preserve_numeric_and_string_ids() {
+    let base = start(None).await;
+    let sid = open_session(&base).await;
+    let response = client()
+        .post(format!("{base}/mcp"))
+        .header("mcp-session-id", sid)
+        .json(&json!([
+            {"jsonrpc":"2.0","id":7,"method":"ping"},
+            {"jsonrpc":"2.0","id":"7","method":"ping"}
+        ]))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 200);
+    let body: Value = response.json().await.unwrap();
+    let replies = body
+        .as_array()
+        .unwrap_or_else(|| panic!("missing batch replies: {body}"));
+    assert_eq!(replies.len(), 2);
+    for id in [json!(7), json!("7")] {
+        assert!(replies
+            .iter()
+            .any(|reply| reply["id"] == id && reply["result"].is_object()));
+    }
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn notifications_are_accepted_without_a_body() {
     let base = start(None).await;
