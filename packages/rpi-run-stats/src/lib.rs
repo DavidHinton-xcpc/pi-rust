@@ -272,7 +272,7 @@ impl Stats {
             _ => {}
         }
     }
-    fn snapshot(&mut self, now: Instant) -> Value {
+    fn prune_recent(&mut self, now: Instant) {
         while self
             .recent
             .front()
@@ -280,6 +280,9 @@ impl Stats {
         {
             self.recent.pop_front();
         }
+    }
+    fn snapshot(&mut self, now: Instant) -> Value {
+        self.prune_recent(now);
         json!({"version":1,"running":self.running,"rounds":self.rounds,"steps":self.steps,"tools":self.tools,
             "errors":self.errors,"input":self.input,"output":self.output,"cacheRead":self.cache_read,
             "cacheWrite":self.cache_write,"cost":self.cost,"ttft":self.ttft,"latency":self.latency,
@@ -369,48 +372,58 @@ fn compact(n: u64) -> String {
         format!("{value:.0}{}", units[unit])
     }
 }
-fn component_action(runtime: &rpi_plugin_sdk::PluginApi, args: Value) -> bool {
-    let (rc, _) =
-        rpi_plugin_sdk::call_action!(runtime, RuntimeActionId::UiComponent, &args.to_string());
+fn component_action(runtime: &PluginApi, args: &str) -> bool {
+    let (rc, _) = rpi_plugin_sdk::call_action!(runtime, RuntimeActionId::UiComponent, args);
     rc == 0
 }
 fn publish(runtime: &PluginApi, stats: &mut Stats) {
     stats.publish_attempted = true;
-    if stats.last_publication.is_none() {
-        if !component_action(
-            runtime,
-            json!({"op":"register","id":KEY,"type":"text","slot":"footer.after","width":240,"maxHeight":1,"border":false,"visible":false}),
-        ) {
+    let now = Instant::now();
+    if stats.last_visibility.is_none() {
+        let register = json!({"op":"register","id":KEY,"type":"text","slot":"footer.after","width":240,"maxHeight":1,"border":false,"visible":false});
+        if !component_action(runtime, &register.to_string()) {
+            stats.prune_recent(now);
             return;
         }
         stats.last_visibility = Some(false);
     }
-    let value = panel(&stats.snapshot(Instant::now()), &stats.anchor);
+    if !stats.enabled {
+        stats.prune_recent(now);
+        if stats.last_visibility == Some(true)
+            && component_action(runtime, &json!({"op":"hide","id":KEY}).to_string())
+        {
+            stats.last_visibility = Some(false);
+        }
+        return;
+    }
+
+    let value = panel(&stats.snapshot(now), &stats.anchor);
     let mut args = json!({"op":"update","id":KEY,"text":value["lines"][0]});
     if stats.supports_highlights != Some(false) {
         args["highlights"] = value["highlights"].clone();
     }
-    if stats.last_visibility != Some(stats.enabled)
-        && component_action(
-            runtime,
-            json!({"op":if stats.enabled {"show"} else {"hide"},"id":KEY}),
-        )
-    {
-        stats.last_visibility = Some(stats.enabled);
-    }
-    if stats.last_publication.as_deref() == Some(args.to_string().as_str()) {
-        return;
-    }
-    if component_action(runtime, args.clone()) {
-        stats.supports_highlights.get_or_insert(true);
-        stats.last_publication = Some(args.to_string());
-    } else if stats.supports_highlights.is_none() {
-        // Older text-component hosts can still display the compact plain row.
-        args.as_object_mut().unwrap().remove("highlights");
-        if component_action(runtime, args.clone()) {
+    let payload = args.to_string();
+    if stats.last_publication.as_deref() != Some(payload.as_str()) {
+        if component_action(runtime, &payload) {
+            stats.supports_highlights.get_or_insert(true);
+            stats.last_publication = Some(payload);
+        } else if stats.supports_highlights.is_none() {
+            // Older text-component hosts can still display the compact plain row.
+            args.as_object_mut().unwrap().remove("highlights");
+            let payload = args.to_string();
+            if !component_action(runtime, &payload) {
+                return;
+            }
             stats.supports_highlights = Some(false);
-            stats.last_publication = Some(args.to_string());
+            stats.last_publication = Some(payload);
+        } else {
+            return;
         }
+    }
+    if stats.last_visibility != Some(true)
+        && component_action(runtime, &json!({"op":"show","id":KEY}).to_string())
+    {
+        stats.last_visibility = Some(true);
     }
 }
 rpi_plugin_sdk::event_handler! {
@@ -438,10 +451,7 @@ fn event(event, owner) {
         _ => None,
     };
     let value = payload
-        .map(|s| {
-            let parsed = serde_json::from_str(&s).unwrap_or(Value::Null);
-            parsed
-        })
+        .map(|s| serde_json::from_str(&s).unwrap_or(Value::Null))
         .unwrap_or(Value::Null);
     let mut stats = registration.stats.lock().unwrap_or_else(|p| p.into_inner());
     stats.update(event.tag(), &value, Instant::now());
@@ -839,7 +849,7 @@ mod tests {
         assert_eq!(register(4), 5); // Lifecycle registration refused.
         assert!(Registration::lookup(4_usize as *mut c_void).is_none());
         assert!(UI.lock().unwrap().is_empty());
-        let first = Registration::lookup(1_usize as *mut c_void).unwrap();
+        let first = Registration::lookup(api(1).user_data).unwrap();
         let second = Registration::lookup(2_usize as *mut c_void).unwrap();
         let candidate = Registration::lookup(3_usize as *mut c_void).unwrap();
         let cleanup = |owner| {
@@ -881,6 +891,26 @@ mod tests {
         );
         assert_eq!(first.stats.lock().unwrap().rounds, 0);
         assert_eq!(second.stats.lock().unwrap().rounds, 1);
+        second
+            .stats
+            .lock()
+            .unwrap()
+            .recent
+            .push_back((Instant::now() - Duration::from_secs(61), 500));
+        for _ in 0..10 {
+            assert_eq!(
+                event(
+                    StablePluginEvent::empty(EventTag::ToolExecutionStart),
+                    2_usize as *mut c_void
+                ),
+                0
+            );
+        }
+        {
+            let stats = second.stats.lock().unwrap();
+            assert_eq!(stats.tools, 10);
+            assert!(stats.recent.is_empty());
+        }
         let ui = UI.lock().unwrap();
         assert!(ui
             .iter()
@@ -888,9 +918,30 @@ mod tests {
         assert!(ui
             .iter()
             .any(|(owner, args)| *owner == 2 && args["op"] == "register"));
+        let hidden_updates = ui
+            .iter()
+            .filter(|(owner, args)| *owner == 2 && args["op"] == "update")
+            .count();
+        assert_eq!(hidden_updates, 0, "the hidden monitor still sent UI updates");
         assert!(!ui
             .iter()
             .any(|(owner, args)| *owner == 2 && args["op"] == "show"));
+        drop(ui);
+
+        run_command(2, "on");
+        let ui = UI.lock().unwrap();
+        let visible_actions: Vec<_> = ui
+            .iter()
+            .filter(|(owner, args)| *owner == 2 && args["op"] != "register")
+            .map(|(_, args)| args)
+            .collect();
+        assert_eq!(visible_actions.len(), 2, "{visible_actions:?}");
+        assert_eq!(visible_actions[0]["op"], "update");
+        assert!(visible_actions[0]["text"]
+            .as_str()
+            .unwrap()
+            .starts_with("↻ 1 ◇ 0 ⌘ 10"));
+        assert_eq!(visible_actions[1]["op"], "show");
         drop(ui);
 
         cleanup(3);

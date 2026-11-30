@@ -88,7 +88,9 @@ Older hosts without pricing metadata only show USD after a positive reported cos
 
 Streaming timing updates refresh once per second; completed requests and mode
 changes update immediately. Unchanged panel content is not republished, and
-show/hide actions are sent only when visibility changes.
+show/hide actions are sent only when visibility changes. While the panel is
+hidden, the plugin continues tracking metrics and aging out the one-minute
+token window. The panel displays the current metrics when enabled again.
 
 The plugin uses the host's registered `UiComponent` text interface;
 the host does not interpret monitor metrics or know this plugin's identity.
