@@ -846,6 +846,42 @@ mod resumption {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn get_resumes_the_original_post_stream() {
+        let commands = Arc::new(Mutex::new(Vec::new()));
+        let sse = start_logged(Arc::clone(&commands)).await;
+        let response = prompt_request(&sse, None).await;
+        assert_eq!(response.status(), 200);
+        let mut first_body = response.text().await.unwrap();
+        let first = parse(&mut first_body);
+        let (cursor, _) = first.first().expect("progress precedes the final reply");
+
+        let replay = client()
+            .get(&sse.url)
+            .header("accept", "text/event-stream")
+            .header("mcp-session-id", &sse.session)
+            .header("last-event-id", cursor)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(replay.status(), 200);
+        let mut replay_body =
+            tokio::time::timeout(std::time::Duration::from_secs(2), replay.text())
+                .await
+                .expect("resumed POST stream must end after its terminal reply")
+                .unwrap();
+        assert_eq!(parse(&mut replay_body), first[1..]);
+        assert_eq!(
+            commands
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|cmd| cmd["type"] == "prompt")
+                .count(),
+            1
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn malformed_resume_cursor_cannot_dispatch_a_prompt() {
         let commands = Arc::new(Mutex::new(Vec::new()));
         let sse = start_logged(Arc::clone(&commands)).await;
@@ -1214,8 +1250,7 @@ mod standalone_stream {
         .expect("replayed update");
         assert_eq!(replayed.0, update.0);
 
-        // A `Last-Event-ID` naming another stream is ignored rather than trusted,
-        // so the session's own log is replayed from the start.
+        // A foreign cursor must not replay the standalone notification log.
         let foreign = client()
             .get(format!("{base}/mcp"))
             .header("mcp-session-id", &session)
@@ -1224,11 +1259,16 @@ mod standalone_stream {
             .send()
             .await
             .expect("foreign id");
-        let replayed = read_until(foreign, |value| {
-            value["method"] == "notifications/resources/updated"
-        })
-        .await
-        .expect("replayed update");
-        assert_eq!(replayed.0, update.0);
+        assert_eq!(foreign.status(), 404);
+
+        let malformed = client()
+            .get(format!("{base}/mcp"))
+            .header("mcp-session-id", &session)
+            .header("accept", "text/event-stream")
+            .header("last-event-id", "malformed")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(malformed.status(), 400);
     }
 }

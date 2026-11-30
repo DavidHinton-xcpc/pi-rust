@@ -936,6 +936,16 @@ fn resume_stream(
     else {
         return (StatusCode::NOT_FOUND, "unknown or expired MCP stream").into_response();
     };
+    replay_response(&session.id, stream, after, state, headers)
+}
+
+fn replay_response(
+    session_id: &str,
+    stream: Arc<StreamState>,
+    after: u64,
+    state: &AppState,
+    headers: &HeaderMap,
+) -> Response {
     let latest = stream.log.lock().expect("stream log").next_seq;
     if after > latest {
         return (StatusCode::NOT_FOUND, "unknown MCP event cursor").into_response();
@@ -944,7 +954,7 @@ fn resume_stream(
         // The gap is real: resuming would silently drop events.
         return (StatusCode::NOT_FOUND, "MCP stream events have expired").into_response();
     }
-    stream_response(&session.id, stream, after, state, headers)
+    stream_response(session_id, stream, after, state, headers)
 }
 
 /// Encode one retained stream as SSE, starting after `after`.
@@ -1078,20 +1088,18 @@ async fn handle_get(State(state): State<AppState>, headers: HeaderMap) -> Respon
         return (StatusCode::NOT_FOUND, "unknown or expired MCP session").into_response();
     };
     session.touch();
-    let after = header(&headers, "last-event-id")
-        .and_then(parse_event_id)
-        .filter(|(stream_id, _)| *stream_id == session.notifications.id)
-        .map(|(_, seq)| seq);
-    let after = match after {
-        Some(after) if session.notifications.is_gap(after) => {
-            return (StatusCode::NOT_FOUND, "MCP stream events have expired").into_response();
+    let after = if let Some(raw_cursor) = headers.get("last-event-id") {
+        let Some((stream_id, seq)) = raw_cursor.to_str().ok().and_then(parse_event_id) else {
+            return (StatusCode::BAD_REQUEST, "invalid Last-Event-ID").into_response();
+        };
+        if stream_id != session.notifications.id {
+            return resume_stream(&session, (stream_id, seq), &state, &headers);
         }
-        Some(after) => after,
-        None => session.notifications.initial_cursor(),
+        seq
+    } else {
+        session.notifications.initial_cursor()
     };
-    // The standalone stream carries server notifications only (resource
-    // updates). Responses belong to the POST that issued the request.
-    stream_response(
+    replay_response(
         &session.id,
         Arc::clone(&session.notifications),
         after,

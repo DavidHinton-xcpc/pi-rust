@@ -38,7 +38,7 @@ rpi-mcp-bridge --http 0.0.0.0:8080 --token "$TOKEN" --allow-origin https://ide.e
 | Endpoint | Behaviour |
 | --- | --- |
 | `POST /mcp` | JSON-RPC frames. Requests get one JSON response, or an SSE stream when the client sends `Accept: text/event-stream` **and** the body calls `rpi_prompt`. Notifications/responses only → `202`. Streams emit `id: <stream>:<seq>` and can be resumed with `Last-Event-ID`. A malformed cursor returns `400` before dispatch. An unissued sequence returns `404`. |
-| `GET /mcp` | Standalone server stream (SSE) for one session; requires `Mcp-Session-Id` (`400` without one, `404` when unknown). Carries server notifications only — resource updates — and honours `Last-Event-ID`. |
+| `GET /mcp` | Standalone server stream (SSE) for one session; requires `Mcp-Session-Id` (`400` without one, `404` when unknown). Without a cursor, carries server notifications such as resource updates. With `Last-Event-ID`, resumes the original stream. |
 | `DELETE /mcp` | Terminates the session (`204`), so later requests get `404`. |
 | `OPTIONS /mcp` | Browser preflight: `204` with CORS headers for an allowed origin, `403` otherwise. |
 | `GET /mcp/ws` | Private WebSocket upgrade. First frame is `{"jsonrpc":"2.0","method":"rpi/session","params":{"sessionId":"…"}}`; reattach with `?session=<id>`. |
@@ -68,15 +68,17 @@ queuing the requests and gathering their replies.
 ### Stream resumption
 
 Every SSE frame carries `id: <stream>:<seq>`. If the connection drops mid-prompt,
-re-send the request with `Last-Event-ID: <stream>:<seq>` (the last event you
-received): the server replays the retained events after that point and continues
-live, without re-executing the prompt. Each stream retains at most 512 events
-and 8 MiB of encoded JSON payloads, with up to 16 retained POST streams per
-session. An individual event larger than the byte budget creates a gap and
-disconnects SSE readers that need that event. An unknown stream or a cursor
-that crosses an expired event returns `404`; re-read `rpi://session/transcript`
-to recover. A resumed POST ignores its body, so a reconnect can never
-start a second run.
+send a GET with the session header and the last received `Last-Event-ID`.
+The server replays retained events after that cursor and then continues live.
+Each stream retains up to 512 events and 8 MiB of encoded JSON payloads, with
+up to 16 retained POST streams per session. An oversized event creates a gap.
+Readers still waiting for that event disconnect. An unknown stream or expired
+cursor returns `404`. Re-read `rpi://session/transcript` to recover. A resumed POST
+ignores its body and never starts a second run.
+
+A standalone GET without `Last-Event-ID` starts at the oldest retained
+notification. To resume, send the last event's `id` as `Last-Event-ID`.
+If that cursor has expired, re-read the resource and open a fresh GET.
 
 A standalone GET without `Last-Event-ID` starts at the oldest retained
 notification. To resume, send the last event's `id` as `Last-Event-ID`.

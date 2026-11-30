@@ -70,9 +70,11 @@ For a client that speaks HTTP instead of spawning processes, point it at
 returns `Mcp-Session-Id`, requires it on later requests, and answers `404` once a
 session is gone.
 
-`GET /mcp` with that session id opens the standalone server stream: an SSE stream
-carrying server notifications (resource updates) that is independent of any POST.
-It honours `Last-Event-ID` for replay and answers `400` without a session header.
+`GET /mcp` with that session ID opens the standalone SSE stream for server
+notifications such as resource updates. A `Last-Event-ID` from an interrupted
+POST resumes that POST stream and can deliver its original reply. A cursor
+from the standalone stream replays that stream. The server returns `400` for
+a missing session header or malformed cursor and `404` for an unknown stream.
 
 ## What the client can call
 
