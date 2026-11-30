@@ -243,6 +243,14 @@ impl StreamState {
         !self.log.lock().expect("stream log").finished
     }
 
+    /// Start a fresh reader at the first available event.
+    fn initial_cursor(&self) -> u64 {
+        let log = self.log.lock().expect("stream log");
+        log.entries
+            .front()
+            .map_or(log.next_seq, |first| first.seq - 1)
+    }
+
     /// Whether `cursor` fell behind the retained window, so events are missing.
     fn is_gap(&self, cursor: u64) -> bool {
         self.log.lock().expect("stream log").has_gap(cursor)
@@ -1045,12 +1053,15 @@ async fn handle_get(State(state): State<AppState>, headers: HeaderMap) -> Respon
     session.touch();
     let after = header(&headers, "last-event-id")
         .and_then(parse_event_id)
-        .filter(|(stream_id, _)| *stream_id == session.id)
-        .map(|(_, seq)| seq)
-        .unwrap_or(0);
-    if session.notifications.is_gap(after) {
-        return (StatusCode::NOT_FOUND, "MCP stream events have expired").into_response();
-    }
+        .filter(|(stream_id, _)| *stream_id == session.notifications.id)
+        .map(|(_, seq)| seq);
+    let after = match after {
+        Some(after) if session.notifications.is_gap(after) => {
+            return (StatusCode::NOT_FOUND, "MCP stream events have expired").into_response();
+        }
+        Some(after) => after,
+        None => session.notifications.initial_cursor(),
+    };
     // The standalone stream carries server notifications only (resource
     // updates). Responses belong to the POST that issued the request.
     stream_response(
@@ -1378,6 +1389,82 @@ mod tests {
         assert!(stream.is_gap(4));
         assert!(!stream.is_gap(5));
         assert!(!stream.is_gap(100));
+    }
+
+    async fn get_with_notifications(count: usize) -> (AppState, Arc<HttpSession>, HeaderMap) {
+        let state = state(None, &[]);
+        let (stdin, _peer) = tokio::io::duplex(4096);
+        let (host, _events) = rpi_extcore::host::HostSession::test_connection(stdin, 4);
+        let session = HttpSession::spawn(McpServer::from_session(host)).await;
+        state
+            .sessions
+            .lock()
+            .unwrap()
+            .insert(session.id.clone(), Arc::clone(&session));
+        for index in 0..count {
+            session.notifications.append(json!({
+                "method":"notifications/resources/updated",
+                "params":{"uri":format!("rpi://session/transcript/{index}")}
+            }));
+        }
+        let headers = headers(&[("mcp-session-id", &session.id)]);
+        (state, session, headers)
+    }
+
+    #[tokio::test]
+    async fn standalone_get_resumes_from_its_actual_event_id() {
+        let (state, _session, mut headers) = get_with_notifications(2).await;
+        let response = handle_get(State(state.clone()), headers.clone()).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let mut source = response.into_body().into_data_stream();
+        let first = source.next().await.unwrap().unwrap();
+        let cursor = std::str::from_utf8(&first).unwrap().lines().next().unwrap();
+        let cursor = cursor.strip_prefix("id: ").unwrap();
+        headers.insert(
+            "last-event-id",
+            header::HeaderValue::from_str(cursor).unwrap(),
+        );
+        drop(source);
+
+        let response = handle_get(State(state.clone()), headers).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let next = response
+            .into_body()
+            .into_data_stream()
+            .next()
+            .await
+            .unwrap()
+            .unwrap();
+        let next_id = format!("id: {}:2\n", parse_event_id(cursor).unwrap().0);
+        assert!(
+            next.starts_with(next_id.as_bytes()),
+            "unexpected replay: {next:?}"
+        );
+        state.shutdown_all().await;
+    }
+
+    #[tokio::test]
+    async fn standalone_get_without_a_cursor_can_open_after_eviction() {
+        let (state, session, mut headers) = get_with_notifications(MAX_STREAM_EVENTS + 5).await;
+        let fresh = handle_get(State(state.clone()), headers.clone()).await;
+        assert_eq!(fresh.status(), StatusCode::OK);
+        let first = fresh
+            .into_body()
+            .into_data_stream()
+            .next()
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(first.starts_with(format!("id: {}:6\n", session.notifications.id).as_bytes()));
+
+        let evicted = format!("{}:4", session.notifications.id);
+        headers.insert(
+            "last-event-id",
+            header::HeaderValue::from_str(&evicted).unwrap(),
+        );
+        let stale = handle_get(State(state.clone()), headers).await;
+        assert_eq!(stale.status(), StatusCode::NOT_FOUND);
+        state.shutdown_all().await;
     }
 
     #[tokio::test]

@@ -1105,7 +1105,8 @@ mod standalone_stream {
         .await
         .expect("resource update on the standalone stream");
         assert_eq!(update.1["params"]["uri"], "rpi://session/transcript");
-        let seq: u64 = update.0.rsplit_once(':').unwrap().1.parse().unwrap();
+        let (stream_id, seq) = update.0.rsplit_once(':').unwrap();
+        let seq: u64 = seq.parse().unwrap();
         assert!(seq >= 1, "{update:?}");
         prompt.abort();
 
@@ -1114,7 +1115,7 @@ mod standalone_stream {
             .get(format!("{base}/mcp"))
             .header("mcp-session-id", &session)
             .header("accept", "text/event-stream")
-            .header("last-event-id", format!("{session}:0"))
+            .header("last-event-id", format!("{stream_id}:0"))
             .send()
             .await
             .expect("replay");
