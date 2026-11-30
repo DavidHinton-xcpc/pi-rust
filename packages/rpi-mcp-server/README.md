@@ -102,6 +102,9 @@ JSON-RPC errors.
 `rpi_prompt` request aborts the native run; the prompt then settles with
 `isError: true` and `{"error":"prompt cancelled"}`.
 
+If the adapter falls behind the native run event stream, the tool returns an
+error and the backend is stopped. Start a new MCP session to continue.
+
 ## Resources
 
 | URI | MIME type | Content |
