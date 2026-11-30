@@ -132,6 +132,64 @@ async fn bounded<T>(future: impl std::future::Future<Output = T>) -> T {
         .expect("retirement deadline")
 }
 
+#[tokio::test]
+async fn turn_end_watcher_releases_a_closed_host_after_recording_settlement() {
+    let f = Fixture::new().await;
+    let (host, events, _peer) = f.connect().await;
+    let weak_host = Arc::downgrade(&host);
+    f.service.watch_turn_ends(&f.id, &host);
+    events
+        .send_projected(json!({"type":"agent_settled","outcome":"completed", "timestamp":123}))
+        .await;
+    host.terminate().await;
+    f.service.sessions.write().await.remove(&f.id);
+    drop(events);
+    drop(host);
+
+    bounded(async {
+        while !f.service.turn_end_watchers.lock().unwrap().is_empty() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await;
+    assert!(weak_host.upgrade().is_none());
+    let registry = Registry::load(f.service.config.registry.clone()).unwrap();
+    let ended_at = registry.get(&f.id).unwrap().last_turn_ended_at;
+    assert_eq!(ended_at, Some(123));
+    f.finish().await;
+}
+
+#[tokio::test]
+async fn turn_end_watcher_exits_when_the_host_already_closed() {
+    let f = Fixture::new().await;
+    let (host, _events, _peer) = f.connect().await;
+    host.terminate().await;
+    f.service.watch_turn_ends(&f.id, &host);
+    bounded(async {
+        while !f.service.turn_end_watchers.lock().unwrap().is_empty() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await;
+    f.finish().await;
+}
+
+#[tokio::test]
+async fn turn_end_watcher_does_not_keep_the_session_map_alive() {
+    let f = Fixture::new().await;
+    let (host, events, _peer) = f.connect().await;
+    let weak_sessions = Arc::downgrade(&f.service.sessions);
+    let weak_host = Arc::downgrade(&host);
+    f.service.watch_turn_ends(&f.id, &host);
+    drop(events);
+    drop(host);
+    drop(f.service);
+
+    assert!(weak_sessions.upgrade().is_none());
+    assert!(weak_host.upgrade().is_none());
+    std::fs::remove_dir_all(f.root).unwrap();
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn reopen_disconnected_local_host_requires_saved_history_and_native_writer_lease() {

@@ -1965,6 +1965,10 @@ impl HostSession {
         Ok(())
     }
 
+    pub(crate) async fn is_projected_closed(&self) -> bool {
+        self.runtime.state.read().await.status == "closed"
+    }
+
     pub(crate) fn runtime_snapshot_last_turn_ended_at(&self) -> Option<u64> {
         self.runtime
             .state

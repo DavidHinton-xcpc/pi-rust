@@ -371,39 +371,54 @@ impl Service {
         if !fresh {
             return;
         }
-        let state = self.clone();
+        let registry = Arc::clone(&self.registry);
+        let watchers = Arc::clone(&self.turn_end_watchers);
         let session_id = id.to_owned();
-        let watcher_session = Arc::clone(session);
-        let mut events = watcher_session.subscribe();
+        let watcher_session = Arc::downgrade(session);
+        let mut events = session.subscribe();
         tokio::spawn(async move {
-            loop {
-                match events.recv().await {
-                    Ok(event) if event.value["type"].as_str() == Some("agent_settled") => {
-                        let ended_at = event
-                            .value
-                            .get("timestamp")
-                            .and_then(Value::as_u64)
-                            .or_else(|| watcher_session.runtime_snapshot_last_turn_ended_at())
-                            .unwrap_or_else(|| {
-                                std::time::SystemTime::now()
-                                    .duration_since(std::time::UNIX_EPOCH)
-                                    .unwrap_or_default()
-                                    .as_millis() as u64
-                            });
-                        let mut registry = state.registry.write().await;
-                        if let Err(error) = registry.note_turn_ended(&session_id, ended_at) {
-                            eprintln!(
-                                "rpi-extcore: cannot persist turn end for {session_id}: {error}"
-                            );
+            // Subscribe first so any settlement published concurrently with closure
+            // is drained in order. A host already closed before subscription has
+            // no terminal event left in this receiver.
+            let already_closed = match watcher_session.upgrade() {
+                Some(session) => session.is_projected_closed().await && events.is_empty(),
+                None => false,
+            };
+            if !already_closed {
+                loop {
+                    let event = match events.recv().await {
+                        Ok(event) => event,
+                        Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                        Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+                    };
+                    match event.value["type"].as_str() {
+                        Some("host_closed") => break,
+                        Some("agent_settled") => {
+                            let ended_at = event
+                                .value
+                                .get("timestamp")
+                                .and_then(Value::as_u64)
+                                .or_else(|| {
+                                    watcher_session
+                                        .upgrade()?
+                                        .runtime_snapshot_last_turn_ended_at()
+                                })
+                                .unwrap_or_else(|| {
+                                    std::time::SystemTime::now()
+                                        .duration_since(std::time::UNIX_EPOCH)
+                                        .unwrap_or_default()
+                                        .as_millis() as u64
+                                });
+                            let mut registry = registry.write().await;
+                            if let Err(error) = registry.note_turn_ended(&session_id, ended_at) {
+                                eprintln!("rpi-extcore: cannot persist turn end for {session_id}: {error}");
+                            }
                         }
+                        _ => {}
                     }
-                    Ok(_) => {}
-                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
-                    Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
                 }
             }
-            state
-                .turn_end_watchers
+            watchers
                 .lock()
                 .expect("turn-end watchers")
                 .remove(&host_key);
@@ -832,7 +847,6 @@ async fn create_session_owned(
                 return resources::reply_error(error);
             }
             state.watch_turn_ends(&id, &session);
-            state.watch_turn_ends(&id, &session);
             state.sessions.write().await.insert(id.clone(), session);
             state.touch_session(&id).await;
             (
@@ -1203,7 +1217,6 @@ async fn fork_session_owned(
         return resources::reply_error(error).into_reply();
     }
     state.watch_turn_ends(&actual_id, &session);
-    state.watch_turn_ends(&actual_id, &session);
     state
         .sessions
         .write()
@@ -1357,7 +1370,6 @@ async fn open_session_owned(state: &Service, id: String) -> (ReplyKind, Value) {
                 session.shutdown().await;
                 return resources::reply_error(error);
             }
-            state.watch_turn_ends(&id, &session);
             state.watch_turn_ends(&id, &session);
             state.sessions.write().await.insert(id.clone(), session);
             state.touch_session(&id).await;
