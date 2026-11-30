@@ -209,6 +209,10 @@ history in the configured root returns 409 `deletion_history_missing`, without
 forgetting the session or deleting timings. No history-search fallback to another
 root is attempted. See the [core lifecycle contract](../rpi-extcore/README.md#session-archival-and-permanent-deletion).
 
+The transcript snapshot endpoint returns HTTP 409 with
+`snapshot_host_changed` if the session changes native hosts during the read.
+Retry to read the current host and its sequence.
+
 ## Optional paginated message queries
 
 Matching native ready frames advertise `get_message_summaries` and

@@ -1801,6 +1801,22 @@ pub async fn snapshot_with_options(
         )
             .into_reply();
     }
+    // Snapshot cursors belong to a particular live host. A reused session ID
+    // may now point to a different host even if the original RPC succeeded.
+    if !state
+        .live_session(&id)
+        .await
+        .is_some_and(|current| Arc::ptr_eq(&current, &session))
+    {
+        return (
+            ReplyKind::Conflict,
+            json!({
+                "error":"native session changed while loading the snapshot; retry loading",
+                "code":"snapshot_host_changed"
+            }),
+        )
+            .into_reply();
+    }
     let events = events
         .into_iter()
         .map(|event| {
@@ -2158,6 +2174,89 @@ mod tests {
         drop(service);
         std::fs::remove_dir_all(root).unwrap();
     }
+    #[tokio::test]
+    async fn root_snapshot_retries_when_the_native_host_is_replaced_during_the_read() {
+        use tokio::io::{AsyncBufReadExt, BufReader};
+
+        let root = tempfile::tempdir().unwrap();
+        let service = Arc::new(
+            Service::new(BackendConfig {
+                project: root.path().into(),
+                registry: root.path().join("sessions.json"),
+                ..BackendConfig::default()
+            })
+            .unwrap(),
+        );
+        let (first_writer, first_peer) = tokio::io::duplex(4096);
+        let (first_host, first_replies) = HostSession::test_connection(first_writer, 16);
+        service
+            .sessions
+            .write()
+            .await
+            .insert("history".into(), first_host);
+        let (second_writer, second_peer) = tokio::io::duplex(4096);
+        let (second_host, second_replies) = HostSession::test_connection(second_writer, 16);
+
+        let options = SnapshotOptions {
+            include_history: Some(false),
+            ..Default::default()
+        };
+        let read_snapshot = || {
+            let service = Arc::clone(&service);
+            let options = options.clone();
+            tokio::spawn(
+                async move { snapshot_with_options(&service, "history".into(), options).await },
+            )
+        };
+
+        let first_read = read_snapshot();
+        let request: Value = serde_json::from_str(
+            &BufReader::new(first_peer)
+                .lines()
+                .next_line()
+                .await
+                .unwrap()
+                .unwrap(),
+        )
+        .unwrap();
+        service
+            .sessions
+            .write()
+            .await
+            .insert("history".into(), second_host);
+        first_replies
+            .send(json!({"type":"response","id":request["id"],"success":true,
+                "data":{"messages":[{"entryId":"old-host"}]}}))
+            .unwrap();
+
+        let result = first_read.await.unwrap();
+        assert_eq!(result.kind, ReplyKind::Conflict, "{}", result.value);
+        assert_eq!(result.value["code"], "snapshot_host_changed");
+
+        second_replies
+            .send_projected(json!({"type":"message_start"}))
+            .await;
+        let second_read = read_snapshot();
+        let request: Value = serde_json::from_str(
+            &BufReader::new(second_peer)
+                .lines()
+                .next_line()
+                .await
+                .unwrap()
+                .unwrap(),
+        )
+        .unwrap();
+        second_replies
+            .send(json!({"type":"response","id":request["id"],"success":true,
+                "data":{"messages":[{"entryId":"new-host"}]}}))
+            .unwrap();
+        let result = second_read.await.unwrap();
+        assert_eq!(result.kind, ReplyKind::Success);
+        assert_eq!(result.value["messages"][0]["entryId"], "new-host");
+        assert_eq!(result.value["lastSeq"], 1);
+        service.shutdown().await;
+    }
+
     #[tokio::test]
     async fn snapshot_retries_when_byte_eviction_crosses_its_boundary() {
         use tokio::io::{AsyncBufReadExt, BufReader};
