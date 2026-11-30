@@ -44,6 +44,13 @@ case "$1 $2" in
         printf '%s\\n' "$polls" > "$FAKE_POLLS"
         # First poll reports a queued check with no conclusion yet.
         if ((polls == 1)); then
+          if [[ "${ADVANCE_MAIN:-}" == 1 ]]; then
+            parent="$(git ls-remote origin refs/heads/main | cut -f1)"
+            blob="$(printf unrelated | git hash-object -w --stdin)"
+            tree="$( { git ls-tree "$parent"; printf "100644 blob %s\\tREADME.md\\n" "$blob"; } | git mktree)"
+            advanced="$(printf unrelated | git commit-tree "$tree" -p "$parent")"
+            git push origin "$advanced:refs/heads/main" >&2
+          fi
           printf '%s\\n' "${CHECK_STATE_PENDING:-}"
         else
           printf '%s\\n' "${CHECK_STATE:-SUCCESS}"
@@ -59,7 +66,7 @@ esac
 
 @unittest.skipUnless(shutil.which("git") and shutil.which("bash"), "git and bash required")
 class ReleaseVersionPrTests(unittest.TestCase):
-    def run_script(self, root, check_state="SUCCESS"):
+    def run_script(self, root, check_state="SUCCESS", *, advance_main=False):
         repository = root / "checkout"
         repository.mkdir()
         git(repository, "init", "--initial-branch=main")
@@ -90,7 +97,7 @@ class ReleaseVersionPrTests(unittest.TestCase):
                            GITHUB_OUTPUT=shell_path(output), RUNNER_TEMP=shell_path(root),
                            FAKE_MERGED=shell_path(root / "merged.txt"),
                            FAKE_POLLS=shell_path(root / "polls.txt"),
-                           CHECK_STATE=check_state,
+                           CHECK_STATE=check_state, ADVANCE_MAIN="1" if advance_main else "",
                            RELEASE_CHECK_TIMEOUT_SECONDS="60", RELEASE_CHECK_INTERVAL_SECONDS="1",
                            FIXTURE_BIN=shell_path(binary), RELEASE_SCRIPT=shell_path(script))
         result = subprocess.run(["bash", "-c", 'export PATH="$FIXTURE_BIN:$PATH"; bash "$RELEASE_SCRIPT"'],
@@ -110,6 +117,19 @@ class ReleaseVersionPrTests(unittest.TestCase):
             self.assertEqual(git(remote, "rev-parse", "refs/heads/main"), merged)
             self.assertEqual(git(repository, "status", "--porcelain"), "")
             self.assertEqual(git(remote, "branch", "--list", "codex/release-*"), "")
+
+    def test_main_advancing_while_checks_run_prevents_merge(self):
+        with tempfile.TemporaryDirectory(prefix="rpi-release-pr-main-advanced-") as temporary:
+            root = pathlib.Path(temporary)
+            _, remote, output, original_main, result = self.run_script(root, advance_main=True)
+            self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertIn("main advanced after validation", result.stdout + result.stderr)
+            self.assertEqual((root / "polls.txt").read_text().strip(), "2")
+            self.assertFalse((root / "merged.txt").exists())
+            self.assertFalse(output.exists())
+            self.assertEqual(git(remote, "rev-parse", "main^"), original_main)
+            self.assertEqual(git(remote, "show", "main:README.md"), "unrelated")
+            self.assertEqual(git(remote, "branch", "--list", "codex/release-*"), "codex/release-123-1")
 
     def test_a_failed_required_check_fails_the_run_without_merging(self):
         with tempfile.TemporaryDirectory(prefix="rpi-release-pr-failing-") as temporary:

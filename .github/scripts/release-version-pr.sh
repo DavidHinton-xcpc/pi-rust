@@ -9,6 +9,13 @@ REQUIRED_CHECK="${RELEASE_REQUIRED_CHECK:-require-issue}"
 CHECK_TIMEOUT="${RELEASE_CHECK_TIMEOUT_SECONDS:-1200}"
 CHECK_INTERVAL="${RELEASE_CHECK_INTERVAL_SECONDS:-10}"
 
+require_validated_main() {
+  if [[ "$(git ls-remote origin refs/heads/main | cut -f1)" != "$base" ]]; then
+    echo "::error::main advanced after validation. Retry the release on the new main."
+    return 1
+  fi
+}
+
 # Poll one required check until it succeeds, fails, or the deadline passes.
 wait_for_required_checks() {
   local pr="$1" deadline state
@@ -41,10 +48,7 @@ if ! git diff --cached --quiet; then
   git switch -c "$branch"
   git commit -m "chore(release): update versions and changelogs"
   expected_tree="$(git rev-parse 'HEAD^{tree}')"
-  if [[ "$(git ls-remote origin refs/heads/main | cut -f1)" != "$base" ]]; then
-    echo "::error::main advanced during validation. Retry the release on the new main."
-    exit 1
-  fi
+  require_validated_main
   git push origin "HEAD:refs/heads/$branch"
   body="${RUNNER_TEMP}/release-pr-body.md"
   cat > "$body" <<'EOF'
@@ -54,13 +58,11 @@ Validation: workspace tests and Cargo publishing dry-run passed before this PR w
 EOF
   pr="$(gh pr create --base main --head "$branch" \
     --title 'chore(release): update versions and changelogs' --body-file "$body")"
-  if [[ "$(git ls-remote origin refs/heads/main | cut -f1)" != "$base" ]]; then
-    echo "::error::main advanced before the version PR could merge. Retry the release."
-    exit 1
-  fi
+  require_validated_main
   # Branch protection requires `require-issue`, which starts after the PR exists.
   # Merging immediately races that check and GitHub rejects the merge as blocked.
   wait_for_required_checks "$pr"
+  require_validated_main
   gh pr merge "$pr" --squash --match-head-commit "$(git rev-parse HEAD)"
   merged="$(gh pr view "$pr" --json mergeCommit --jq .mergeCommit.oid)"
   git fetch origin "$merged"

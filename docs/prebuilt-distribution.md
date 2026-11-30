@@ -186,8 +186,10 @@ directly to protected `main`. The repository must allow Actions to create PRs.
 Because the required `require-issue` context only starts after the PR exists, the
 workflow waits up to 20 minutes for that check to report success before merging
 (`RELEASE_REQUIRED_CHECK` and `RELEASE_CHECK_TIMEOUT_SECONDS` override the
-context and the bound). A failing or timed-out check ends the run without a
-merge and leaves the version PR open, so merge it or rerun on a later `main`.
+context and the bound). A failing or timed-out check ends the run and leaves
+the version PR open. The workflow checks `main` again after the required check
+passes. If `main` advanced while waiting, rerun the release on the new commit
+to regenerate and validate the version metadata.
 If approval or additional required checks are added later, merge that PR
 through the normal review flow
 and rerun the release workflow on `main`. The comparison checkout uses the newest
