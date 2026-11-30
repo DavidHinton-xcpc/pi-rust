@@ -22,6 +22,8 @@ use tokio::{
     task::JoinHandle,
 };
 const WINDOW: Duration = Duration::from_secs(10);
+// Discovery can take 30 seconds and native registration another 15.
+const CATALOG_WINDOW: Duration = Duration::from_secs(50);
 
 #[derive(Clone)]
 struct Record {
@@ -203,13 +205,18 @@ impl TestBridge {
         }
     }
     async fn install(&mut self, servers: Vec<ToolServer>) -> Value {
+        self.try_install(servers)
+            .await
+            .expect("discover and register the fixture tool catalog")
+    }
+    async fn try_install(&mut self, servers: Vec<ToolServer>) -> Result<Value, String> {
         let configure = self.host.configure_tools(
             servers,
             std::env::current_dir().unwrap(),
             "same-scope".into(),
         );
         let native = async {
-            let config = frame(&mut self.peer).await;
+            let config = frame(&mut self.peer, CATALOG_WINDOW, "register fixture catalog").await?;
             assert_eq!(config["type"], "configure_external_tools");
             let names: Vec<Value> = config["tools"]
                 .as_array()
@@ -218,11 +225,11 @@ impl TestBridge {
                 .map(|t| t["name"].clone())
                 .collect();
             self.events.send(json!({"type":"response","id":config["id"],"success":true,"data":{"tools":names}})).ok();
-            config
+            Ok(config)
         };
-        let (result, config) = tokio::join!(configure, native);
-        result.unwrap();
-        config
+        // Preserve discovery errors even when the native peer has no frame to read.
+        let ((), config) = tokio::try_join!(configure, native)?;
+        Ok(config)
     }
     fn invoke(&self, name: &Value, id: &str) {
         self.events.send(json!({"type":"external_tool_request","requestId":id,"toolName":name,"arguments":{}})).ok();
@@ -233,7 +240,9 @@ impl TestBridge {
             .ok();
     }
     async fn result(&mut self, id: &str) -> Value {
-        let response = frame(&mut self.peer).await;
+        let response = frame(&mut self.peer, WINDOW, &format!("answer fixture call {id}"))
+            .await
+            .unwrap_or_else(|error| panic!("{error}"));
         assert_eq!(response["type"], "external_tool_response");
         assert_eq!(response["requestId"], id);
         self.events.send(json!({"type":"response","id":response["id"],"success":true,"data":{"accepted":true}})).ok();
@@ -241,13 +250,20 @@ impl TestBridge {
         response
     }
 }
-async fn frame(peer: &mut BufReader<DuplexStream>) -> Value {
+async fn frame(
+    peer: &mut BufReader<DuplexStream>,
+    window: Duration,
+    step: &str,
+) -> Result<Value, String> {
     let mut line = String::new();
-    tokio::time::timeout(WINDOW, peer.read_line(&mut line))
+    let length = tokio::time::timeout(window, peer.read_line(&mut line))
         .await
-        .unwrap()
-        .unwrap();
-    serde_json::from_str(&line).unwrap()
+        .map_err(|_| format!("{step}: no native frame within {window:?}"))?
+        .map_err(|error| format!("{step}: cannot read native frame: {error}"))?;
+    if length == 0 {
+        return Err(format!("{step}: native stream closed"));
+    }
+    serde_json::from_str(&line).map_err(|error| format!("{step}: invalid native frame: {error}"))
 }
 async fn no_frame(peer: &mut BufReader<DuplexStream>) {
     let mut line = String::new();
@@ -558,12 +574,7 @@ async fn mixed_discovery_failure_never_sends_partial_native_catalog_and_is_retry
     let mut bridge = TestBridge::new();
     assert_eq!(
         bridge
-            .host
-            .configure_tools(
-                vec![stdio.server(), invalid.server("secret")],
-                std::env::current_dir().unwrap(),
-                "same-scope".into(),
-            )
+            .try_install(vec![stdio.server(), invalid.server("secret")])
             .await
             .unwrap_err(),
         "external tool discovery failed"
@@ -589,7 +600,9 @@ async fn native_registration_rejection_cleans_http_session_without_echoing_secre
         "same-scope".into(),
     );
     let reject = async {
-        let config = frame(&mut bridge.peer).await;
+        let config = frame(&mut bridge.peer, CATALOG_WINDOW, "read rejected catalog")
+            .await
+            .expect("native must receive the catalog before rejecting it");
         bridge.events.send(json!({"type":"response","id":config["id"],"success":false,"error":"secret validation details"})).ok();
     };
     let (result, _) = tokio::join!(configure, reject);
