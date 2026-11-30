@@ -51,6 +51,14 @@ use tokio::{
 };
 
 const PROJECT_WORKTREE_CONCURRENCY: usize = 8;
+const SERVICE_SHUTTING_DOWN: &str = "service shutting down";
+
+fn session_start_unavailable() -> (ReplyKind, Value) {
+    (
+        ReplyKind::Unavailable,
+        json!({"error":SERVICE_SHUTTING_DOWN}),
+    )
+}
 
 /// Query persisted native run elapsed metadata without starting a native child.
 /// A conflict invalidates the client's accumulated timings and cursor.
@@ -307,31 +315,57 @@ impl Service {
     /// service retains only a client to the Session selected by the Host.
     pub async fn attach_host_area(&self, area: &str) -> Result<(), String> {
         let _lifecycle = self.session_lifecycle.lock().await;
-        self.attach_host_area_locked(area, None).await.map(|_| ())
+        self.attach_host_area_locked(area, None)
+            .await
+            .map(|_| ())
+            .map_err(|(_, error)| error)
+    }
+
+    fn is_closing(&self) -> bool {
+        self.closing.load(std::sync::atomic::Ordering::Acquire)
     }
 
     async fn attach_host_area_locked(
         &self,
         area: &str,
         expected: Option<&str>,
-    ) -> Result<String, String> {
+    ) -> Result<String, (ReplyKind, String)> {
+        let unavailable = || (ReplyKind::Unavailable, SERVICE_SHUTTING_DOWN.into());
+        if self.is_closing() {
+            return Err(unavailable());
+        }
         let session = HostSession::attach_area(
             self.config.rpi_bin.clone(),
             self.config.project.clone(),
             self.config.registry.with_extension("tool-timings"),
             area,
         )
-        .await?;
+        .await
+        .map_err(|error| (ReplyKind::HostUnavailable, error))?;
         let id = session.ready()["sessionId"]
             .as_str()
-            .ok_or("native area did not select a Session")?
+            .ok_or_else(|| {
+                (
+                    ReplyKind::HostUnavailable,
+                    "native area did not select a Session".into(),
+                )
+            })?
             .to_owned();
         if expected.is_some_and(|expected| expected != id) {
             session.shutdown().await;
-            return Err("native area selected another Session".into());
+            return Err((
+                ReplyKind::HostUnavailable,
+                "native area selected another Session".into(),
+            ));
         }
         let snapshot = session.snapshot().await;
-        let saved = self.registry.write().await.attach(RegistryEntry {
+        let mut registry = self.registry.write().await;
+        if self.is_closing() {
+            drop(registry);
+            session.shutdown().await;
+            return Err(unavailable());
+        }
+        let saved = registry.attach(RegistryEntry {
             session_id: id.clone(),
             project_id: Some(self.default_project_id.clone()),
             title: None,
@@ -342,9 +376,10 @@ impl Service {
             updated_at: snapshot.updated_at,
             last_turn_ended_at: None,
         });
+        drop(registry);
         if let Err(error) = saved {
             session.shutdown().await;
-            return Err(error);
+            return Err((ReplyKind::HostUnavailable, error));
         }
         let previous = self
             .sessions
@@ -819,11 +854,8 @@ async fn create_session_owned(
     requested: CreateSessionRequest,
 ) -> (ReplyKind, Value) {
     let _lifecycle = state.session_lifecycle.lock().await;
-    if state.closing.load(std::sync::atomic::Ordering::Acquire) {
-        return (
-            ReplyKind::Unavailable,
-            json!({"error":"service shutting down"}),
-        );
+    if state.is_closing() {
+        return session_start_unavailable();
     }
     let project = match project_by_id(
         state,
@@ -847,7 +879,7 @@ async fn create_session_owned(
         Ok((session, record)) => {
             let ready = session.ready();
             let snapshot = session.snapshot().await;
-            let saved = resources::publish_record(
+            let saved = resources::publish_started_session(
                 state,
                 RegistryEntry {
                     session_id: id.clone(),
@@ -865,7 +897,7 @@ async fn create_session_owned(
             .await;
             if let Err(error) = saved {
                 session.shutdown().await;
-                return resources::reply_error(error);
+                return error;
             }
             state.watch_turn_ends(&id, &session);
             state.sessions.write().await.insert(id.clone(), session);
@@ -1040,12 +1072,8 @@ async fn fork_session_owned(
     requested_title: Option<String>,
 ) -> ServiceReply {
     let _lifecycle = state.session_lifecycle.lock().await;
-    if state.closing.load(std::sync::atomic::Ordering::Acquire) {
-        return (
-            ReplyKind::Unavailable,
-            json!({"error":"service shutting down"}),
-        )
-            .into_reply();
+    if state.is_closing() {
+        return session_start_unavailable().into_reply();
     }
     if let Err(error) = state.check_session_admission(source_id).await {
         return error.into_reply();
@@ -1206,18 +1234,8 @@ async fn fork_session_owned(
             return resources::reply_error(error).into_reply();
         }
     };
-    // Shutdown sets closing before waiting for this lifecycle owner. Caller
-    // cancellation alone never discards completion; shutdown may refuse it.
-    if state.closing.load(std::sync::atomic::Ordering::Acquire) {
-        session.shutdown().await;
-        return (
-            ReplyKind::Unavailable,
-            json!({"error":"service shutting down"}),
-        )
-            .into_reply();
-    }
     let snapshot = session.snapshot().await;
-    let saved = resources::publish_record(
+    let saved = resources::publish_started_session(
         state,
         RegistryEntry {
             session_id: actual_id.clone(),
@@ -1235,7 +1253,7 @@ async fn fork_session_owned(
     .await;
     if let Err(error) = saved {
         session.shutdown().await;
-        return resources::reply_error(error).into_reply();
+        return error.into_reply();
     }
     state.watch_turn_ends(&actual_id, &session);
     state
@@ -1272,11 +1290,8 @@ pub async fn open_session(state: &Service, id: String) -> (ReplyKind, Value) {
 async fn open_session_owned(state: &Service, id: String) -> (ReplyKind, Value) {
     // Concurrent tabs must not spawn two native writers for the same transcript.
     let _lifecycle = state.session_lifecycle.lock().await;
-    if state.closing.load(std::sync::atomic::Ordering::Acquire) {
-        return (
-            ReplyKind::Unavailable,
-            json!({"error":"service shutting down"}),
-        );
+    if state.is_closing() {
+        return session_start_unavailable();
     }
     if let Err(error) = state.check_session_admission(&id).await {
         return error;
@@ -1315,7 +1330,7 @@ async fn open_session_owned(state: &Service, id: String) -> (ReplyKind, Value) {
         if let Some(area) = session.ready()["sharedHostArea"].as_str() {
             return match state.attach_host_area_locked(area, Some(&id)).await {
                 Ok(_) => (ReplyKind::Success, json!({"sessionId":id,"status":"ready"})),
-                Err(error) => (ReplyKind::HostUnavailable, json!({"error":error})),
+                Err((kind, error)) => (kind, json!({"error":error})),
             };
         }
         match session.await_exit_confirmation().await {
@@ -1371,7 +1386,7 @@ async fn open_session_owned(state: &Service, id: String) -> (ReplyKind, Value) {
             if let Some(latest) = state.registry.read().await.get(&id) {
                 entry = latest.clone();
             }
-            let saved = resources::publish_record(
+            let saved = resources::publish_started_session(
                 state,
                 RegistryEntry {
                     session_id: id.clone(),
@@ -1389,7 +1404,7 @@ async fn open_session_owned(state: &Service, id: String) -> (ReplyKind, Value) {
             .await;
             if let Err(error) = saved {
                 session.shutdown().await;
-                return resources::reply_error(error);
+                return error;
             }
             state.watch_turn_ends(&id, &session);
             state.sessions.write().await.insert(id.clone(), session);

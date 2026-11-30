@@ -136,18 +136,36 @@ async fn save_record(
         .get(id)
         .cloned()
         .ok_or_else(|| ResourceError::conflict("unknown session"))?;
-    publish_record(state, entry, Some(record)).await
+    publish_record(state, state.registry.write().await, entry, Some(record)).await
+}
+
+/// Shutdown sets closing before it waits for the session lifecycle owner.
+/// Check admission with the registry guard held, just before publication.
+/// An already committed resource operation still uses `save_record` so that
+/// shutdown cannot discard its result.
+pub(super) async fn publish_started_session(
+    state: &Service,
+    entry: RegistryEntry,
+    record: Option<ResourceConfiguration>,
+) -> ServiceResult<()> {
+    let registry = state.registry.write().await;
+    if state.is_closing() {
+        return Err(session_start_unavailable());
+    }
+    publish_record(state, registry, entry, record)
+        .await
+        .map_err(reply_error)
 }
 /// The final publication transaction. Resource failures latch even if rename
 /// may already have committed; no live candidate may become reachable on error.
-pub(super) async fn publish_record(
+async fn publish_record(
     state: &Service,
+    mut registry: tokio::sync::RwLockWriteGuard<'_, Registry>,
     mut entry: RegistryEntry,
     record: Option<ResourceConfiguration>,
 ) -> ResourceResult<()> {
     let id = entry.session_id.clone();
     let configured = record.is_some();
-    let mut registry = state.registry.write().await;
     if let Some(latest) = registry.get(&id) {
         let updated_at = latest.updated_at.max(entry.updated_at);
         let project_id = latest.project_id.clone().or(entry.project_id);

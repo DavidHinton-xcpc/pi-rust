@@ -124,7 +124,9 @@ fn windows_pending_pipe_read_does_not_retain_runtime() {
 #[cfg(unix)]
 mod unix {
     use super::*;
-    use crate::service::{open_session, BackendConfig, Service};
+    use crate::service::{
+        create_session, open_session, BackendConfig, CreateSessionRequest, Service,
+    };
     use std::os::unix::fs::PermissionsExt;
 
     struct Fixture {
@@ -202,6 +204,15 @@ mod unix {
 
     const READY_SCRIPT: &str = r#"
 printf 'started\n' >> started
+printf '{"type":"ready","protocol":"rpi"}\n'
+while IFS= read -r line; do
+    case "$line" in *'"type":"stop"'*) exit 0;; esac
+done
+"#;
+
+    const GATED_READY_SCRIPT: &str = r#"
+printf 'started\n' >> started
+while [ ! -e release ]; do sleep 0.02; done
 printf '{"type":"ready","protocol":"rpi"}\n'
 while IFS= read -r line; do
     case "$line" in *'"type":"stop"'*) exit 0;; esac
@@ -397,16 +408,7 @@ exit 1
 
     #[tokio::test]
     async fn cancelled_open_request_keeps_its_service_owner_and_deduplicates_next_open() {
-        let f = Fixture::new(
-            r#"
-printf 'started\n' >> started
-while [ ! -e release ]; do sleep 0.02; done
-printf '{"type":"ready","protocol":"rpi"}\n'
-while IFS= read -r line; do
-    case "$line" in *'"type":"stop"'*) exit 0;; esac
-done
-"#,
-        );
+        let f = Fixture::new(GATED_READY_SCRIPT);
         let service = f.service().await;
         let owner = service.clone();
         let task = tokio::spawn(async move { open_session(&owner, "startup-test".into()).await });
@@ -429,5 +431,83 @@ done
             1
         );
         service.shutdown().await;
+    }
+
+    async fn assert_shutdown_refuses_pending_start(creating: bool) {
+        let f = Fixture::new(GATED_READY_SCRIPT);
+        let service = f.service().await;
+        let owner = service.clone();
+        let startup = tokio::spawn(async move {
+            if creating {
+                create_session(&owner, CreateSessionRequest::default()).await
+            } else {
+                open_session(&owner, "startup-test".into()).await
+            }
+        });
+        f.wait_started().await;
+
+        let mut shutdown = Box::pin(service.shutdown());
+        assert!(futures_util::poll!(&mut shutdown).is_pending());
+        std::fs::write(f.root.join("release"), "").unwrap();
+        let (kind, payload) = tokio::time::timeout(Duration::from_secs(8), startup)
+            .await
+            .unwrap()
+            .unwrap();
+        shutdown.await;
+
+        assert_eq!(kind, crate::reply::ReplyKind::Unavailable, "{payload}");
+        assert_eq!(payload["error"], "service shutting down");
+        assert!(service.live_session("startup-test").await.is_none());
+        let registry = crate::registry::Registry::load(service.config.registry.clone()).unwrap();
+        assert_eq!(registry.entries().len(), 1, "creation was published");
+        assert_eq!(registry.entries()[0].updated_at, 1, "reopen was published");
+    }
+
+    #[tokio::test]
+    async fn service_shutdown_refuses_create_still_waiting_for_native_ready() {
+        assert_shutdown_refuses_pending_start(true).await;
+    }
+
+    #[tokio::test]
+    async fn service_shutdown_refuses_reopen_still_waiting_for_native_ready() {
+        assert_shutdown_refuses_pending_start(false).await;
+    }
+
+    #[tokio::test]
+    async fn service_shutdown_refuses_an_area_attachment_before_publication() {
+        const ID: &str = "00000000-0000-4000-8000-000000000001";
+        let f = Fixture::new(&format!(
+            r#"
+printf 'started\n' >> started
+while [ ! -e release ]; do sleep 0.02; done
+printf '{{"type":"ready","protocol":"rpi","sessionId":"{ID}","hostId":"{ID}","sharedHostArea":"test","sessionPath":"%s/{ID}.jsonl"}}\n' "$PWD"
+while IFS= read -r line; do
+    case "$line" in *'"type":"stop"'*) exit 0;; esac
+done
+"#,
+        ));
+        let service = f.service().await;
+        let owner = service.clone();
+        let startup = tokio::spawn(async move { owner.attach_host_area("test").await });
+        f.wait_started().await;
+        let mut shutdown = Box::pin(service.shutdown());
+        assert!(futures_util::poll!(&mut shutdown).is_pending());
+        std::fs::write(f.root.join("release"), "").unwrap();
+        let result = tokio::time::timeout(Duration::from_secs(8), startup)
+            .await
+            .unwrap()
+            .unwrap();
+        shutdown.await;
+
+        assert_eq!(result, Err("service shutting down".into()));
+        assert_eq!(
+            service.attach_host_area("test").await,
+            Err("service shutting down".into())
+        );
+        assert!(service.live_session(ID).await.is_none());
+        assert_eq!(
+            std::fs::read_to_string(f.root.join("started")).unwrap(),
+            "started\n"
+        );
     }
 }
