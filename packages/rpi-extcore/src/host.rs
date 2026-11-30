@@ -1662,11 +1662,19 @@ impl HostSession {
         &self,
         after: Option<u64>,
     ) -> (u64, bool, Vec<BufferedEvent>) {
+        let (latest, gap, replay, _) = self.buffered_subscription(after).await;
+        (latest, gap, replay)
+    }
+
+    pub(crate) async fn buffered_subscription(
+        &self,
+        after: Option<u64>,
+    ) -> (u64, bool, Vec<BufferedEvent>, bool) {
         let history = self.runtime.history.lock().await;
         let latest = history.latest();
         let gap = history.has_gap(after);
         let replay = history.after(after.unwrap_or_default()).cloned().collect();
-        (latest, gap, replay)
+        (latest, gap, replay, history.is_terminal())
     }
 
     /// Select bounded metadata without first cloning arbitrary message/tool bodies.

@@ -47,6 +47,12 @@ impl ReplayHistory {
         self.latest
     }
 
+    pub(super) fn is_terminal(&self) -> bool {
+        self.events
+            .back()
+            .is_some_and(|entry| entry.event.value["type"] == "host_closed")
+    }
+
     pub(super) fn has_gap(&self, after: Option<u64>) -> bool {
         crate::service::replay_gap(
             after,

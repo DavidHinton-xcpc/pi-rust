@@ -449,7 +449,14 @@ mod tests {
             }
             drop(sender);
             let has_replay = !replay.is_empty();
-            let stream = event_stream(json!({"type":"ready"}), replay, receiver, false, Some(5));
+            let stream = event_stream(
+                json!({"type":"ready"}),
+                replay,
+                receiver,
+                false,
+                Some(5),
+                false,
+            );
             let body = axum::body::to_bytes(Sse::new(stream).into_response().into_body(), 4096)
                 .await
                 .unwrap();
@@ -465,7 +472,14 @@ mod tests {
         let security = Arc::new(Security::new(["example.test".into()], None));
         let (sender, receiver) = broadcast::channel(8);
         let stream = authorized_events(
-            event_stream(json!({"type":"ready"}), vec![], receiver, false, None),
+            event_stream(
+                json!({"type":"ready"}),
+                vec![],
+                receiver,
+                false,
+                None,
+                false,
+            ),
             security,
             axum::http::HeaderMap::new(),
         );
@@ -491,7 +505,14 @@ mod tests {
         );
         let (sender, receiver) = broadcast::channel(8);
         let stream = authorized_events(
-            event_stream(json!({"type":"ready"}), vec![], receiver, false, None),
+            event_stream(
+                json!({"type":"ready"}),
+                vec![],
+                receiver,
+                false,
+                None,
+                false,
+            ),
             security.clone(),
             headers.clone(),
         );

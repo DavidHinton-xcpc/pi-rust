@@ -5,8 +5,8 @@ use axum::{
     http::StatusCode,
     response::{sse::Event, IntoResponse, Sse},
 };
-use futures_util::{stream, Stream, StreamExt};
-use rpi_extcore::host::BufferedEvent;
+use futures_util::{future::Either, stream, Stream, StreamExt};
+use rpi_extcore::{events::StreamItem, host::BufferedEvent};
 use serde_json::{json, Value};
 use std::{convert::Infallible, future::Future, pin::Pin, sync::Arc};
 use tokio::sync::broadcast;
@@ -34,6 +34,9 @@ pub(super) async fn events(
         )
             .into_response();
     };
+    if subscription.terminal && subscription.replay.is_empty() && !subscription.gap {
+        return StatusCode::NO_CONTENT.into_response();
+    }
     let mut shutdown = state.shutdown;
     Sse::new(
         authorized_events(
@@ -43,6 +46,7 @@ pub(super) async fn events(
                 subscription.receiver,
                 subscription.gap,
                 subscription.after,
+                subscription.terminal,
             ),
             state.security,
             headers,
@@ -63,6 +67,7 @@ pub(super) fn event_stream(
     receiver: broadcast::Receiver<BufferedEvent>,
     gap: bool,
     after: Option<u64>,
+    terminal: bool,
 ) -> impl Stream<Item = Result<Event, Infallible>> {
     let head: Vec<Result<Event, Infallible>> =
         std::iter::once(Ok(Event::default().event("ready").data(ready.to_string())))
@@ -72,12 +77,28 @@ pub(super) fn event_stream(
                     .data("{\"type\":\"resync_required\"}"))
             }))
             .collect();
-    stream::iter(head).chain(rpi_extcore::events::replay_stream(replay,receiver,after).map(|item| {
-        Ok(match item {
-            rpi_extcore::events::StreamItem::Event(event)=>to_sse(event),
-            rpi_extcore::events::StreamItem::ResyncRequired{dropped}=>Event::default().event("resync_required").data(json!({"type":"resync_required","code":"event_stream_lagged","dropped":dropped}).to_string()),
-        })
-    }))
+    let events = if terminal {
+        Either::Left(stream::iter(replay.into_iter().map(StreamItem::Event)))
+    } else {
+        Either::Right(rpi_extcore::events::replay_stream(replay, receiver, after))
+    };
+    let tail = stream::unfold(Some(Box::pin(events)), |events| async move {
+        let mut events = events?;
+        let (output, closed) = match events.next().await? {
+            StreamItem::Event(event) => {
+                let closed = event.value["type"] == "host_closed";
+                (to_sse(event), closed)
+            }
+            StreamItem::ResyncRequired { dropped } => (
+                Event::default()
+                    .event("resync_required")
+                    .data(json!({"type":"resync_required","code":"event_stream_lagged","dropped":dropped}).to_string()),
+                false,
+            ),
+        };
+        Some((Ok(output), (!closed).then_some(events)))
+    });
+    stream::iter(head).chain(tail)
 }
 
 // The middleware checks only the initial HTTP request. A long-lived stream must
@@ -137,4 +158,56 @@ pub(super) fn to_sse(mut event: BufferedEvent) -> Event {
 
 pub(super) fn routes() -> axum::Router<AppState> {
     axum::Router::new().route("/api/v1/sessions/{id}/events", axum::routing::get(events))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    #[tokio::test]
+    async fn terminal_event_ends_the_stream_even_if_the_host_is_still_owned() {
+        let (sender, receiver) = broadcast::channel(4);
+        let stream = event_stream(
+            json!({"type":"ready"}),
+            Vec::new(),
+            receiver,
+            false,
+            None,
+            false,
+        );
+        futures_util::pin_mut!(stream);
+        assert!(stream.next().await.is_some());
+        sender
+            .send(BufferedEvent {
+                seq: 1,
+                value: json!({"type":"host_closed"}),
+            })
+            .unwrap();
+        let terminal = stream.next().await.expect("terminal SSE frame").unwrap();
+        assert!(format!("{terminal:?}").contains("host_closed"));
+        let end = tokio::time::timeout(Duration::from_millis(100), stream.next())
+            .await
+            .expect("the terminal SSE stream is still waiting on the host");
+        assert!(end.is_none());
+    }
+
+    #[tokio::test]
+    async fn resume_at_a_terminal_boundary_does_not_wait_for_an_event() {
+        let (_sender, receiver) = broadcast::channel(4);
+        let stream = event_stream(
+            json!({"type":"ready"}),
+            Vec::new(),
+            receiver,
+            false,
+            Some(1),
+            true,
+        );
+        futures_util::pin_mut!(stream);
+        assert!(stream.next().await.is_some());
+        let end = tokio::time::timeout(Duration::from_millis(100), stream.next())
+            .await
+            .expect("the completed SSE cursor is still waiting on the host");
+        assert!(end.is_none());
+    }
 }

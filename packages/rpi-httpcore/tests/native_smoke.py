@@ -327,6 +327,27 @@ Get-CimInstance Win32_Process -Filter ('ParentProcessId = ' + $env:SMOKE_PARENT)
                 cleanup.append({'ownedTreeClosed': True, 'deleteFailures': failures,
                                 'preservedForRestart': len(preserve)})
 
+    def expect_terminal_frame(stream):
+        for _ in range(64):
+            line = stream.readline()
+            if line.startswith(b'event: host_closed'):
+                break
+            assert line, 'SSE ended before delivering host_closed'
+        else:
+            raise AssertionError('SSE did not publish host_closed')
+        cursor = None
+        for _ in range(4):
+            line = stream.readline()
+            if line.startswith(b'id: '):
+                cursor = line[4:].strip().decode()
+            if line == b'\n':
+                break
+        else:
+            raise AssertionError('host_closed frame was not complete')
+        assert stream.readline() == b'', 'host_closed did not end the SSE stream'
+        assert cursor
+        return cursor
+
     try:
         start()
         expect_status('/', 404)
@@ -361,14 +382,25 @@ Get-CimInstance Win32_Process -Filter ('ParentProcessId = ' + $env:SMOKE_PARENT)
                 raise AssertionError('future cursor did not emit resync_required')
             request(transient_path, method='DELETE')
             fixtures.remove(transient)
-            for _ in range(64):
-                line = stream.readline()
-                if line.startswith(b'event: host_closed'):
-                    break
-                assert line, 'SSE ended before delivering host_closed'
-            else:
-                raise AssertionError('SSE did not publish host_closed')
-        checks.update(sessionCloseEvent=True, staleCursorStillDeliversLiveEvents=True)
+            expect_terminal_frame(stream)
+        checks.update(sessionCloseEvent=True, sessionCloseEndsStream=True, staleCursorStillDeliversLiveEvents=True)
+
+        # A native exit can close the host while the service retains the session.
+        held = request('/api/v1/sessions', {})['sessionId']
+        fixtures.add(held)
+        held_path = '/api/v1/sessions/' + held
+        with opener.open(base + held_path + '/events', timeout=10) as stream:
+            assert stream.readline().startswith(b'event: ready')
+            child_pid, _ = observe_native(held)
+            os.kill(child_pid, signal.SIGTERM)
+            completed_cursor = expect_terminal_frame(stream)
+        completed = urllib.request.Request(base + held_path + '/events',
+                                           headers={'Last-Event-ID': completed_cursor})
+        with opener.open(completed, timeout=5) as response:
+            assert response.status == 204, response.status
+        request(held_path, method='DELETE')
+        fixtures.remove(held)
+        checks.update(terminalResume204=True)
         # Restart is the sole preserve path; archive releases native file locks first.
         stop(preserve={sid})
         start()

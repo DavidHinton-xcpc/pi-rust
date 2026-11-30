@@ -55,6 +55,9 @@ The public `access` module contains transport-neutral lifecycle primitives for H
 
 For compatibility the default registry remains `~/.rpi-web/sessions.json`. Run one backend writer per registry. Separate standalone instances can select their own `--registry` paths.
 
+The root event stream ends after delivering the complete `host_closed` frame.
+A resume at the terminal cursor returns HTTP 204 to stop EventSource retries.
+
 ## Project catalog
 
 `GET /api/v1/projects` keeps project catalog order when expanding linked
