@@ -74,7 +74,9 @@ disconnected instead of being silently fed a stream with holes.
 
 `/mcp/ws` is a convenience channel for our own clients (one bidirectional socket
 on the same native session), not something an MCP client can use. It shares the
-access checks, session table and idle reaper with the HTTP transport.
+access checks, session table and idle reaper with the HTTP transport. If a socket
+falls behind the outbound queue, the server closes it with code `1011`.
+Reattaching to a live session starts a fresh feed on that session.
 
 ## Tools
 

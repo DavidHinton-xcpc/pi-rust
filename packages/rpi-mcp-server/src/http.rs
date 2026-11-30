@@ -10,7 +10,7 @@ use crate::{McpServer, ServerOptions};
 use axum::{
     body::{Body, Bytes},
     extract::{
-        ws::{Message, WebSocket, WebSocketUpgrade},
+        ws::{close_code, CloseFrame, Message, WebSocket, WebSocketUpgrade},
         DefaultBodyLimit, RawQuery, State,
     },
     http::{header, HeaderMap, StatusCode},
@@ -1099,7 +1099,15 @@ async fn pump(
                         break;
                     }
                 }
-                Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                Err(broadcast::error::RecvError::Lagged(skipped)) => {
+                    let _ = sink
+                        .send(Message::Close(Some(CloseFrame {
+                            code: close_code::ERROR,
+                            reason: format!("MCP outbound stream lost {skipped} frames").into(),
+                        })))
+                        .await;
+                    break;
+                }
                 Err(broadcast::error::RecvError::Closed) => break,
             },
         }
@@ -1401,6 +1409,62 @@ mod tests {
         assert!(!constant_time_eq(b"secret", b"secre"));
         assert!(!constant_time_eq(b"", b"secret"));
         assert!(constant_time_eq(b"", b""));
+    }
+
+    #[tokio::test]
+    async fn websocket_closes_instead_of_skipping_lost_responses() {
+        use rpi_extcore::host::HostSession;
+        use tokio_tungstenite::tungstenite::{protocol::frame::coding::CloseCode, Message};
+
+        let (stdin, _peer) = tokio::io::duplex(4096);
+        let (host, _injector) = HostSession::test_connection(stdin, 16);
+        let session = HttpSession::spawn(McpServer::from_session(host)).await;
+        let route_session = session.clone();
+        let app = Router::new().route(
+            WS_ENDPOINT,
+            get(move |upgrade: WebSocketUpgrade| {
+                let session = route_session.clone();
+                async move {
+                    let (sender, receiver) = broadcast::channel(2);
+                    for id in 1..=3 {
+                        sender
+                            .send(json!({"jsonrpc":"2.0","id":id,"result":{}}))
+                            .unwrap();
+                    }
+                    upgrade.on_upgrade(move |socket| async move {
+                        pump(
+                            socket,
+                            session.id.clone(),
+                            session.inbound.clone(),
+                            receiver,
+                            session,
+                        )
+                        .await;
+                        drop(sender);
+                    })
+                }
+            }),
+        );
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let result = tokio::time::timeout(Duration::from_secs(5), async {
+            let (mut socket, _) =
+                tokio_tungstenite::connect_async(format!("ws://{addr}{WS_ENDPOINT}"))
+                    .await
+                    .unwrap();
+            let hello = socket.next().await.unwrap().unwrap();
+            assert!(matches!(hello, Message::Text(text) if text.contains("rpi/session")));
+            socket.next().await.unwrap().unwrap()
+        })
+        .await;
+        server.abort();
+        session.shutdown().await;
+        let message = result.expect("websocket did not report the lost frames");
+        assert!(
+            matches!(&message, Message::Close(Some(close)) if close.code == CloseCode::Error),
+            "expected an explicit failure, received {message:?}"
+        );
     }
 
     #[tokio::test]
