@@ -1790,26 +1790,6 @@ pub async fn snapshot_with_options(
         )
             .into_reply();
     }
-    let data = &response["data"];
-    let history = history_response
-        .and_then(Result::ok)
-        .filter(|value| value["success"] == Value::Bool(true))
-        .and_then(|value| value.get("data").cloned())
-        .unwrap_or_else(|| json!({"records": [], "hasMore": false}));
-    let latest_settlement = host_snapshot.latest_settlement.clone().or_else(|| {
-        history
-            .get("records")
-            .and_then(Value::as_array)
-            .and_then(|records| {
-                records
-                    .iter()
-                    .rev()
-                    .find(|record| {
-                        record.get("type").and_then(Value::as_str) == Some("operation_finished")
-                    })
-                    .cloned()
-            })
-    });
     let (last_seq, gap, events) = session.buffered_replay(Some(start)).await;
     if gap {
         return (
@@ -1837,35 +1817,104 @@ pub async fn snapshot_with_options(
         )
             .into_reply();
     }
+    let mut snapshot = snapshot_payload(
+        id,
+        host_snapshot,
+        response,
+        history_response,
+        last_seq,
+        events,
+    );
+    snapshot["eventEpoch"] = session.event_epoch().to_string().into();
+    snapshot.into_reply()
+}
+
+fn snapshot_payload(
+    id: String,
+    mut host_snapshot: crate::host::HostSnapshot,
+    mut response: Value,
+    history_response: Option<Result<Value, String>>,
+    last_seq: u64,
+    events: Vec<crate::host::BufferedEvent>,
+) -> Value {
+    let mut data = match response.get_mut("data").map(Value::take) {
+        Some(Value::Object(fields)) => fields,
+        _ => serde_json::Map::new(),
+    };
+    let history = history_response
+        .and_then(Result::ok)
+        .filter(|value| value["success"] == Value::Bool(true))
+        .and_then(|mut value| value.get_mut("data").map(Value::take))
+        .unwrap_or_else(|| json!({"records": [], "hasMore": false}));
+    let latest_settlement = host_snapshot.latest_settlement.or_else(|| {
+        history
+            .get("records")
+            .and_then(Value::as_array)
+            .and_then(|records| {
+                records
+                    .iter()
+                    .rev()
+                    .find(|record| {
+                        record.get("type").and_then(Value::as_str) == Some("operation_finished")
+                    })
+                    .cloned()
+            })
+    });
     let events = events
         .into_iter()
         .map(|event| {
             let mut value = event.value;
             crate::timing::refresh_event(&mut value);
-            json!({"seq": event.seq, "event": value})
+            Value::Object(
+                [
+                    ("seq".to_owned(), event.seq.into()),
+                    ("event".to_owned(), value),
+                ]
+                .into_iter()
+                .collect(),
+            )
         })
-        .collect::<Vec<_>>();
-    json!({
-        "sessionId": id,
-        "messages": data["messages"].clone(),
-        "supportedCommands": session.ready()["supportedCommands"].clone(),
-        "status": host_snapshot.status,
-        "total": data["total"].clone(),
-        "truncated": data["truncated"].clone(),
-        "firstId": data["firstId"].clone(),
-        "lastId": data["lastId"].clone(),
-        "hasMore": data["hasMore"].clone(),
-        "leafId": data["leafId"].clone(),
-        "pendingResume": data["pendingResume"].clone(),
-        "latestSettlement": latest_settlement,
-        "pendingDialog": host_snapshot.pending_dialog,
-        "pendingDialogs": host_snapshot.pending_dialogs,
-        "history": history,
-        "lastSeq": last_seq,
-        "eventEpoch": session.event_epoch().to_string(),
-        "events": events,
-    })
-    .into_reply()
+        .collect();
+    let commands = host_snapshot
+        .ready
+        .get_mut("supportedCommands")
+        .map(Value::take)
+        .unwrap_or_default();
+    // Construct the object from owned values. The generic json! value path
+    // serializes borrowed values and would duplicate these large payloads.
+    let mut snapshot: serde_json::Map<String, Value> = [
+        ("sessionId", id.into()),
+        ("supportedCommands", commands),
+        ("status", host_snapshot.status.into()),
+        ("latestSettlement", latest_settlement.unwrap_or_default()),
+        (
+            "pendingDialog",
+            host_snapshot.pending_dialog.unwrap_or_default(),
+        ),
+        (
+            "pendingDialogs",
+            Value::Array(host_snapshot.pending_dialogs),
+        ),
+        ("history", history),
+        ("lastSeq", last_seq.into()),
+        ("events", Value::Array(events)),
+    ]
+    .into_iter()
+    .map(|(key, value)| (key.to_owned(), value))
+    .collect();
+    for key in [
+        "messages",
+        "total",
+        "truncated",
+        "firstId",
+        "lastId",
+        "hasMore",
+        "leafId",
+        "pendingResume",
+    ] {
+        snapshot.insert(key.to_owned(), data.remove(key).unwrap_or_default());
+    }
+    Value::Object(snapshot)
 }
 
 /// Compact a prompt into a sidebar title.
@@ -2136,6 +2185,76 @@ mod tests {
             .expect("settlement time is recorded");
         assert!(newer_ended >= older_ended);
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[tokio::test]
+    async fn snapshot_payload_reuses_owned_native_json() {
+        let (writer, _peer) = tokio::io::duplex(1024);
+        let (host, _events) = HostSession::test_connection(writer, 8);
+        let messages = json!({"data":{"messages":[{"content":"native body"}],"total":1}});
+        let history = json!({"success":true,"data":{"records":[{"type":"operation_finished","content":"history body"}]}});
+        let events = vec![crate::host::BufferedEvent {
+            seq: 7,
+            value: json!({"type":"message_update","text":"live body"}),
+        }];
+        let addresses = [
+            messages["data"]["messages"][0]["content"]
+                .as_str()
+                .unwrap()
+                .as_ptr(),
+            history["data"]["records"][0]["content"]
+                .as_str()
+                .unwrap()
+                .as_ptr(),
+            events[0].value["text"].as_str().unwrap().as_ptr(),
+        ];
+        let payload = snapshot_payload(
+            "test".into(),
+            host.snapshot().await,
+            messages,
+            Some(Ok(history)),
+            7,
+            events,
+        );
+        let retained = [
+            &payload["messages"][0]["content"],
+            &payload["history"]["records"][0]["content"],
+            &payload["events"][0]["event"]["text"],
+        ];
+        assert_eq!(
+            retained.map(|value| value.as_str().unwrap()),
+            ["native body", "history body", "live body"]
+        );
+        for (index, (value, address)) in retained.into_iter().zip(addresses).enumerate() {
+            assert_eq!(
+                value.as_str().unwrap().as_ptr(),
+                address,
+                "payload {index} copied its text buffer"
+            );
+        }
+        assert_eq!(
+            payload["latestSettlement"],
+            payload["history"]["records"][0]
+        );
+        assert_eq!(payload["events"][0]["seq"], 7);
+    }
+
+    #[tokio::test]
+    async fn snapshot_payload_preserves_defaults_when_native_metadata_is_absent() {
+        let (writer, _peer) = tokio::io::duplex(1024);
+        let (host, _events) = HostSession::test_connection(writer, 8);
+        let payload = snapshot_payload(
+            "test".into(),
+            host.snapshot().await,
+            json!({"data":"invalid root"}),
+            None,
+            0,
+            Vec::new(),
+        );
+        assert_eq!(payload["messages"], Value::Null);
+        assert_eq!(payload["leafId"], Value::Null);
+        assert_eq!(payload["history"], json!({"records":[],"hasMore":false}));
+        assert_eq!(payload["events"], json!([]));
     }
 
     #[tokio::test]

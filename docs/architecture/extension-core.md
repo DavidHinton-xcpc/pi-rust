@@ -243,7 +243,9 @@ installed-extension qualification, Unix native execution or deployment.
   and live event in sequence order after acquiring both guards. Cancellation
   while waiting for either guard leaves the cursor unchanged. Reconnects read
   the retained bounds and copy only entries newer than the requested cursor.
-  A gap remains an explicit resync condition.
+  A gap remains an explicit resync condition. Once a transcript snapshot has
+  read its native replies and replay boundary, assembly moves their owned
+  message, history and event payloads into the response.
 - The service observer persists the latest authoritative settlement timestamp
   from a dedicated coalescing watch. It reads the retained value when it starts
   and persists the final value before releasing its subscription at closure.
