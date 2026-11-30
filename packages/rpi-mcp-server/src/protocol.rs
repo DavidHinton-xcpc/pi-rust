@@ -383,14 +383,17 @@ impl McpServer {
         }
         // A single guard: re-locking here would deadlock the dispatcher.
         let mut state = self.state.lock().expect("server state");
-        state.subscribed.insert(uri);
         if state.watcher.is_none() {
+            // Register the receiver before acknowledging the subscription.
+            // An already-running native prompt can settle before the task is polled.
+            let events = self.session.subscribe();
             let server = Arc::clone(self);
             let out = out.clone();
-            state.watcher = Some(tokio::spawn(
-                async move { server.watch_settlements(out).await },
-            ));
+            state.watcher = Some(tokio::spawn(async move {
+                server.watch_settlements(events, out).await
+            }));
         }
+        state.subscribed.insert(uri);
         Ok(json!({}))
     }
 
@@ -406,35 +409,36 @@ impl McpServer {
 
     /// Notify subscribed resources whenever the native run settles, so a client
     /// re-reads the transcript instead of polling it.
-    async fn watch_settlements(self: Arc<Self>, out: mpsc::Sender<Value>) {
-        let mut events = self.session.subscribe();
+    async fn watch_settlements(
+        self: Arc<Self>,
+        mut events: broadcast::Receiver<rpi_extcore::host::BufferedEvent>,
+        out: mpsc::Sender<Value>,
+    ) {
         loop {
             match events.recv().await {
-                Ok(event) => {
-                    if event.value["type"] != "agent_settled" {
-                        continue;
-                    }
-                    let subscribed: Vec<String> = self
-                        .state
-                        .lock()
-                        .expect("server state")
-                        .subscribed
-                        .iter()
-                        .cloned()
-                        .collect();
-                    for uri in subscribed {
-                        let notification = json!({
-                            "jsonrpc": "2.0",
-                            "method": "notifications/resources/updated",
-                            "params": {"uri": uri},
-                        });
-                        if out.send(notification).await.is_err() {
-                            return;
-                        }
-                    }
-                }
-                Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                Ok(event) if event.value["type"] == "agent_settled" => {}
+                // Lost events may include the only settlement for a run.
+                Err(broadcast::error::RecvError::Lagged(_)) => {}
+                Ok(_) => continue,
                 Err(broadcast::error::RecvError::Closed) => return,
+            }
+            let subscribed: Vec<String> = self
+                .state
+                .lock()
+                .expect("server state")
+                .subscribed
+                .iter()
+                .cloned()
+                .collect();
+            for uri in subscribed {
+                let notification = json!({
+                    "jsonrpc": "2.0",
+                    "method": "notifications/resources/updated",
+                    "params": {"uri": uri},
+                });
+                if out.send(notification).await.is_err() {
+                    return;
+                }
             }
         }
     }
@@ -1371,6 +1375,58 @@ mod tests {
         );
         let error = resource_uri(Some(json!({}))).unwrap_err();
         assert_eq!(error.code, -32602);
+    }
+
+    #[tokio::test]
+    async fn first_resource_subscription_captures_immediate_settlement() {
+        let (stdin, _native) = tokio::io::duplex(1024);
+        let (session, events) = HostSession::test_connection(stdin, 4);
+        let server = Arc::new(McpServer::from_session(session));
+        let (out, mut frames) = mpsc::channel(4);
+        server
+            .subscribe_resource(Some(json!({"uri": TRANSCRIPT_URI})), &out)
+            .unwrap();
+
+        // The watcher task has not run, but subscribe has already succeeded.
+        events
+            .send_projected(json!({"type":"agent_settled","outcome":"completed"}))
+            .await;
+        let update = tokio::time::timeout(Duration::from_millis(500), frames.recv()).await;
+        server.close().await;
+        let update = update.expect("the first settlement was missed").unwrap();
+        assert_eq!(update["method"], "notifications/resources/updated");
+        assert_eq!(update["params"]["uri"], TRANSCRIPT_URI);
+    }
+
+    #[tokio::test]
+    async fn lagged_resource_watch_invalidates_a_possibly_stale_resource() {
+        let (stdin, _native) = tokio::io::duplex(1024);
+        let (session, events) = HostSession::test_connection(stdin, 4);
+        let server = Arc::new(McpServer::from_session(session));
+        let (out, mut frames) = mpsc::channel(4);
+        server
+            .subscribe_resource(Some(json!({"uri": STATE_URI})), &out)
+            .unwrap();
+
+        // Let the watcher subscribe and prove it has processed an event.
+        tokio::task::yield_now().await;
+        events
+            .send_projected(json!({"type":"agent_settled","outcome":"completed"}))
+            .await;
+        let first = tokio::time::timeout(Duration::from_secs(2), frames.recv()).await;
+        assert_eq!(first.unwrap().unwrap()["params"]["uri"], STATE_URI);
+
+        events
+            .send_projected(json!({"type":"agent_settled","outcome":"completed"}))
+            .await;
+        for _ in 0..5 {
+            events.send_projected(json!({"type":"fixture_event"})).await;
+        }
+        let update = tokio::time::timeout(Duration::from_millis(500), frames.recv()).await;
+        server.close().await;
+        let update = update.expect("eviction hid the next settlement").unwrap();
+        assert_eq!(update["method"], "notifications/resources/updated");
+        assert_eq!(update["params"]["uri"], STATE_URI);
     }
 
     #[test]

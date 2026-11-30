@@ -112,7 +112,9 @@ JSON-RPC errors.
 `resources/list` returns exactly these two; `resources/read` renders them without
 starting a run. `resources/subscribe` is supported: whenever the native run
 settles, the server sends `notifications/resources/updated` for each subscribed
-URI so the client re-reads instead of polling. Reads are bounded to 256 KiB of
+URI so the client re-reads instead of polling. If the watcher misses events, it
+also asks subscribed clients to refresh their potentially stale resources.
+Reads are bounded to 256 KiB of
 text and the transcript is capped at the newest 200 messages.
 
 ## Getting the bridge
