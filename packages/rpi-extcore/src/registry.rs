@@ -355,28 +355,42 @@ impl Registry {
     /// time; the registry never fabricates one and never lets an older event
     /// move the timestamp backwards.
     pub fn note_turn_ended(&mut self, session_id: &str, ended_at: u64) -> Result<bool, String> {
-        let previous = self.entries.clone();
-        let Some(entry) = self
-            .entries
-            .iter_mut()
-            .find(|entry| entry.session_id == session_id)
-        else {
-            return Ok(false);
-        };
-        let changed = entry
-            .last_turn_ended_at
-            .map_or(true, |value| ended_at > value);
-        if changed {
-            entry.last_turn_ended_at = Some(ended_at);
-            if self.attached.contains(session_id) {
-                return Ok(true);
+        self.note_turn_ends([(session_id, ended_at)])
+    }
+
+    pub(crate) fn note_turn_ends<'a>(
+        &mut self,
+        settlements: impl IntoIterator<Item = (&'a str, u64)>,
+    ) -> Result<bool, String> {
+        let mut changes = Vec::new();
+        let mut save = false;
+        for (session_id, ended_at) in settlements {
+            let Some((index, entry)) = self
+                .entries
+                .iter_mut()
+                .enumerate()
+                .find(|(_, entry)| entry.session_id == session_id)
+            else {
+                continue;
+            };
+            if entry
+                .last_turn_ended_at
+                .is_none_or(|previous| ended_at > previous)
+            {
+                changes.push((index, entry.last_turn_ended_at));
+                entry.last_turn_ended_at = Some(ended_at);
+                save |= !self.attached.contains(session_id);
             }
+        }
+        if save {
             if let Err(error) = self.save_result() {
-                self.entries = previous;
+                for (index, previous) in changes.into_iter().rev() {
+                    self.entries[index].last_turn_ended_at = previous;
+                }
                 return Err(error);
             }
         }
-        Ok(changed)
+        Ok(!changes.is_empty())
     }
 
     fn merge_last_turn_ended_at(existing: &mut RegistryEntry, incoming: Option<u64>) {
@@ -681,6 +695,31 @@ mod tests {
             Some(12_000)
         );
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn turn_end_batch_rolls_back_on_failure_and_retries_with_the_newest_values() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("registry.json");
+        std::fs::write(
+            &path,
+            r#"{"sessions":[{"sessionId":"a","lastTurnEndedAt":5},{"sessionId":"b"}]}"#,
+        )
+        .unwrap();
+        let mut registry = Registry::load(path.clone()).unwrap();
+        let updates = [("a", 10), ("a", 11), ("b", 20), ("b", 19)];
+
+        std::fs::remove_file(&path).unwrap();
+        std::fs::create_dir(&path).unwrap();
+        assert!(registry.note_turn_ends(updates).is_err());
+        assert_eq!(registry.get("a").unwrap().last_turn_ended_at, Some(5));
+        assert_eq!(registry.get("b").unwrap().last_turn_ended_at, None);
+
+        std::fs::remove_dir(&path).unwrap();
+        assert!(registry.note_turn_ends(updates).unwrap());
+        let reopened = Registry::load(path).unwrap();
+        assert_eq!(reopened.get("a").unwrap().last_turn_ended_at, Some(11));
+        assert_eq!(reopened.get("b").unwrap().last_turn_ended_at, Some(20));
     }
 
     #[test]

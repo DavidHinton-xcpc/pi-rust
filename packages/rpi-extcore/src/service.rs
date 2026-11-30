@@ -24,7 +24,7 @@ mod retirement;
 #[path = "service_retirement_tests.rs"]
 mod service_retirement_tests;
 use crate::{
-    host::{ExitConfirmation, HostSession},
+    host::{ExitConfirmation, HostSession, TurnEndObservation},
     projects::Projects,
     protocol::{self, ApiCommand},
     registry::{Registry, RegistryEntry},
@@ -139,6 +139,11 @@ impl Default for BackendConfig {
     }
 }
 
+struct TurnEndWatcher {
+    session_id: String,
+    observations: tokio::sync::watch::Receiver<TurnEndObservation>,
+}
+
 #[derive(Clone)]
 pub struct Service {
     pub config: BackendConfig,
@@ -155,7 +160,7 @@ pub struct Service {
     registry: Arc<RwLock<Registry>>,
     /// Live host instances with a settlement watcher already attached. A
     /// reopened session uses a new host and must get its own watcher.
-    turn_end_watchers: Arc<std::sync::Mutex<std::collections::HashSet<usize>>>,
+    turn_end_watchers: Arc<std::sync::Mutex<HashMap<usize, TurnEndWatcher>>>,
     run_timing_cache: Arc<std::sync::Mutex<crate::run_timing::RunTimingCache>>,
     run_timing_workers: Arc<tokio::sync::Semaphore>,
     resource_workers: Arc<tokio::sync::Semaphore>,
@@ -236,7 +241,7 @@ impl Service {
             session_activity: Arc::new(RwLock::new(HashMap::new())),
             session_lifecycle: Arc::new(Mutex::new(())),
             registry: Arc::new(RwLock::new(registry)),
-            turn_end_watchers: Arc::new(std::sync::Mutex::new(std::collections::HashSet::new())),
+            turn_end_watchers: Arc::new(std::sync::Mutex::new(HashMap::new())),
             run_timing_cache: Arc::new(std::sync::Mutex::new(Default::default())),
             run_timing_workers: Arc::new(tokio::sync::Semaphore::new(2)),
             resource_workers: Arc::new(tokio::sync::Semaphore::new(2)),
@@ -364,18 +369,20 @@ impl Service {
         // Keep the allocation identity reserved until the watcher unregisters.
         let identity = Arc::downgrade(session);
         let host_key = identity.as_ptr() as usize;
-        let fresh = self
-            .turn_end_watchers
-            .lock()
-            .expect("turn-end watchers")
-            .insert(host_key);
-        if !fresh {
-            return;
+        let session_id = id.to_owned();
+        let mut observations = session.observe_turn_ends();
+        {
+            let mut watchers = self.turn_end_watchers.lock().expect("turn-end watchers");
+            let std::collections::hash_map::Entry::Vacant(entry) = watchers.entry(host_key) else {
+                return;
+            };
+            entry.insert(TurnEndWatcher {
+                session_id: session_id.clone(),
+                observations: observations.clone(),
+            });
         }
         let registry = Arc::clone(&self.registry);
         let watchers = Arc::clone(&self.turn_end_watchers);
-        let session_id = id.to_owned();
-        let mut observations = session.observe_turn_ends();
         tokio::spawn(async move {
             let mut persisted = None;
             loop {
@@ -486,6 +493,31 @@ impl Service {
             session.shutdown().await;
         }))
         .await;
+        // An observer for a retired host can still be waiting for the
+        // registry even though the host has left the live session map.
+        let settlements = self
+            .turn_end_watchers
+            .lock()
+            .expect("turn-end watchers")
+            .values()
+            .filter_map(|watcher| {
+                watcher
+                    .observations
+                    .borrow()
+                    .ended_at
+                    .map(|ended_at| (watcher.session_id.clone(), ended_at))
+            })
+            .collect::<Vec<_>>();
+        if !settlements.is_empty() {
+            let mut registry = self.registry.write().await;
+            if let Err(error) = registry.note_turn_ends(
+                settlements
+                    .iter()
+                    .map(|(session_id, ended_at)| (session_id.as_str(), *ended_at)),
+            ) {
+                eprintln!("rpi-extcore: cannot persist turn ends on shutdown: {error}");
+            }
+        }
     }
 }
 

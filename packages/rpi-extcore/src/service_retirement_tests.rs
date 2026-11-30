@@ -245,6 +245,33 @@ async fn turn_end_watcher_recovers_the_latest_settlement_after_event_queue_lag()
 }
 
 #[tokio::test]
+async fn service_shutdown_flushes_a_retired_hosts_pending_settlement() {
+    let f = Fixture::new().await;
+    let (host, events, _peer) = f.connect().await;
+    f.service.watch_turn_ends(&f.id, &host);
+    let registry = f.service.registry.write().await;
+    events
+        .send_projected(json!({"type":"agent_settled","outcome":"completed","timestamp":321}))
+        .await;
+    host.terminate().await;
+    f.service.sessions.write().await.remove(&f.id);
+
+    let service = Arc::clone(&f.service);
+    let mut shutdown = tokio::spawn(async move { service.shutdown().await });
+    let completed = tokio::time::timeout(Duration::from_millis(100), &mut shutdown).await;
+    assert!(
+        completed.is_err(),
+        "shutdown completed before the pending settlement could reach disk"
+    );
+    drop(registry);
+    bounded(&mut shutdown).await.unwrap();
+
+    let reopened = Registry::load(f.service.config.registry.clone()).unwrap();
+    assert_eq!(reopened.get(&f.id).unwrap().last_turn_ended_at, Some(321));
+    f.finish().await;
+}
+
+#[tokio::test]
 async fn turn_end_watcher_exits_when_the_host_already_closed() {
     let f = Fixture::new().await;
     let (host, _events, _peer) = f.connect().await;
