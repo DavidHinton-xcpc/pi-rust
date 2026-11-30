@@ -14,15 +14,20 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
     collections::HashMap,
+    io,
     path::PathBuf,
+    process::{Output, Stdio},
     sync::{Arc, Mutex},
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
+use tokio::{io::AsyncReadExt, process::Command, time::timeout};
 use uuid::Uuid;
 
 use crate::server::AppConfig;
 
 const CHECK_CACHE_TTL: Duration = Duration::from_secs(30 * 60);
+const LOCAL_CHECK_TIMEOUT: Duration = Duration::from_secs(10);
+const REFRESH_TIMEOUT: Duration = Duration::from_secs(120);
 const MAX_LOG_CHARS: usize = 8_000;
 /// Finished tasks stay queryable for this long so a page that polls slowly
 /// still observes the outcome, then the map stops growing.
@@ -42,7 +47,7 @@ pub(crate) struct UpdateState {
     /// One check at a time. Two tabs opening together, or a "Check now" during
     /// the startup check, would otherwise each spawn a network-bound CLI.
     checking: Arc<tokio::sync::Mutex<()>>,
-    /// Cached `rpi updates` support, probed once per process. A native CLI
+    /// Cached `rpi updates` support from the first successful probe. A native CLI
     /// without that subcommand does not fail — the argument falls through to
     /// the prompt path and runs a model turn — so every check must know
     /// whether the subcommand exists *before* invoking it.
@@ -196,12 +201,23 @@ async fn refresh_inventory(
     if let Some(error) = support_error {
         return unavailable_response(cached, proxy.as_deref(), error);
     }
-    let refresh = run_cli_json(state, &["updates", "refresh", "--json"], proxy.as_deref()).await;
+    let refresh = run_cli_json(
+        state,
+        &["updates", "refresh", "--json"],
+        proxy.as_deref(),
+        REFRESH_TIMEOUT,
+    )
+    .await;
     let (inventory, mut error) = match refresh {
         Ok(value) => (Some(value), None),
         Err(message) => {
-            let fallback =
-                run_cli_json(state, &["updates", "check", "--json"], proxy.as_deref()).await;
+            let fallback = run_cli_json(
+                state,
+                &["updates", "check", "--json"],
+                proxy.as_deref(),
+                LOCAL_CHECK_TIMEOUT,
+            )
+            .await;
             match fallback {
                 Ok(value) => (
                     Some(value),
@@ -445,13 +461,9 @@ async fn inventory_supported(state: &UpdateState) -> Result<bool, String> {
     {
         return Ok(known);
     }
-    let mut command = tokio::process::Command::new(&state.config.rpi_bin);
-    command
-        .arg("--help")
-        .current_dir(&state.config.project)
-        .stdin(std::process::Stdio::null());
-    let output = command
-        .output()
+    let mut command = cli_command(state, None);
+    command.arg("--help");
+    let output = bounded_cli_output(&mut command, LOCAL_CHECK_TIMEOUT)
         .await
         .map_err(|error| format!("Could not run `rpi --help`: {error}"))?;
     if !output.status.success() {
@@ -488,9 +500,13 @@ async fn run_cli_json(
     state: &UpdateState,
     args: &[&str],
     proxy: Option<&str>,
+    limit: Duration,
 ) -> Result<Value, String> {
-    let owned_args: Vec<String> = args.iter().map(|value| (*value).to_owned()).collect();
-    let output = run_cli_command(state, &owned_args, proxy).await?;
+    let mut command = cli_command(state, proxy);
+    command.args(args);
+    let output = bounded_cli_output(&mut command, limit)
+        .await
+        .map_err(|error| format!("could not run `rpi {}`: {error}", args.join(" ")))?;
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr).trim().to_owned();
         return Err(if stderr.is_empty() {
@@ -518,9 +534,17 @@ async fn run_cli_command(
     state: &UpdateState,
     args: &[String],
     proxy: Option<&str>,
-) -> Result<std::process::Output, String> {
-    let mut command = tokio::process::Command::new(&state.config.rpi_bin);
-    command.args(args).current_dir(&state.config.project);
+) -> Result<Output, String> {
+    cli_command(state, proxy)
+        .args(args)
+        .output()
+        .await
+        .map_err(|error| format!("could not run `rpi {}`: {error}", args.join(" ")))
+}
+
+fn cli_command(state: &UpdateState, proxy: Option<&str>) -> Command {
+    let mut command = Command::new(&state.config.rpi_bin);
+    command.current_dir(&state.config.project);
     if let Some(proxy) = proxy {
         // An explicit shell proxy wins, matching the native CLI's own rule.
         for key in ["HTTP_PROXY", "HTTPS_PROXY"] {
@@ -530,9 +554,47 @@ async fn run_cli_command(
         }
     }
     command
-        .output()
-        .await
-        .map_err(|error| format!("could not run `rpi {}`: {error}", args.join(" ")))
+}
+
+async fn bounded_cli_output(command: &mut Command, limit: Duration) -> io::Result<Output> {
+    let mut child = command
+        .kill_on_drop(true)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    let mut stdout_pipe = child.stdout.take().expect("piped CLI stdout");
+    let mut stderr_pipe = child.stderr.take().expect("piped CLI stderr");
+
+    let error = match timeout(limit, async {
+        let mut stdout = Vec::new();
+        let mut stderr = Vec::new();
+        let (status, _, _) = tokio::try_join!(
+            child.wait(),
+            stdout_pipe.read_to_end(&mut stdout),
+            stderr_pipe.read_to_end(&mut stderr),
+        )?;
+        Ok(Output {
+            status,
+            stdout,
+            stderr,
+        })
+    })
+    .await
+    {
+        Ok(Ok(output)) => return Ok(output),
+        Ok(Err(error)) => error,
+        Err(_) => io::Error::new(
+            io::ErrorKind::TimedOut,
+            format!("timed out after {} seconds", limit.as_secs()),
+        ),
+    };
+
+    // Reap the CLI before the caller can release the single-refresh lock.
+    child.kill().await.map_err(|stop_error| {
+        io::Error::other(format!("{error}; could not stop the CLI: {stop_error}"))
+    })?;
+    Err(error)
 }
 
 fn combined_log(stdout: &[u8], stderr: &[u8]) -> String {
@@ -765,6 +827,31 @@ mod tests {
         );
         assert!(super::inventory_supported(&state_with(new)).await.unwrap());
         std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn stalled_cli_output_is_bounded_and_the_command_can_be_retried() {
+        let mut stalled = super::Command::new("sh");
+        stalled.args(["-c", "exec sleep 60"]);
+        let limit = super::Duration::from_millis(100);
+        let error = super::timeout(
+            super::Duration::from_secs(3),
+            super::bounded_cli_output(&mut stalled, limit),
+        )
+        .await
+        .expect("the timed-out command was not reaped")
+        .unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::TimedOut);
+
+        let mut ready = super::Command::new("sh");
+        ready.args(["-c", "printf ready; printf diagnostic >&2"]);
+        let output = super::bounded_cli_output(&mut ready, super::Duration::from_secs(3))
+            .await
+            .unwrap();
+        assert!(output.status.success());
+        assert_eq!(output.stdout, b"ready");
+        assert_eq!(output.stderr, b"diagnostic");
     }
 
     #[cfg(unix)]
