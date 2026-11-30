@@ -83,8 +83,9 @@ is not part of `rpi-mcp-core` and must not add server policy there:
   stdout line corrupts the MCP session rather than merely adding noise.
 - Bounds are adapter policy: a 16 MiB frame ceiling, at most 16 concurrent
   `tools/call` requests, 64 queued outbound frames and a 256 KiB tool-result text
-  ceiling. Closing stdin drains already-dispatched calls (bounded by 600 s);
-  `SessionShutdown` or an I/O error aborts them.
+  ceiling. Closing stdin drains already-dispatched calls for up to 600 s.
+  A write idle for 30 s while input is open, or for 2 s after EOF, ends the
+  connection. `SessionShutdown` or an I/O error aborts calls and output.
 - The adapter maps answerable native `ui_dialog_request` events to
   `elicitation/create` for clients that advertise elicitation. Core validates
   the answer against the native dialog. Unsupported, declined or expired

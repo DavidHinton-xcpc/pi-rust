@@ -26,6 +26,13 @@ ACP adapters.
 `/mcp/ws` is a convenience channel, not an MCP transport: stock MCP clients only
 speak stdio and Streamable HTTP.
 
+Stdio clients can close stdin and keep reading replies to calls already
+dispatched. While stdin is open, 30 seconds without output progress closes a
+stalled connection. After EOF, a pending write gets two seconds to make
+progress. A tool call that has yet to produce output can still use the
+existing 600-second completion budget. A host shutdown cancels the writer
+and pending calls before retiring the native session.
+
 ## Getting the binaries
 
 ```bash

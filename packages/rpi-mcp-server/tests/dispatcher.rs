@@ -760,3 +760,137 @@ async fn unanswerable_dialogs_are_still_denied() {
         "Note"
     );
 }
+
+#[tokio::test(start_paused = true)]
+async fn stdio_shutdown_retires_a_partially_written_frame() {
+    use tokio::io::AsyncReadExt;
+    use tokio::sync::mpsc;
+
+    for host_stop in [false, true] {
+        let harness = Harness::new();
+        let (out, mut peer) = tokio::io::duplex(1);
+        let (input, mut pending) = mpsc::unbounded_channel();
+        let (stop, stopped) = watch::channel(false);
+        input
+            .send(request(1, "initialize", json!({})).to_string())
+            .unwrap();
+        let server = serve(
+            harness.server,
+            || {
+                Ok(match pending.try_recv() {
+                    Ok(line) => InputLine::Line(line),
+                    Err(mpsc::error::TryRecvError::Empty) => InputLine::Pending,
+                    Err(mpsc::error::TryRecvError::Disconnected) => InputLine::Eof,
+                })
+            },
+            None,
+            stopped,
+            out,
+        );
+        let client = async {
+            assert_eq!(peer.read_u8().await.unwrap(), b'{');
+            if host_stop {
+                stop.send_replace(true);
+            } else {
+                drop(input);
+                return (peer, None);
+            }
+            (peer, Some(input))
+        };
+        let (code, (_peer, _input)) = tokio::time::timeout(Duration::from_secs(5), async {
+            tokio::join!(server, client)
+        })
+        .await
+        .expect("an unread pipe must not block shutdown");
+        assert_eq!(code, i32::from(!host_stop));
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn stdio_shutdown_recovers_when_the_output_queue_hides_eof() {
+    let harness = Harness::new();
+    let (out, _peer) = tokio::io::duplex(1);
+    let (_stop, stopped) = watch::channel(false);
+    let mut requests = (0..80).map(|id| request(id, "ping", json!({})).to_string());
+    let start = tokio::time::Instant::now();
+    let code = tokio::time::timeout(
+        Duration::from_secs(35),
+        serve(
+            harness.server,
+            || Ok(requests.next().map_or(InputLine::Eof, InputLine::Line)),
+            None,
+            stopped,
+            out,
+        ),
+    )
+    .await
+    .expect("a full queue must not block detection of stdout failure");
+    assert_eq!(code, 1);
+    assert_eq!(start.elapsed(), Duration::from_secs(30));
+    assert!(
+        requests.next().is_some(),
+        "the fixture must block before reading EOF"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn stdio_shutdown_drains_a_delayed_tool_result_for_a_half_closed_reader() {
+    let Harness {
+        server,
+        events,
+        downstream,
+        ..
+    } = Harness::new();
+    let (out, peer) = tokio::io::duplex(32);
+    let (_stop, stopped) = watch::channel(false);
+    let mut input = [
+        request(1, "initialize", json!({})),
+        request(2, "tools/call", json!({"name":"rpi_state","arguments":{}})),
+    ]
+    .into_iter();
+    let serving = serve(
+        server,
+        || {
+            Ok(input
+                .next()
+                .map_or(InputLine::Eof, |line| InputLine::Line(line.to_string())))
+        },
+        None,
+        stopped,
+        out,
+    );
+    let native = async {
+        let mut commands = BufReader::new(downstream).lines();
+        let command: Value =
+            serde_json::from_str(&commands.next_line().await.unwrap().unwrap()).unwrap();
+        assert_eq!(command["type"], "get_state");
+        tokio::time::sleep(Duration::from_secs(3)).await;
+        events
+            .send(json!({"type":"response","id":command["id"],"success":true,
+            "data":{"model":"fixture/model"}}))
+            .unwrap();
+        // Keep the native pipe open until the server has joined.
+        commands
+    };
+    let reader = async {
+        let mut lines = BufReader::new(peer).lines();
+        let mut output = Vec::new();
+        while let Some(line) = lines.next_line().await.unwrap() {
+            output.push(serde_json::from_str::<Value>(&line).unwrap());
+        }
+        output
+    };
+    let (code, _commands, frames) = tokio::time::timeout(Duration::from_secs(7), async {
+        tokio::join!(serving, native, reader)
+    })
+    .await
+    .unwrap();
+    assert_eq!(code, 0);
+    assert_eq!(frames.len(), 2);
+    assert_eq!(frames[0]["id"], 1);
+    assert_eq!(frames[1]["id"], 2);
+    assert_eq!(
+        frames[1]["result"]["structuredContent"]["model"],
+        "fixture/model"
+    );
+}

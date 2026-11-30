@@ -13,7 +13,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
-use tokio::io::{AsyncWrite, AsyncWriteExt};
+use tokio::io::AsyncWrite;
 use tokio::sync::{broadcast, mpsc, oneshot, watch, Semaphore};
 use tokio::task::JoinSet;
 
@@ -41,10 +41,14 @@ const STATE_URI: &str = "rpi://session/state";
 const TRANSCRIPT_MESSAGES: usize = 200;
 /// Approval titles reported back for one prompt.
 const MAX_DENIED_APPROVALS: usize = 8;
-/// Queued outbound frames before the writer is considered stalled.
+/// Maximum number of queued outbound frames.
 const OUTPUT_QUEUE: usize = 64;
 /// How long a closed stdin keeps waiting for already-dispatched tool calls.
-const DRAIN_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(600);
+const DRAIN_TIMEOUT: Duration = Duration::from_secs(600);
+const OUTPUT_TIMEOUTS: rpi_stdio::WriteTimeouts = rpi_stdio::WriteTimeouts {
+    live: Some(Duration::from_secs(30)),
+    after_eof: Duration::from_secs(2),
+};
 
 #[derive(Debug, serde::Deserialize)]
 struct Request {
@@ -717,6 +721,13 @@ pub async fn run(
     stop: watch::Receiver<bool>,
     options: ServerOptions,
 ) -> i32 {
+    let output = match rpi_stdio::stdout() {
+        Ok(output) => output,
+        Err(error) => {
+            eprintln!("[rpi-mcp] cannot open stdout: {error}");
+            return 1;
+        }
+    };
     let server = match McpServer::open(options).await {
         Ok(server) => Arc::new(server),
         Err(error) => {
@@ -724,14 +735,7 @@ pub async fn run(
             return 1;
         }
     };
-    serve(
-        server,
-        move || input.poll_line(),
-        pending,
-        stop,
-        tokio::io::stdout(),
-    )
-    .await
+    serve(server, move || input.poll_line(), pending, stop, output).await
 }
 
 /// Transport-independent dispatcher. `poll` yields one stdin line at a time and
@@ -747,31 +751,98 @@ where
     W: AsyncWrite + Unpin + Send + 'static,
     F: FnMut() -> std::io::Result<InputLine>,
 {
-    let (sender, receiver) = mpsc::channel::<Value>(OUTPUT_QUEUE);
-    let writer = tokio::spawn(writer_task(out, receiver));
-    let permits = Arc::new(Semaphore::new(MAX_CONCURRENT_CALLS));
-    let mut calls: JoinSet<()> = JoinSet::new();
-    let mut pending = pending;
-    let mut code = 0;
-    // A half-closed client (`echo ... | server`) still reads stdout, so EOF
-    // drains in-flight calls; an explicit stop or an I/O error aborts them.
-    let mut eof = false;
+    let (sender, receiver) = mpsc::channel(OUTPUT_QUEUE);
+    let (input_eof, eof_rx) = watch::channel(false);
+    let mut writer = tokio::spawn(writer_task(out, receiver, eof_rx));
+    let mut calls = JoinSet::new();
+    let input_end = tokio::select! {
+        biased;
+        _ = stopped(&mut stop) => InputEnd::Stopped,
+        _ = sender.closed() => InputEnd::Failed,
+        end = dispatch_input(&server, &sender, &mut calls, &mut poll, pending) => end,
+    };
+    let mut code = i32::from(input_end == InputEnd::Failed);
+    let mut drain_output = input_end == InputEnd::Eof;
 
+    // EOF preserves already-dispatched results for clients still reading.
+    // Neither a stalled output queue nor an explicit stop holds up cleanup.
+    if drain_output {
+        input_eof.send_replace(true);
+        let drain = async { while calls.join_next().await.is_some() {} };
+        tokio::select! {
+            biased;
+            _ = stopped(&mut stop) => drain_output = false,
+            _ = sender.closed() => {},
+            result = tokio::time::timeout(DRAIN_TIMEOUT, drain) => {
+                if result.is_err() {
+                    eprintln!("[rpi-mcp] in-flight calls did not settle; aborting them");
+                }
+            }
+        }
+    }
+    if !drain_output {
+        writer.abort();
+    }
+    calls.shutdown().await;
+    let _ = tokio::time::timeout(Duration::from_secs(1), server.session.abort_run()).await;
+    server.close().await;
+    drop(sender);
+
+    let written = if drain_output {
+        tokio::select! {
+            result = &mut writer => result,
+            _ = stopped(&mut stop) => {
+                writer.abort();
+                writer.await
+            }
+        }
+    } else {
+        writer.await
+    };
+    match written {
+        Ok(Err(error)) => {
+            eprintln!("[rpi-mcp] stdout write failed: {error}");
+            code = 1;
+        }
+        Err(error) if !error.is_cancelled() => {
+            eprintln!("[rpi-mcp] stdout task failed: {error}");
+            code = 1;
+        }
+        _ => {}
+    }
+    code
+}
+
+#[derive(PartialEq, Eq)]
+enum InputEnd {
+    Eof,
+    Stopped,
+    Failed,
+}
+
+async fn stopped(stop: &mut watch::Receiver<bool>) {
+    let _ = stop.wait_for(|stopped| *stopped).await;
+}
+
+async fn dispatch_input<F>(
+    server: &Arc<McpServer>,
+    sender: &mpsc::Sender<Value>,
+    calls: &mut JoinSet<()>,
+    poll: &mut F,
+    mut pending: Option<String>,
+) -> InputEnd
+where
+    F: FnMut() -> std::io::Result<InputLine>,
+{
+    let permits = Arc::new(Semaphore::new(MAX_CONCURRENT_CALLS));
     loop {
         while calls.try_join_next().is_some() {}
-        if *stop.borrow() {
-            break;
-        }
-        let line = match next_line(&mut pending, &mut poll, &mut stop).await {
+        let line = match next_line(&mut pending, poll).await {
             Ok(Some(line)) => line,
-            Ok(None) => {
-                eof = !*stop.borrow();
-                break;
-            }
+            Ok(None) => return InputEnd::Eof,
             Err(error) => {
                 eprintln!("[rpi-mcp] stdin error: {error}");
-                code = 1;
-                break;
+                return InputEnd::Failed;
             }
         };
         if line.len() > MAX_FRAME {
@@ -779,9 +850,8 @@ where
                 Value::Null,
                 RpcError::new(-32600, format!("frame exceeds the {MAX_FRAME} byte limit")),
             );
-            if send(&sender, response).await.is_err() {
-                code = 1;
-                break;
+            if send(sender, response).await.is_err() {
+                return InputEnd::Failed;
             }
             continue;
         }
@@ -802,9 +872,8 @@ where
                     "id": Value::Null,
                     "error": RpcError::parse_error(&error),
                 });
-                if send(&sender, response).await.is_err() {
-                    code = 1;
-                    break;
+                if send(sender, response).await.is_err() {
+                    return InputEnd::Failed;
                 }
                 continue;
             }
@@ -817,9 +886,8 @@ where
             if let Some(id) = request.id {
                 let response =
                     error_response(id, RpcError::invalid_request("jsonrpc must be \"2.0\""));
-                if send(&sender, response).await.is_err() {
-                    code = 1;
-                    break;
+                if send(sender, response).await.is_err() {
+                    return InputEnd::Failed;
                 }
             }
             continue;
@@ -849,14 +917,13 @@ where
                 Err(_) => {
                     let response =
                         error_response(id, RpcError::new(-32603, "too many concurrent tool calls"));
-                    if send(&sender, response).await.is_err() {
-                        code = 1;
-                        break;
+                    if send(sender, response).await.is_err() {
+                        return InputEnd::Failed;
                     }
                     continue;
                 }
             };
-            let server = Arc::clone(&server);
+            let server = Arc::clone(server);
             let sender = sender.clone();
             calls.spawn(async move {
                 let _permit = permit;
@@ -866,50 +933,29 @@ where
         }
 
         let response = match server
-            .handle_request(&request.method, request.params, &sender)
+            .handle_request(&request.method, request.params, sender)
             .await
         {
             Ok(result) => ok_response(id, result),
             Err(error) => error_response(id, error),
         };
-        if send(&sender, response).await.is_err() {
-            code = 1;
-            break;
+        if send(sender, response).await.is_err() {
+            return InputEnd::Failed;
         }
     }
-
-    // Cancellation is the resource owner's job: settle or drop in-flight calls,
-    // then the native session, then the writer.
-    if eof {
-        let drain = async { while calls.join_next().await.is_some() {} };
-        if tokio::time::timeout(DRAIN_TIMEOUT, drain).await.is_err() {
-            eprintln!("[rpi-mcp] in-flight calls did not settle; aborting them");
-            calls.shutdown().await;
-        }
-    } else {
-        calls.shutdown().await;
-    }
-    let _ = server.session.abort_run().await;
-    server.close().await;
-    drop(sender);
-    if writer.await.map(|written| !written).unwrap_or(true) {
-        code = 1;
-    }
-    code
 }
 
 async fn writer_task<W: AsyncWrite + Unpin>(
     mut out: W,
     mut receiver: mpsc::Receiver<Value>,
-) -> bool {
+    mut input_eof: watch::Receiver<bool>,
+) -> std::io::Result<()> {
     while let Some(value) = receiver.recv().await {
         let mut line = value.to_string();
         line.push('\n');
-        if out.write_all(line.as_bytes()).await.is_err() || out.flush().await.is_err() {
-            return false;
-        }
+        rpi_stdio::write_frame(&mut out, line.as_bytes(), &mut input_eof, OUTPUT_TIMEOUTS).await?;
     }
-    true
+    Ok(())
 }
 
 /// Queue one outbound frame. `Err` means the client is gone.
@@ -917,11 +963,7 @@ async fn send(out: &mpsc::Sender<Value>, value: Value) -> Result<(), ()> {
     out.send(value).await.map_err(|_| ())
 }
 
-async fn next_line<F>(
-    pending: &mut Option<String>,
-    poll: &mut F,
-    stop: &mut watch::Receiver<bool>,
-) -> std::io::Result<Option<String>>
+async fn next_line<F>(pending: &mut Option<String>, poll: &mut F) -> std::io::Result<Option<String>>
 where
     F: FnMut() -> std::io::Result<InputLine>,
 {
@@ -932,15 +974,7 @@ where
         match poll()? {
             InputLine::Line(line) => return Ok(Some(line)),
             InputLine::Eof => return Ok(None),
-            InputLine::Pending => {
-                tokio::select! {
-                    _ = stop.changed() => {}
-                    _ = tokio::time::sleep(std::time::Duration::from_millis(5)) => {}
-                }
-                if *stop.borrow() {
-                    return Ok(None);
-                }
-            }
+            InputLine::Pending => tokio::time::sleep(Duration::from_millis(5)).await,
         }
     }
 }
