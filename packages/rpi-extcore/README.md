@@ -138,6 +138,11 @@ This metadata snapshot is not a concurrent-filesystem sandbox.
 
 ## Session archival and permanent deletion
 
+Session listing captures the matching registry metadata and live host references
+together, then reads each live summary after releasing the service locks.
+Project, tag, archived and pinned filters run before reading host state. The
+live summary uses status, title, settlement, timestamp and sequence fields.
+
 `service::session_metadata(archived: true)` closes only a provably idle native
 host and waits for its actual exit before publishing archived metadata. History
 is retained. Archived sessions reject open/fork/commands until an explicit

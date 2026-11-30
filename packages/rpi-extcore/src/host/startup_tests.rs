@@ -356,6 +356,85 @@ exit 1
         .expect("cancelled startup must finish owned cleanup");
     }
 
+    mod session_list {
+        use super::*;
+        use crate::service::{list_sessions, session_metadata, MetadataRequest, SessionListQuery};
+
+        #[tokio::test]
+        async fn session_list_skips_filtered_host_before_reading_its_projection() {
+            let f = Fixture::new(READY_SCRIPT);
+            let service = f.service().await;
+            let (kind, _) = open_session(&service, "startup-test".into()).await;
+            assert_eq!(kind, crate::reply::ReplyKind::Success);
+            let host = service.live_session("startup-test").await.unwrap();
+            let projection = host.runtime.state.write().await;
+            let result = tokio::time::timeout(
+                Duration::from_millis(500),
+                list_sessions(
+                    &service,
+                    SessionListQuery {
+                        project_id: Some("another-project".into()),
+                        ..Default::default()
+                    },
+                ),
+            )
+            .await;
+            drop(projection);
+            service.shutdown().await;
+
+            assert_eq!(
+                result.expect("filtered host delayed the list"),
+                json!({"sessions":[]})
+            );
+        }
+
+        #[tokio::test]
+        async fn session_list_does_not_hold_registry_while_waiting_for_host_projection() {
+            let f = Fixture::new(READY_SCRIPT);
+            let service = f.service().await;
+            let (kind, _) = open_session(&service, "startup-test".into()).await;
+            assert_eq!(kind, crate::reply::ReplyKind::Success);
+            let host = service.live_session("startup-test").await.unwrap();
+            let projection = host.runtime.state.write().await;
+            let mut listing = Box::pin(list_sessions(&service, SessionListQuery::default()));
+            assert!(futures_util::poll!(&mut listing).is_pending());
+
+            let updated = tokio::time::timeout(
+                Duration::from_secs(1),
+                session_metadata(
+                    &service,
+                    "startup-test".into(),
+                    MetadataRequest {
+                        pinned: Some(true),
+                        ..Default::default()
+                    },
+                ),
+            )
+            .await;
+            drop(projection);
+            let listed = listing.await;
+            let refreshed = list_sessions(
+                &service,
+                SessionListQuery {
+                    q: Some("  STARTUP-test  ".into()),
+                    status: Some("READY".into()),
+                    pinned: Some(true),
+                    ..Default::default()
+                },
+            )
+            .await;
+            service.shutdown().await;
+
+            assert_eq!(
+                updated.expect("list delayed a metadata write").0,
+                crate::reply::ReplyKind::Success
+            );
+            assert_eq!(listed["sessions"][0]["status"], "ready");
+            assert_eq!(listed["sessions"][0]["pinned"], false);
+            assert_eq!(refreshed["sessions"][0]["pinned"], true);
+        }
+    }
+
     #[tokio::test]
     async fn concurrent_service_opens_publish_only_one_native_writer() {
         let f = Fixture::new(READY_SCRIPT);

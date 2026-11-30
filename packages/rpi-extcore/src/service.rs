@@ -1446,16 +1446,6 @@ pub struct SessionListQuery {
 }
 
 pub async fn list_sessions(state: &Service, query: SessionListQuery) -> Value {
-    let sessions = state.sessions.read().await;
-    let registry = state.registry.read().await;
-    let project_names: HashMap<String, String> = state
-        .projects
-        .read()
-        .await
-        .entries
-        .iter()
-        .map(|project| (project.id.clone(), project.name.clone()))
-        .collect();
     let search = query
         .q
         .as_deref()
@@ -1474,35 +1464,94 @@ pub async fn list_sessions(state: &Service, query: SessionListQuery) -> Value {
         .map(str::trim)
         .filter(|value| !value.is_empty())
         .map(str::to_lowercase);
+    let project_names: HashMap<String, String> = if search.is_some() {
+        state
+            .projects
+            .read()
+            .await
+            .entries
+            .iter()
+            .map(|project| (project.id.clone(), project.name.clone()))
+            .collect()
+    } else {
+        HashMap::new()
+    };
+    // Capture matching metadata and host references together. A slow host
+    // projection must not hold up unrelated registry or session-map writes.
+    let candidates = {
+        let sessions = state.sessions.read().await;
+        let registry = state.registry.read().await;
+        let mut candidates = Vec::new();
+        for entry in registry.entries() {
+            let project_id = entry
+                .project_id
+                .as_deref()
+                .unwrap_or(&state.default_project_id);
+            if query
+                .project_id
+                .as_deref()
+                .is_some_and(|id| id != project_id)
+            {
+                continue;
+            }
+            let preferences = registry.preferences(&entry.session_id);
+            if query
+                .archived
+                .is_some_and(|archived| archived != preferences.archived)
+                || query
+                    .pinned
+                    .is_some_and(|pinned| pinned != preferences.pinned)
+                || tag.as_ref().is_some_and(|tag| {
+                    !preferences
+                        .tags
+                        .iter()
+                        .any(|item| item.to_lowercase() == *tag)
+                })
+            {
+                continue;
+            }
+            candidates.push((
+                entry.clone(),
+                preferences,
+                registry.deletion(&entry.session_id).is_some(),
+                sessions.get(&entry.session_id).cloned(),
+            ));
+        }
+        candidates
+    };
     let mut summaries = Vec::new();
-    for entry in registry.entries() {
-        let snapshot = match sessions.get(&entry.session_id) {
-            Some(session) => Some(session.snapshot().await),
+    for (entry, preferences, deleting, session) in candidates {
+        let snapshot = match session {
+            Some(session) => Some(session.list_snapshot().await),
             None => None,
         };
         let project_id = entry
             .project_id
-            .clone()
-            .unwrap_or_else(|| state.default_project_id.clone());
-        let preferences = registry.preferences(&entry.session_id);
-        let title = entry.title.clone().or_else(|| {
+            .as_deref()
+            .unwrap_or(&state.default_project_id);
+        let title = entry.title.as_deref().or_else(|| {
             snapshot
                 .as_ref()
-                .and_then(|snapshot| snapshot.title.clone())
+                .and_then(|snapshot| snapshot.title.as_deref())
         });
         let status = snapshot
             .as_ref()
-            .map(|snapshot| snapshot.status.clone())
-            .unwrap_or_else(|| "offline".into());
-        let project_name = project_names.get(&project_id).cloned().unwrap_or_default();
-        let searchable = format!(
-            "{} {} {}",
-            title.as_deref().unwrap_or_default(),
-            entry.session_id,
-            project_name
-        )
-        .to_lowercase();
+            .map_or("offline", |snapshot| snapshot.status.as_str());
+        if status_filter
+            .as_deref()
+            .is_some_and(|filter| filter != status.to_lowercase())
+        {
+            continue;
+        }
         if let Some(search) = &search {
+            let project_name = project_names.get(project_id).map_or("", String::as_str);
+            let searchable = format!(
+                "{} {} {}",
+                title.unwrap_or_default(),
+                entry.session_id,
+                project_name
+            )
+            .to_lowercase();
             if !searchable.contains(search)
                 && !preferences
                     .tags
@@ -1512,42 +1561,11 @@ pub async fn list_sessions(state: &Service, query: SessionListQuery) -> Value {
                 continue;
             }
         }
-        if query
-            .project_id
-            .as_deref()
-            .is_some_and(|value| value != project_id)
-        {
-            continue;
-        }
-        if let Some(tag) = &tag {
-            if !preferences
-                .tags
-                .iter()
-                .any(|item| item.to_lowercase() == *tag)
-            {
-                continue;
-            }
-        }
-        if status_filter
-            .as_deref()
-            .is_some_and(|value| value != status.to_lowercase())
-        {
-            continue;
-        }
-        if query
-            .archived
-            .is_some_and(|value| value != preferences.archived)
-            || query
-                .pinned
-                .is_some_and(|value| value != preferences.pinned)
-        {
-            continue;
-        }
         summaries.push(json!({
             "projectId": project_id,
             "pinned": preferences.pinned,
             "archived": preferences.archived,
-            "deleting": registry.deletion(&entry.session_id).is_some(),
+            "deleting": deleting,
             "tags": preferences.tags,
             "sessionId": entry.session_id,
             "title": title,
@@ -1568,10 +1586,10 @@ pub async fn list_sessions(state: &Service, query: SessionListQuery) -> Value {
             "parentSessionId": entry.parent_session_id,
             "forkEntryId": entry.fork_entry_id,
             "relation": entry.relation,
-            "error": snapshot.as_ref().and_then(|snapshot| snapshot.last_error.clone()),
+            "error": snapshot.as_ref().and_then(|snapshot| snapshot.last_error.as_ref()),
             "latestSettlement": snapshot
                 .as_ref()
-                .and_then(|snapshot| snapshot.latest_settlement.clone()),
+                .and_then(|snapshot| snapshot.latest_settlement.as_ref()),
         }));
     }
     // Sort by the last settled turn. A session that never settled a run

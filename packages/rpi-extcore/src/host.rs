@@ -333,6 +333,16 @@ pub struct HostSnapshot {
     pub last_seq: u64,
 }
 
+pub(crate) struct HostListSnapshot {
+    pub(crate) status: String,
+    pub(crate) last_error: Option<String>,
+    pub(crate) latest_settlement: Option<Value>,
+    pub(crate) last_turn_ended_at: Option<u64>,
+    pub(crate) title: Option<String>,
+    pub(crate) updated_at: u64,
+    pub(crate) last_seq: u64,
+}
+
 /// One projected event tagged with its session-local sequence number.
 #[derive(Debug, Clone)]
 pub struct BufferedEvent {
@@ -2001,6 +2011,20 @@ impl HostSession {
 
     pub(crate) fn observe_turn_ends(&self) -> tokio::sync::watch::Receiver<TurnEndObservation> {
         self.runtime.turn_end_observer.clone()
+    }
+
+    pub(crate) async fn list_snapshot(&self) -> HostListSnapshot {
+        let state = self.runtime.state.read().await;
+        let last_turn_ended_at = state.turn_end.borrow().ended_at;
+        HostListSnapshot {
+            status: state.status.clone(),
+            last_error: state.last_error.clone(),
+            latest_settlement: state.latest_settlement.clone(),
+            last_turn_ended_at,
+            title: state.title.clone(),
+            updated_at: state.updated_at,
+            last_seq: state.last_seq,
+        }
     }
 
     pub async fn snapshot(&self) -> HostSnapshot {
