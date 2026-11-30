@@ -349,8 +349,16 @@ Get-CimInstance Win32_Process -Filter ('ParentProcessId = ' + $env:SMOKE_PARENT)
         transient = request('/api/v1/sessions', {})['sessionId']
         fixtures.add(transient)
         transient_path = '/api/v1/sessions/' + transient
-        with opener.open(base + transient_path + '/events', timeout=10) as stream:
+        # A previous native host may have issued a cursor ahead of a freshly opened host.
+        resume = urllib.request.Request(base + transient_path + '/events',
+                                        headers={'Last-Event-ID': '1000'})
+        with opener.open(resume, timeout=10) as stream:
             assert stream.readline().startswith(b'event: ready')
+            for _ in range(8):
+                if stream.readline().startswith(b'event: resync_required'):
+                    break
+            else:
+                raise AssertionError('future cursor did not emit resync_required')
             request(transient_path, method='DELETE')
             fixtures.remove(transient)
             for _ in range(64):
@@ -360,7 +368,7 @@ Get-CimInstance Win32_Process -Filter ('ParentProcessId = ' + $env:SMOKE_PARENT)
                 assert line, 'SSE ended before delivering host_closed'
             else:
                 raise AssertionError('SSE did not publish host_closed')
-        checks['sessionCloseEvent'] = True
+        checks.update(sessionCloseEvent=True, staleCursorStillDeliversLiveEvents=True)
         # Restart is the sole preserve path; archive releases native file locks first.
         stop(preserve={sid})
         start()
