@@ -1,6 +1,7 @@
 """Build and publish versioned extension assets using the v1 distribution protocol."""
 
 import argparse
+from contextlib import closing
 import hashlib
 import hmac
 import json
@@ -10,6 +11,7 @@ import re
 import shutil
 import subprocess
 import tarfile
+import tempfile
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -300,7 +302,7 @@ def _distribution_files(root, distribution):
 
 
 def mirror_files(root, tags, bundle_tag=None):
-    """Return (release tag, local path) pairs for the exact published assets."""
+    """Return local paths for a mirror dry run."""
     files = []
     for tag in tags:
         manifest_path = root / "manifests" / tag / "rpi-extension.json"
@@ -325,6 +327,57 @@ def mirror_files(root, tags, bundle_tag=None):
                 files.extend((bundle_tag, path) for path in _distribution_files(root, target[name]))
         files.append((bundle_tag, manifest_path))
     return files
+
+
+def _download_release_asset(repository, tag, destination):
+    subprocess.run(["gh", "release", "download", tag, "--repo", repository,
+                    "--pattern", destination.name, "--output", str(destination)], check=True)
+
+
+def canonical_mirror_files(root, repository, source_ref, manifests):
+    """Yield verified GitHub release assets and each original manifest last."""
+    if not repository or not re.fullmatch(r"[\w.-]+/[\w.-]+", repository):
+        raise ValueError("Mirroring requires --repository owner/repo")
+    if not source_ref or not re.fullmatch(r"[0-9a-f]{40}", source_ref):
+        raise ValueError("Mirroring requires --source-ref with the exact commit SHA")
+    for tag, manifest_name in manifests:
+        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", tag):
+            raise ValueError(f"Invalid mirror release tag: {tag!r}")
+        check_tag_source(repository, tag, source_ref)
+        with tempfile.TemporaryDirectory(prefix="rpi-release-mirror-") as temporary:
+            directory = pathlib.Path(temporary)
+            manifest_path = directory / manifest_name
+            _download_release_asset(repository, tag, manifest_path)
+            manifest = json.loads(manifest_path.read_bytes())
+            if (not isinstance(manifest, dict) or manifest.get("schema_version") != 1
+                    or manifest.get("tag") != tag
+                    or manifest.get("repository") != f"https://github.com/{repository}"
+                    or manifest.get("source_commit") != source_ref
+                    or not isinstance(manifest.get("targets"), dict) or not manifest["targets"]):
+                raise ValueError(f"GitHub mirror manifest does not match {repository}@{tag}: {manifest_name}")
+            downloads = f"https://github.com/{repository}/releases/download/{tag}/"
+            for target in manifest["targets"].values():
+                distributions = (
+                    (target["archive"], target["acp_bridge"], target["mcp_bridge"])
+                    if manifest_name == "rpi-packages.json" else (target,)
+                )
+                for distribution in distributions:
+                    url = distribution["url"]
+                    name = url.removeprefix(downloads)
+                    if not url.startswith(downloads) or not re.fullmatch(
+                        r"[A-Za-z0-9][A-Za-z0-9._+-]*\.(?:zip|tar\.gz)", name
+                    ):
+                        raise ValueError(f"Invalid GitHub archive URL in mirror manifest: {tag}")
+                    local = root / name
+                    if (local.is_file() and local.stat().st_size == distribution["size"]
+                            and digest(local) == distribution["sha256"]):
+                        yield tag, local
+                        continue
+                    downloaded = directory / name
+                    _download_release_asset(repository, tag, downloaded)
+                    yield tag, checked_archive(directory, distribution)
+                    downloaded.unlink()
+            yield tag, manifest_path
 
 
 def _object_key(tag, path):
@@ -429,12 +482,23 @@ def mirror(args):
         print("RustFS mirror not configured; skipping optional CDN mirror.")
         return
     root = pathlib.Path(args.output)
-    files = mirror_files(root, json.loads(args.tags), args.bundle_tag)
+    tags = json.loads(args.tags)
+    if args.dry_run:
+        mirror_upload(config, mirror_files(root, tags, args.bundle_tag), dry_run=True)
+        return
+    manifests = [(tag, "rpi-extension.json") for tag in tags]
+    if args.bundle_tag and args.bundle_tag != "unused":
+        manifests.append((args.bundle_tag, "rpi-packages.json"))
+    with closing(canonical_mirror_files(root, args.repository, args.source_ref, manifests)) as files:
+        mirror_upload(config, files)
+
+
+def mirror_upload(config, files, *, dry_run=False):
     base = config["RPI_CDN_BASE_URL"]
     destination = base + "/rpi-package/releases/" if base else "configured S3 endpoint"
-    print(f"RustFS mirror enabled for {len(files)} immutable release files ({destination})")
+    print(f"RustFS mirror enabled for immutable release files ({destination})")
     aws = shutil.which("aws")
-    if args.dry_run:
+    if dry_run:
         for tag, path in files:
             print("DRY-RUN", " ".join(_aws_copy_command(aws or "aws", config, tag, path)))
         return

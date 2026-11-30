@@ -238,6 +238,100 @@ class PrebuiltAssetsTests(unittest.TestCase):
                          f"rpi-package/releases/{self.tag}/{archive.name}")
         self.assertEqual(files[-1][1].name, "rpi-extension.json")
 
+    def test_mirror_retry_uses_published_package_and_bundle_bytes(self):
+        self.args.dry_run = False
+        remote = {}
+        expected_uploads = {}
+        for tag, manifest_name, target in [
+            (self.tag, "rpi-extension.json", {"distribution": b"published package"}),
+            (self.args.bundle_tag, "rpi-packages.json",
+             {"archive": b"published bundle", "acp_bridge": b"published ACP", "mcp_bridge": b"published MCP"}),
+        ]:
+            distributions = {}
+            for kind, data in target.items():
+                path = self.root / f"{kind}.zip"
+                path.write_bytes(data)
+                distributions[kind] = assets.asset(path, self.args.repository, tag)
+                expected_uploads[tag, path.name] = data
+                if kind != "acp_bridge":
+                    remote[tag, path.name] = data
+                    path.write_bytes(b"x" * len(data))
+            published = {
+                "schema_version": 1, "tag": tag, "source_commit": self.args.source_ref,
+                "repository": f"https://github.com/{self.args.repository}",
+                "targets": {"target": distributions.get("distribution", distributions)},
+            }
+            remote[tag, manifest_name] = json.dumps(published, indent=3).encode()
+            expected_uploads[tag, manifest_name] = remote[tag, manifest_name]
+            manifest_path = (self.root / "manifests" / tag / manifest_name
+                             if tag == self.tag else self.root / manifest_name)
+            assets.write_json(manifest_path, {**published, "targets": {}})
+
+        downloads = []
+        uploads = {}
+
+        def download(repository, tag, destination):
+            self.assertEqual(repository, self.args.repository)
+            downloads.append((tag, destination.name))
+            destination.write_bytes(remote[tag, destination.name])
+
+        def upload(config, tag, path):
+            uploads[tag, path.name] = path.read_bytes()
+
+        with mock.patch.object(assets, "rustfs_configuration", return_value={"RPI_CDN_BASE_URL": ""}), \
+                mock.patch.object(assets, "check_tag_source") as check_tag, \
+                mock.patch.object(assets, "_download_release_asset", side_effect=download), \
+                mock.patch.object(assets.shutil, "which", return_value=None), \
+                mock.patch.object(assets, "_stdlib_mirror", side_effect=upload):
+            assets.mirror(self.args)
+
+        self.assertEqual(check_tag.call_args_list, [
+            mock.call(self.args.repository, tag, self.args.source_ref)
+            for tag in (self.tag, self.args.bundle_tag)
+        ])
+        self.assertCountEqual(downloads, remote.keys())
+        self.assertEqual(uploads, expected_uploads)
+        self.assertEqual(list(uploads), list(expected_uploads))
+
+    def test_mirror_rejects_bad_release_bytes_before_upload(self):
+        self.args.bundle_tag = "unused"
+        self.args.dry_run = False
+        archive = self.root / "package.zip"
+        archive.write_bytes(b"published")
+        distribution = assets.asset(archive, self.args.repository, self.tag)
+        archive.unlink()
+        manifest = {
+            "schema_version": 1, "tag": self.tag, "source_commit": self.args.source_ref,
+            "repository": f"https://github.com/{self.args.repository}",
+            "targets": {"target": distribution},
+        }
+
+        def download(repository, tag, destination):
+            if destination.suffix == ".json":
+                destination.write_text(json.dumps(manifest))
+            else:
+                destination.write_bytes(b"corrupted")
+
+        with mock.patch.object(assets, "rustfs_configuration", return_value={"RPI_CDN_BASE_URL": ""}), \
+                mock.patch.object(assets, "check_tag_source"), \
+                mock.patch.object(assets, "_download_release_asset", side_effect=download), \
+                mock.patch.object(assets.shutil, "which", return_value=None), \
+                mock.patch.object(assets, "_stdlib_mirror") as upload:
+            with self.assertRaisesRegex(ValueError, "Archive checksum or size"):
+                assets.mirror(self.args)
+            original_url = distribution["url"]
+            for url in (original_url.replace("/pi-rust/", "/wrong/"),
+                        original_url.replace("/package.zip", "/../package.zip"),
+                        original_url.replace("/package.zip", "/package*.zip")):
+                with self.subTest(url=url):
+                    distribution["url"] = url
+                    with self.assertRaisesRegex(ValueError, "Invalid GitHub archive URL"):
+                        assets.mirror(self.args)
+            manifest["source_commit"] = "b" * 40
+            with self.assertRaisesRegex(ValueError, "manifest does not match"):
+                assets.mirror(self.args)
+        upload.assert_not_called()
+
     def test_rustfs_configuration_skips_or_rejects_partial_settings(self):
         self.assertIsNone(assets.rustfs_configuration({}))
         with self.assertRaisesRegex(ValueError, "RPI_RUSTFS_SECRET_KEY"):
@@ -259,8 +353,10 @@ class PrebuiltAssetsTests(unittest.TestCase):
                "RPI_RUSTFS_BUCKET": "releases", "RPI_RUSTFS_ACCESS_KEY": "access",
                "RPI_RUSTFS_SECRET_KEY": "do-not-print"}
         with mock.patch.dict("os.environ", env, clear=True), mock.patch.object(assets.shutil, "which", return_value="aws"), \
-                mock.patch("builtins.print") as printed:
+                mock.patch("builtins.print") as printed, \
+                mock.patch.object(assets, "_download_release_asset") as download:
             assets.mirror(args)
+        download.assert_not_called()
         output = " ".join(str(call) for call in printed.call_args_list)
         self.assertIn("s3://releases/rpi-package/releases/" + self.tag, output)
         self.assertNotIn("do-not-print", output)

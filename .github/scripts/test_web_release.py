@@ -105,6 +105,37 @@ class WebReleaseTests(unittest.TestCase):
                 f"rpi-package/releases/{tag}/{archive.name}",
             )
 
+    def test_web_mirror_retry_does_not_need_local_manifest(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            args = argparse.Namespace(output=directory, tag="rpi-web-v0.1.0", dry_run=False,
+                                      source_ref="a" * 40, repository="pi-rust/rpi-package")
+            archive = root / "rpi-web-standalone-0.1.0-linux-x86_64.tar.gz"
+            archive.write_bytes(b"published Web archive")
+            manifest = {
+                "schema_version": 1, "tag": args.tag, "source_commit": args.source_ref,
+                "repository": f"https://github.com/{args.repository}",
+                "targets": {"target": web.assets.asset(archive, args.repository, args.tag)},
+            }
+            remote = {archive.name: archive.read_bytes(), "rpi-web-release.json": json.dumps(manifest).encode()}
+            archive.unlink()
+            uploaded = []
+
+            def download(repository, tag, destination):
+                destination.write_bytes(remote[destination.name])
+
+            def upload(config, tag, path):
+                self.assertEqual(tag, args.tag)
+                uploaded.append((path.name, path.read_bytes()))
+
+            with mock.patch.object(web.assets, "rustfs_configuration", return_value={"RPI_CDN_BASE_URL": ""}), \
+                    mock.patch.object(web.assets, "check_tag_source"), \
+                    mock.patch.object(web.assets, "_download_release_asset", side_effect=download), \
+                    mock.patch.object(web.assets.shutil, "which", return_value=None), \
+                    mock.patch.object(web.assets, "_stdlib_mirror", side_effect=upload):
+                web.mirror(args)
+            self.assertEqual(uploaded, list(remote.items()))
+
     def test_web_mirror_rejects_wrong_manifest_tag(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

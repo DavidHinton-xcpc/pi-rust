@@ -220,6 +220,8 @@ jobs:
         id: rustfs_mirror
         continue-on-error: true
         env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE_REF: ${{ inputs.source_ref }}
           PACKAGE_RELEASES: ${{ inputs.package_releases }}
           RPI_RUSTFS_ENDPOINT: ${{ secrets.RPI_RUSTFS_ENDPOINT }}
           RPI_RUSTFS_BUCKET: ${{ secrets.RPI_RUSTFS_BUCKET }}
@@ -228,6 +230,7 @@ jobs:
           RPI_CDN_BASE_URL: ${{ secrets.RPI_CDN_BASE_URL }}
         run: |
           python .github/scripts/prebuilt-assets.py mirror \
+            --repository "$GITHUB_REPOSITORY" --source-ref "$SOURCE_REF" \
             --bundle-tag unused --tags "$PACKAGE_RELEASES"
       - name: Report RustFS mirror failure
         if: steps.rustfs_mirror.outcome == 'failure'

@@ -230,6 +230,11 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: ${{ needs.source.outputs.revision }}
+      # An existing tag may predate the current mirror retry logic.
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          path: .release-tools
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
@@ -258,6 +263,8 @@ jobs:
         id: rustfs_mirror
         continue-on-error: true
         env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE_REF: ${{ needs.source.outputs.revision }}
           PACKAGE_RELEASES: ${{ inputs.package_releases }}
           BUNDLE_TAG: ${{ needs.source.outputs.bundle_tag }}
           RPI_RUSTFS_ENDPOINT: ${{ secrets.RPI_RUSTFS_ENDPOINT }}
@@ -266,7 +273,8 @@ jobs:
           RPI_RUSTFS_SECRET_KEY: ${{ secrets.RPI_RUSTFS_SECRET_KEY }}
           RPI_CDN_BASE_URL: ${{ secrets.RPI_CDN_BASE_URL }}
         run: |
-          python .github/scripts/prebuilt-assets.py mirror \
+          python .release-tools/.github/scripts/prebuilt-assets.py mirror \
+            --repository "$GITHUB_REPOSITORY" --source-ref "$SOURCE_REF" \
             --bundle-tag "$BUNDLE_TAG" --tags "$PACKAGE_RELEASES"
       - name: Report RustFS mirror failure
         if: steps.rustfs_mirror.outcome == 'failure'

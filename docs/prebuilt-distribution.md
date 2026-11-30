@@ -256,7 +256,15 @@ rpi-package/releases/<package-tag>/rpi-extension.json
 rpi-package/releases/<package-tag>/<archive>
 rpi-package/releases/<bundle-tag>/rpi-packages.json
 rpi-package/releases/<bundle-tag>/<archive>
+rpi-package/releases/<web-tag>/rpi-web-release.json
+rpi-package/releases/<web-tag>/<archive>
 ```
+
+The workflow reads each discovery manifest from its GitHub Release. It reuses a
+local archive only when the size and SHA-256 match the published manifest, and
+otherwise downloads and verifies the attached release asset. The workflow copies
+the original manifest after its archives. Rerunning a release can therefore fill
+in missing CDN objects even when the rebuilt archives differ.
 
 The mirror is skipped when no RustFS settings are present. A partial
 configuration fails clearly rather than silently publishing an incomplete

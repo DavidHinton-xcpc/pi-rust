@@ -212,6 +212,11 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: ${{ inputs.source_ref }}
+      # An existing tag may predate the current mirror retry logic.
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          path: .release-tools
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
@@ -250,6 +255,8 @@ jobs:
         id: rustfs_mirror
         continue-on-error: true
         env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE_REF: ${{ inputs.source_ref }}
           RELEASE_TAG: ${{ inputs.tag }}
           RPI_RUSTFS_ENDPOINT: ${{ secrets.RPI_RUSTFS_ENDPOINT }}
           RPI_RUSTFS_BUCKET: ${{ secrets.RPI_RUSTFS_BUCKET }}
@@ -257,9 +264,11 @@ jobs:
           RPI_RUSTFS_SECRET_KEY: ${{ secrets.RPI_RUSTFS_SECRET_KEY }}
           RPI_CDN_BASE_URL: ${{ secrets.RPI_CDN_BASE_URL }}
         run: |
-          python .github/scripts/web-release.py mirror \
+          python .release-tools/.github/scripts/web-release.py mirror \
+            --repository "$GITHUB_REPOSITORY" --source-ref "$SOURCE_REF" \
             --tag "$RELEASE_TAG" --output dist/web-release
-          python .github/scripts/prebuilt-assets.py mirror \
+          python .release-tools/.github/scripts/prebuilt-assets.py mirror \
+            --repository "$GITHUB_REPOSITORY" --source-ref "$SOURCE_REF" \
             --tags "[\"$RELEASE_TAG\"]" --packages-only --output dist/web-extension
       - name: Report RustFS mirror failure
         if: steps.rustfs_mirror.outcome == 'failure'
