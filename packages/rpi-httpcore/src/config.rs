@@ -45,7 +45,7 @@ pub struct AppConfig {
     /// Optional idle timeout for live native hosts, in seconds. `None` keeps
     /// the legacy behavior and retains live hosts until explicit close.
     pub session_timeout_seconds: Option<u64>,
-    /// Maximum number of concurrent API owner operations.
+    /// Positive maximum number of concurrent API owner operations.
     pub admission_limit: u32,
 }
 

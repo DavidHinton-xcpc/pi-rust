@@ -97,6 +97,12 @@ async fn serve_with_native(
     area: Option<&str>,
     socket: Option<std::path::PathBuf>,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    let admission = Admission::new(config.admission_limit).map_err(|_| {
+        std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "HTTP admission limit must be a positive number",
+        )
+    })?;
     let requested = SocketAddr::new(config.bind.parse()?, config.port);
     let listener = tokio::net::TcpListener::bind(requested)
         .await
@@ -144,8 +150,7 @@ async fn serve_with_native(
     let state = AppState {
         backend,
         security: security.clone(),
-        admission: Admission::new(config.admission_limit)
-            .expect("the configured HTTP admission limit must be non-zero"),
+        admission,
         shutdown: receiver,
         service_name: config.service_name,
         service_version: config.service_version,
@@ -543,6 +548,30 @@ done
         }
         assert!(optional_json::<ForkRequest>(b"").is_ok());
         assert!(optional_json::<ForkRequest>(br#"{"entryId":42}"#).is_err());
+    }
+
+    #[tokio::test]
+    async fn standalone_listener_reports_invalid_admission_configuration() {
+        let config = crate::config::AppConfig {
+            port: 0,
+            admission_limit: 0,
+            rpi_bin: std::env::temp_dir().join(format!("unused-native-{}", uuid::Uuid::new_v4())),
+            registry: std::env::temp_dir()
+                .join(format!("unused-registry-{}.json", uuid::Uuid::new_v4())),
+            ..Default::default()
+        };
+        let error = super::serve_until(
+            config,
+            axum::Router::new(),
+            |_| panic!("invalid admission configuration reached on_listen"),
+            std::future::pending(),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(
+            error.downcast_ref::<std::io::Error>().unwrap().kind(),
+            std::io::ErrorKind::InvalidInput
+        );
     }
 
     #[tokio::test]
