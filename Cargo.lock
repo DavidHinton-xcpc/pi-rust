@@ -3036,6 +3036,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "rpi-stdio"
+version = "0.1.0"
+dependencies = [
+ "rustix",
+ "tokio",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "rpi-subagents"
 version = "0.1.20"
 dependencies = [
