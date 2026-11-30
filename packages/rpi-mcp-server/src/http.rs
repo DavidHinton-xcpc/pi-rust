@@ -4,7 +4,7 @@
 //! Each request carries its own reply channel. The session channel carries
 //! resource updates for standalone GET readers.
 
-use crate::protocol::{serve_frames, Frame, IncomingFrame, ReplySink, MAX_FRAME};
+use crate::protocol::{serve_frames, Frame, ReplySink, MAX_FRAME};
 use crate::{McpServer, ServerOptions};
 use axum::{
     body::{Body, Bytes},
@@ -292,7 +292,7 @@ impl StreamRegistry {
 impl HttpSession {
     async fn spawn(server: McpServer) -> Arc<Self> {
         let server = Arc::new(server);
-        let (inbound, mut inbound_rx) = mpsc::channel(64);
+        let (inbound, inbound_rx) = mpsc::channel(64);
         let (updates, receiver) = broadcast::channel(OUTBOUND_BUFFER);
         let (stop, stop_rx) = watch::channel(false);
         let notifications = ReplySink::Stream(updates.clone());
@@ -302,16 +302,7 @@ impl HttpSession {
             Arc::clone(&notification_log),
             stop.subscribe(),
         );
-        let task = tokio::spawn(async move {
-            let poll = move || {
-                Ok(match inbound_rx.try_recv() {
-                    Ok(frame) => IncomingFrame::Line(frame),
-                    Err(mpsc::error::TryRecvError::Empty) => IncomingFrame::Pending,
-                    Err(mpsc::error::TryRecvError::Disconnected) => IncomingFrame::Eof,
-                })
-            };
-            serve_frames(server, poll, stop_rx, notifications).await;
-        });
+        let task = tokio::spawn(serve_frames(server, inbound_rx, stop_rx, notifications));
         Arc::new(Self {
             id: uuid::Uuid::new_v4().to_string(),
             inbound,
@@ -1405,6 +1396,30 @@ mod tests {
             max_sessions: 2,
             occupied: Arc::new(AtomicUsize::new(0)),
         }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn http_frames_wake_the_dispatcher_without_a_timer() {
+        let mut state = state(None, &[]);
+        state.factory = Arc::new(|| {
+            Box::pin(async {
+                let (stdin, _peer) = tokio::io::duplex(4096);
+                let (host, _events) = rpi_extcore::host::HostSession::test_connection(stdin, 4);
+                Ok(McpServer::from_session(host))
+            })
+        });
+        let session = state.create().await.unwrap();
+        let headers = headers(&[("mcp-session-id", &session.id)]);
+        let ping = Bytes::from_static(br#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#);
+        let warm = handle_post(State(state.clone()), headers.clone(), ping.clone()).await;
+        assert_eq!(warm.status(), StatusCode::OK);
+
+        let start = Instant::now();
+        let response = handle_post(State(state.clone()), headers, ping).await;
+        let elapsed = start.elapsed();
+        state.shutdown_all().await;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(elapsed, Duration::ZERO, "queued input waited {elapsed:?}");
     }
 
     #[tokio::test]

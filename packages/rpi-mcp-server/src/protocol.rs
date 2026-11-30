@@ -4,6 +4,7 @@
 //! stderr. `tools/call` runs in its own task so a `notifications/cancelled`
 //! frame can still be read and forwarded to the native run while it is active.
 
+use futures_util::{stream, Stream, StreamExt};
 use rpi_extcore::host::{HostSession, SessionOptions};
 use rpi_extcore::process::resolve_rpi_executable;
 use rpi_extcore::run::{PromptRun, RunOutcome};
@@ -844,16 +845,10 @@ impl Frame {
     }
 }
 
-pub(crate) enum IncomingFrame {
-    Line(Frame),
-    Pending,
-    Eof,
-}
-
 /// Serve stdio with one serialized JSON-RPC frame per line.
 pub async fn serve<W, F>(
     server: Arc<McpServer>,
-    mut poll: F,
+    poll: F,
     pending: Option<String>,
     mut stop: watch::Receiver<bool>,
     out: W,
@@ -865,20 +860,20 @@ where
     let (sender, receiver) = mpsc::channel(OUTPUT_QUEUE);
     let (input_eof, eof_rx) = watch::channel(false);
     let mut writer = tokio::spawn(writer_task(out, receiver, eof_rx));
-    let mut poll = move || {
-        Ok(match poll()? {
-            InputLine::Line(line) => IncomingFrame::Line(Frame::stdio(line)),
-            InputLine::Pending => IncomingFrame::Pending,
-            InputLine::Eof => IncomingFrame::Eof,
-        })
-    };
+    let input = stream::unfold((poll, pending), |(mut poll, mut pending)| async move {
+        let frame = next_stdio_frame(&mut pending, &mut poll)
+            .await
+            .transpose()?;
+        Some((frame, (poll, pending)))
+    });
+    futures_util::pin_mut!(input);
     let stdio = ReplySink::Stdio(sender.clone());
     let mut calls = JoinSet::new();
     let input_end = tokio::select! {
         biased;
         _ = stopped(&mut stop) => InputEnd::Stopped,
         _ = sender.closed() => InputEnd::Failed,
-        end = dispatch_input(&server, &stdio, &mut calls, &mut poll, pending) => end,
+        end = dispatch_input(&server, &stdio, &mut calls, &mut input) => end,
     };
     let mut code = i32::from(input_end == InputEnd::Failed);
     let mut drain_output = input_end == InputEnd::Eof;
@@ -932,19 +927,22 @@ where
 }
 
 /// Dispatch frames supplied by a channel transport.
-pub(crate) async fn serve_frames<F>(
+pub(crate) async fn serve_frames(
     server: Arc<McpServer>,
-    mut poll: F,
+    inbound: mpsc::Receiver<Frame>,
     mut stop: watch::Receiver<bool>,
     session_out: ReplySink,
-) where
-    F: FnMut() -> std::io::Result<IncomingFrame>,
-{
+) {
+    let input = stream::unfold(inbound, |mut inbound| async move {
+        let frame = inbound.recv().await?;
+        Some((Ok(frame), inbound))
+    });
+    futures_util::pin_mut!(input);
     let mut calls = JoinSet::new();
     tokio::select! {
         biased;
         _ = stopped(&mut stop) => {}
-        _ = dispatch_input(&server, &session_out, &mut calls, &mut poll, None) => {}
+        _ = dispatch_input(&server, &session_out, &mut calls, &mut input) => {}
     }
     close_dispatcher(&server, &mut calls).await;
 }
@@ -966,26 +964,22 @@ async fn stopped(stop: &mut watch::Receiver<bool>) {
     let _ = stop.wait_for(|stopped| *stopped).await;
 }
 
-async fn dispatch_input<F>(
+async fn dispatch_input(
     server: &Arc<McpServer>,
     session_out: &ReplySink,
     calls: &mut JoinSet<()>,
-    poll: &mut F,
-    mut pending: Option<String>,
-) -> InputEnd
-where
-    F: FnMut() -> std::io::Result<IncomingFrame>,
-{
+    input: &mut (impl Stream<Item = std::io::Result<Frame>> + Unpin),
+) -> InputEnd {
     let permits = Arc::new(Semaphore::new(MAX_CONCURRENT_CALLS));
     loop {
         while calls.try_join_next().is_some() {}
         let Frame {
             text: line,
             reply_to,
-        } = match next_line(&mut pending, poll).await {
-            Ok(Some(line)) => line,
-            Ok(None) => return InputEnd::Eof,
-            Err(error) => {
+        } = match input.next().await {
+            Some(Ok(frame)) => frame,
+            None => return InputEnd::Eof,
+            Some(Err(error)) => {
                 eprintln!("[rpi-mcp] stdin error: {error}");
                 return InputEnd::Failed;
             }
@@ -1121,18 +1115,21 @@ async fn send(out: &ReplySink, value: Value) -> Result<(), ()> {
     Ok(())
 }
 
-async fn next_line<F>(pending: &mut Option<String>, poll: &mut F) -> std::io::Result<Option<Frame>>
+async fn next_stdio_frame<F>(
+    pending: &mut Option<String>,
+    poll: &mut F,
+) -> std::io::Result<Option<Frame>>
 where
-    F: FnMut() -> std::io::Result<IncomingFrame>,
+    F: FnMut() -> std::io::Result<InputLine>,
 {
     loop {
         if let Some(line) = pending.take() {
             return Ok(Some(Frame::stdio(line)));
         }
         match poll()? {
-            IncomingFrame::Line(frame) => return Ok(Some(frame)),
-            IncomingFrame::Eof => return Ok(None),
-            IncomingFrame::Pending => tokio::time::sleep(Duration::from_millis(5)).await,
+            InputLine::Line(line) => return Ok(Some(Frame::stdio(line))),
+            InputLine::Eof => return Ok(None),
+            InputLine::Pending => tokio::time::sleep(Duration::from_millis(5)).await,
         }
     }
 }
