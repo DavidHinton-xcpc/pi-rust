@@ -1092,6 +1092,14 @@ It checks consecutive prompts, a real tool execution followed by another reply,
 and native cancellation followed by another prompt. All model traffic stays
 inside the local fixture server.
 
+A client that closes stdin can continue reading replies. If stdout makes no
+progress for two seconds after EOF, the whole connection closes and any partial
+frame is abandoned. Closing a session still gives its prompt up to 30 seconds to
+settle. After forcing native cleanup, the adapter gives the prompt task up to
+two more seconds to finish writing before closing an unresponsive connection.
+Both the standalone bridge and the embedded extension use cancellable pipe
+writes on Unix and Windows.
+
 ## Manual smoke test
 ```powershell
 $ext = "target\debug"   # dir containing rpi_acp.dll / librpi_acp.so

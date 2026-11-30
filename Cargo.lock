@@ -2580,6 +2580,7 @@ version = "0.2.23"
 dependencies = [
  "rpi-extcore",
  "rpi-plugin-sdk",
+ "rpi-stdio",
  "serde",
  "serde_json",
  "tokio",

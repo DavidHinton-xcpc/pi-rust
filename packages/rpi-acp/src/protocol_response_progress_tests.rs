@@ -435,3 +435,116 @@ async fn dispatcher_stop_closes_writer_while_owned_lifecycle_is_pending() {
     assert_eq!(exit, 0);
     assert!(polls.get() > 0);
 }
+
+#[tokio::test(start_paused = true)]
+async fn disconnect_after_partial_response_retires_the_writer() {
+    use tokio::io::AsyncReadExt;
+
+    let (out, mut peer) = tokio::io::duplex(1);
+    let writer = Arc::new(Writer::with_output(out));
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let (_stop_tx, stop) = watch::channel(false);
+    let server = run_connection(
+        stop,
+        || poll(&mut rx),
+        None,
+        writer.clone(),
+        Err("unused".into()),
+    );
+    let client = async {
+        tx.send(request(1, "initialize", json!({"protocolVersion":1})))
+            .unwrap();
+        assert_eq!(peer.read_u8().await.unwrap(), b'{');
+        drop(tx);
+    };
+    assert_eq!(
+        tokio::time::timeout(Duration::from_secs(5), async {
+            tokio::join!(server, client).0
+        })
+        .await
+        .expect("blocked response must not outlive EOF"),
+        0,
+    );
+    assert!(writer.closed.load(Ordering::Acquire));
+    drop(peer);
+}
+
+#[tokio::test(start_paused = true)]
+async fn disconnect_preserves_a_reading_half_closed_client() {
+    let (out, peer) = tokio::io::duplex(1);
+    let writer = Arc::new(Writer::with_output(out));
+    let mut lines = BufReader::new(peer).lines();
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let (_stop_tx, stop) = watch::channel(false);
+    tx.send(request(1, "initialize", json!({"protocolVersion":1})))
+        .unwrap();
+    tx.send(request(2, "fixture/not-implemented", json!({})))
+        .unwrap();
+    drop(tx);
+    let server = run_connection(stop, || poll(&mut rx), None, writer, Err("unused".into()));
+    let client = async {
+        assert!(until_id(&mut lines, 1).await["result"].is_object());
+        assert_eq!(until_id(&mut lines, 2).await["error"]["code"], -32601);
+    };
+    assert_eq!(tokio::join!(server, client).0, 0);
+}
+
+#[tokio::test(start_paused = true)]
+async fn disconnect_cleanup_bounds_an_unread_prompt_response_after_forced_close() {
+    use tokio::io::AsyncReadExt;
+
+    let (native_out, _native_peer) = tokio::io::duplex(1);
+    let (host, _events) = HostSession::test_connection(native_out, 8);
+    let session = Session::attach_for_test(host).await.unwrap();
+    let (out, mut peer) = tokio::io::duplex(1);
+    let writer = Arc::new(Writer::with_output(out));
+    let blocked = tokio::spawn({
+        let writer = writer.clone();
+        async move {
+            writer
+                .respond(&json!(1), json!({"stopReason":"cancelled"}))
+                .await
+        }
+    });
+    assert_eq!(peer.read_u8().await.unwrap(), b'{');
+    let start = tokio::time::Instant::now();
+    tokio::time::timeout(
+        PROMPT_CLOSE_GRACE + OUTPUT_DRAIN_GRACE + Duration::from_secs(1),
+        wait_prompt_handle(&session, blocked, &writer),
+    )
+    .await
+    .expect("a blocked task must not outlive forced close");
+    assert_eq!(start.elapsed(), PROMPT_CLOSE_GRACE + OUTPUT_DRAIN_GRACE);
+    assert!(writer.closed.load(Ordering::Acquire));
+    drop(peer);
+}
+
+#[tokio::test(start_paused = true)]
+async fn disconnect_drains_a_slow_reader_while_writes_keep_progressing() {
+    use tokio::io::AsyncReadExt;
+
+    let (out, mut peer) = tokio::io::duplex(16);
+    let writer = Writer::with_output(out);
+    writer.input_eof.send_replace(true);
+    let frame = json!({"value":"abcdefghijklmnopqrstuvwxyz"});
+    let expected = format!("{frame}\n");
+    let client = async {
+        let mut received = Vec::new();
+        while received.len() < expected.len() {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            let mut chunk = [0; 16];
+            let count = peer.read(&mut chunk).await.unwrap();
+            assert!(count > 0);
+            received.extend_from_slice(&chunk[..count]);
+        }
+        assert_eq!(received, expected.as_bytes());
+    };
+    let start = tokio::time::Instant::now();
+    let (wrote, ()) = tokio::time::timeout(Duration::from_secs(5), async {
+        tokio::join!(writer.write(&frame), client)
+    })
+    .await
+    .unwrap();
+    wrote.unwrap();
+    assert!(start.elapsed() > OUTPUT_DRAIN_GRACE);
+}
