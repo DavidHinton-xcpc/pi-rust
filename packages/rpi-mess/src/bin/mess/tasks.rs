@@ -10,6 +10,22 @@ use rusqlite::{params, Connection, OptionalExtension, Row, TransactionBehavior};
 use uuid::Uuid;
 
 const LEASE_SECONDS: i64 = 180;
+const TASK_LIST_SQL: &str =
+    "SELECT t.seq, t.state, t.last_event_seq, substr(m.text, 1, 160), a.id, a.name, a.kind
+     FROM room_tasks t JOIN messages m ON m.room=t.room AND m.seq=t.seq
+     JOIN members a ON a.id=t.assignee
+     WHERE t.room=?1 AND t.seq <= ?2
+     ORDER BY t.seq DESC LIMIT ?3";
+// Each ordered subquery can seek into the queue index for its own state.
+const NEXT_TASK_SQL: &str = "SELECT MIN(seq) FROM (
+         SELECT (SELECT seq FROM room_tasks
+                 WHERE room=?1 AND assignee=?2 AND state='queued'
+                 ORDER BY seq LIMIT 1) AS seq
+         UNION ALL
+         SELECT (SELECT seq FROM room_tasks
+                 WHERE room=?1 AND assignee=?2 AND state='running' AND lease_until<=?3
+                 ORDER BY seq LIMIT 1)
+     )";
 
 pub(super) fn state_column(row: &Row<'_>, index: usize) -> rusqlite::Result<TaskState> {
     match row.get_ref(index)?.as_str()? {
@@ -100,26 +116,21 @@ impl Store {
                 "before must be positive and limit must be between 1 and 50",
             ));
         }
+        // Use an inclusive bound so the first page can include the highest i64 sequence.
+        let max_seq = query.before.map_or(i64::MAX, |seq| seq - 1);
         let mut conn = self.0.lock().unwrap();
         let tx = conn.transaction()?;
         authorize(&tx, room, token)?;
-        let mut statement = tx.prepare(
-            "SELECT t.seq, t.state, t.last_event_seq, substr(m.text, 1, 160), a.id, a.name, a.kind
-             FROM room_tasks t JOIN messages m ON m.room=t.room AND m.seq=t.seq
-             JOIN members a ON a.id=t.assignee
-             WHERE t.room=?1 AND (?2 IS NULL OR t.seq < ?2)
-             ORDER BY t.seq DESC LIMIT ?3",
-        )?;
-        let rows =
-            statement.query_map(params![room.to_string(), query.before, limit + 1], |row| {
-                Ok(TaskSummary {
-                    seq: row.get(0)?,
-                    state: state_column(row, 1)?,
-                    last_event_seq: row.get(2)?,
-                    preview: row.get(3)?,
-                    assignee: member_columns(row, 4)?,
-                })
-            })?;
+        let mut statement = tx.prepare(TASK_LIST_SQL)?;
+        let rows = statement.query_map(params![room.to_string(), max_seq, limit + 1], |row| {
+            Ok(TaskSummary {
+                seq: row.get(0)?,
+                state: state_column(row, 1)?,
+                last_event_seq: row.get(2)?,
+                preview: row.get(3)?,
+                assignee: member_columns(row, 4)?,
+            })
+        })?;
         let mut tasks = rows.collect::<Result<Vec<_>, _>>()?;
         let next_before = if tasks.len() > limit as usize {
             tasks.pop();
@@ -213,13 +224,9 @@ impl Store {
         if active {
             return Ok(None);
         }
-        let task = tx.query_row(
-            "SELECT seq FROM room_tasks
-             WHERE room=?1 AND assignee=?2 AND (state='queued' OR (state='running' AND lease_until <= ?3))
-             ORDER BY seq LIMIT 1",
-            params![room, agent_id, current],
-            |row| row.get::<_, i64>(0),
-        ).optional()?;
+        let task = tx.query_row(NEXT_TASK_SQL, params![room, agent_id, current], |row| {
+            row.get::<_, Option<i64>>(0)
+        })?;
         let Some(task) = task else {
             return Ok(None);
         };
@@ -286,5 +293,83 @@ impl Store {
         record_revision(&tx)?;
         tx.commit()?;
         Ok(Some(finished))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rusqlite::StatementStatus;
+    use std::path::Path;
+
+    fn store_with_task_history() -> Store {
+        let store = Store::open(Path::new(":memory:")).unwrap();
+        store
+            .0
+            .lock()
+            .unwrap()
+            .execute_batch(
+                "INSERT INTO rooms VALUES ('room', 'Room');
+             INSERT INTO members VALUES ('agent', 'room', 'Agent', 1, X'00', 0);
+             WITH RECURSIVE history(seq) AS (
+                 VALUES (1) UNION ALL SELECT seq + 1 FROM history WHERE seq < 10000
+             )
+             INSERT INTO messages(room, seq, id, sender, text, sent_at)
+             SELECT 'room', seq, 'message-' || seq, 'agent', 'Task', 1 FROM history;
+             INSERT INTO room_tasks(room, seq, assignee, state, last_event_seq)
+             SELECT room, seq, sender, 'queued', seq FROM messages;",
+            )
+            .unwrap();
+        store
+    }
+
+    #[test]
+    fn task_list_seeks_to_the_cursor_without_scanning_newer_tasks() {
+        let store = store_with_task_history();
+        let conn = store.0.lock().unwrap();
+        let mut statement = conn.prepare(TASK_LIST_SQL).unwrap();
+        let seqs: Vec<i64> = statement
+            .query_map(params!["room", 3, 2], |row| row.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert_eq!(seqs, [3, 2]);
+        // The query should visit a page of rows, independently of the 9,997 newer tasks.
+        let steps = statement.get_status(StatementStatus::VmStep);
+        assert!(steps < 1_000, "query ran {steps} SQLite instructions");
+    }
+
+    #[test]
+    fn task_claim_skips_settled_history_and_preserves_sequence_order() {
+        let store = store_with_task_history();
+        let conn = store.0.lock().unwrap();
+        conn.execute("UPDATE room_tasks SET state='completed'", [])
+            .unwrap();
+        let mut statement = conn.prepare(NEXT_TASK_SQL).unwrap();
+        let next = |statement: &mut rusqlite::Statement<'_>| {
+            statement
+                .query_row(params!["room", "agent", 5], |row| {
+                    row.get::<_, Option<i64>>(0)
+                })
+                .unwrap()
+        };
+        assert_eq!(next(&mut statement), None);
+        let steps = statement.get_status(StatementStatus::VmStep);
+        assert!(steps < 1_000, "empty queue ran {steps} SQLite instructions");
+
+        conn.execute(
+            "UPDATE room_tasks SET state='queued' WHERE seq IN (9997, 9999)",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "UPDATE room_tasks SET state='running', lease_until=5 WHERE seq=9998",
+            [],
+        )
+        .unwrap();
+        assert_eq!(next(&mut statement), Some(9997));
+        conn.execute("UPDATE room_tasks SET state='completed' WHERE seq=9997", [])
+            .unwrap();
+        assert_eq!(next(&mut statement), Some(9998));
     }
 }

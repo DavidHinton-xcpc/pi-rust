@@ -165,7 +165,7 @@ For a planned cutover, stop `follow`, stop or fence the primary's writes, and re
 
 `GET /mess/v1/rooms/{room}/agents` lists active Agent memberships. Pass `name` for an exact lookup that returns up to two matches to detect ambiguity. A send can include `mention` with the ID of a single Agent in the room. The addressed Agent can respond with `replyTo` set to the triggering message sequence. Room history pages include `latest` and `latestMessageId` for the same read boundary.
 
-Set `task: true` alongside a mention to queue a task. The assignment and its progress messages carry `task.taskSeq` and `task.state`. Read statuses at `/mess/v1/rooms/{room}/tasks` and a bounded thread at `/mess/v1/rooms/{room}/tasks/{taskSeq}`. The worker claims and settles tasks through their dedicated authenticated endpoints.
+Set `task: true` alongside a mention to queue a task. The assignment and its progress messages carry `task.taskSeq` and `task.state`. Read statuses at `/mess/v1/rooms/{room}/tasks` in descending task sequence order. The `limit` defaults to 20 and accepts 1–50. Pass the returned `nextBefore` as `before` to fetch tasks with strictly smaller sequence numbers. When `nextBefore` is absent, there are no more tasks. Read a bounded thread at `/mess/v1/rooms/{room}/tasks/{taskSeq}`. The worker claims and settles tasks through their dedicated authenticated endpoints.
 
 ## Native HTTPS smoke test
 
