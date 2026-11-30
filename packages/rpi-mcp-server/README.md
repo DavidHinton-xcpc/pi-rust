@@ -65,12 +65,13 @@ trusted proxy or keep it on loopback.
 Every SSE frame carries `id: <stream>:<seq>`. If the connection drops mid-prompt,
 re-send the request with `Last-Event-ID: <stream>:<seq>` (the last event you
 received): the server replays the retained events after that point and continues
-live, without re-executing the prompt. Retained per stream: 512 events or
-8 MiB, whichever is reached first; 16 streams per session. An unknown stream, or one whose events already expired, is
-`404` — re-read `rpi://session/transcript` instead of guessing. A resumed POST
-ignores its body, so a reconnect can never start a second run. A client that
-falls more than the retained window behind (for example a paused reader) is
-disconnected instead of being silently fed a stream with holes.
+live, without re-executing the prompt. Each stream retains at most 512 events
+and 8 MiB of encoded JSON payloads, with up to 16 retained POST streams per
+session. An individual event larger than the byte budget creates a gap and
+disconnects SSE readers that need that event. An unknown stream or a cursor
+that crosses an expired event returns `404`; re-read `rpi://session/transcript`
+to recover. A resumed POST ignores its body, so a reconnect can never
+start a second run.
 
 `/mcp/ws` is a convenience channel for our own clients (one bidirectional socket
 on the same native session), not something an MCP client can use. It shares the
