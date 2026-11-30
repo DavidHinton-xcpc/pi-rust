@@ -116,25 +116,27 @@ async fn serve_with_native(
         session_dir: config.session_dir.clone(),
         registry: config.registry.clone(),
     };
-    let backend = match socket {
-        Some(socket) => Service::with_local_host_socket(backend_config, socket).await?,
-        None => Service::new(backend_config)?,
-    };
-    if let Some(area) = area {
-        backend
-            .attach_host_area(area)
-            .await
-            .map_err(std::io::Error::other)?;
-    }
-    // Warm the cached native host version so the first `/api/v1/capabilities`
-    // request does not pay for the probe. It is best-effort: a host that cannot
-    // report a version just leaves the field out.
-    tokio::spawn({
-        let backend = backend.clone();
-        async move {
-            let _ = backend.host_version().await;
+    let prepare_backend = async {
+        let backend = match socket {
+            Some(socket) => Service::with_local_host_socket(backend_config, socket).await?,
+            None => Service::new(backend_config)?,
+        };
+        if let Some(area) = area {
+            backend
+                .attach_host_area(area)
+                .await
+                .map_err(std::io::Error::other)?;
         }
-    });
+        Ok::<_, Box<dyn std::error::Error + Send + Sync>>(backend)
+    };
+    tokio::pin!(stop);
+    // The native owner retains process cleanup when its startup wait is
+    // dropped. Observe stop before announcing a listening service.
+    let backend = tokio::select! {
+        biased;
+        _ = &mut stop => return Ok(()),
+        prepared = prepare_backend => prepared?,
+    };
     let hosts = allowed_hosts(&config);
     let password = configured_password(&config);
     let security = Arc::new(Security::new(hosts.clone(), password.as_deref()));
@@ -149,14 +151,6 @@ async fn serve_with_native(
         service_version: config.service_version,
         session_idle_timeout_seconds: config.session_timeout_seconds.filter(|s| *s > 0),
     };
-    let idle_reaper = config
-        .session_timeout_seconds
-        .filter(|seconds| *seconds > 0)
-        .map(|seconds| {
-            state
-                .backend
-                .spawn_idle_reaper(Duration::from_secs(seconds))
-        });
     let router = routes(state.clone())
         .merge(frontend)
         .layer(from_fn_with_state(security, crate::security::guard))
@@ -166,7 +160,22 @@ async fn serve_with_native(
         hosts,
         password_enabled: state.security.enabled(),
     });
-    std::io::Write::flush(&mut std::io::stdout())?;
+    if let Err(error) = std::io::Write::flush(&mut std::io::stdout()) {
+        state.backend.shutdown().await;
+        return Err(error.into());
+    }
+    // Warm the cached native version before serving capabilities requests.
+    tokio::spawn({
+        let backend = state.backend.clone();
+        async move {
+            let _ = backend.host_version().await;
+        }
+    });
+    let idle_reaper = state.session_idle_timeout_seconds.map(|seconds| {
+        state
+            .backend
+            .spawn_idle_reaper(Duration::from_secs(seconds))
+    });
     let mut shutdown_receiver = state.shutdown.clone();
     let mut serving = std::future::IntoFuture::into_future(
         axum::serve(listener, router).with_graceful_shutdown(async move {
@@ -573,6 +582,82 @@ done
             assert_eq!(text.matches("id: 5\n").count(), usize::from(has_replay));
             assert_eq!(text.matches("id: 6\n").count(), 1);
         }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn stop_cancels_native_area_startup_before_listening() {
+        use std::os::unix::fs::PermissionsExt;
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::time::Duration;
+
+        let root = std::env::temp_dir().join(format!("rpi-http-startup-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        let executable = root.join("native");
+        std::fs::write(
+            &executable,
+            "#!/bin/sh\nprintf '%s\\n' \"$$\" > started\nexec sleep 60\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let config = crate::config::AppConfig {
+            project: root.clone(),
+            registry: root.join("registry.json"),
+            rpi_bin: executable,
+            port: 0,
+            ..Default::default()
+        };
+        let (stop, stop_requested) = tokio::sync::oneshot::channel();
+        let announced = Arc::new(AtomicBool::new(false));
+        let announcement = announced.clone();
+        let mut server = tokio::spawn(super::serve_until_with_host_area(
+            config,
+            axum::Router::new(),
+            move |_| announcement.store(true, Ordering::Release),
+            async move {
+                let _ = stop_requested.await;
+            },
+            Some("fixture"),
+        ));
+        let pid = tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                if let Ok(pid) = std::fs::read_to_string(root.join("started")) {
+                    if let Ok(pid) = pid.trim().parse::<u32>() {
+                        break pid.to_string();
+                    }
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("fixture native attachment did not start");
+        stop.send(()).unwrap();
+        let exited = tokio::time::timeout(Duration::from_secs(1), &mut server).await;
+        if exited.is_err() {
+            server.abort();
+            let _ = server.await;
+        }
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                let signal = std::process::Command::new("kill")
+                    .args(["-0", &pid])
+                    .output()
+                    .unwrap();
+                if !signal.status.success() {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("startup child outlived the server");
+        std::fs::remove_dir_all(root).unwrap();
+
+        exited
+            .expect("server ignored stop while waiting for native ready")
+            .unwrap()
+            .unwrap();
+        assert!(!announced.load(Ordering::Acquire));
     }
 
     #[tokio::test]

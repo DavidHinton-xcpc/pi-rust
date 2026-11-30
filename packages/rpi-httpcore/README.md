@@ -194,6 +194,10 @@ parity. See the [current qualification](../../docs/codemode-full-parity-matrix.m
 
 ## Embed the API
 
+Listener startup observes its stop signal while connecting to the native Host
+or waiting for an area attachment. A cancelled startup releases the listener
+without calling `on_listen`. The native process owner handles child cleanup.
+
 `rpi_routes(core, &config, shutdown_receiver)` builds the standard API router around an existing `Arc<rpi_extcore::service::Service>`. Supply the actual bound port in the configuration so Host checks use the advertised endpoint. `rpi_routes_with_node_discovery(...)` adds a validated `/.well-known/rpi-node` route inside the same Host/Origin and security middleware. `router(...)` remains a compatibility alias. Generic owners can compose their own routes with `rpi_httpcore::transport::lifecycle_router(...)` without depending on `rpi_extcore::Service`. Rust callers and HTTP clients then observe the same service state.
 
 `serve_until(config, frontend_router, on_listen, stop)` owns a listener and a core
