@@ -60,6 +60,10 @@ preflight response so a browser client can call `POST /mcp` directly. Bearer
 tokens are compared in constant time. There is no TLS and no OAuth: put it behind a
 trusted proxy or keep it on loopback.
 
+If the HTTP reply deadline expires, a JSON POST returns `504`. If the reply
+source closes first, it returns `503`. An open SSE response emits a JSON-RPC
+error for each unanswered request before it ends.
+
 ### Stream resumption
 
 Every SSE frame carries `id: <stream>:<seq>`. If the connection drops mid-prompt,

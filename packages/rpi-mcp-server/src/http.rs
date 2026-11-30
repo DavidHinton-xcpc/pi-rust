@@ -37,6 +37,7 @@ use tokio::{
     io::AsyncWrite,
     net::TcpListener,
     sync::{broadcast, mpsc, watch},
+    time::Instant,
 };
 
 /// Endpoint that carries both client requests and server streams.
@@ -734,6 +735,7 @@ async fn handle_post(State(state): State<AppState>, headers: HeaderMap, body: By
         return StatusCode::ACCEPTED.into_response();
     }
 
+    let deadline = Instant::now() + REQUEST_DEADLINE;
     if wants_stream(&frames, &headers) {
         let stream = StreamState::new();
         session
@@ -741,12 +743,12 @@ async fn handle_post(State(state): State<AppState>, headers: HeaderMap, body: By
             .lock()
             .expect("streams")
             .insert(Arc::clone(&stream));
-        spawn_stream(Arc::clone(&stream), outbound, ids);
+        spawn_stream(Arc::clone(&stream), outbound, ids, deadline);
         return stream_response(&session.id, stream, 0, &state, &headers);
     }
-    let responses = match gather(&mut outbound, ids).await {
+    let responses = match gather(&mut outbound, ids, deadline).await {
         Ok(responses) => responses,
-        Err(error) => return (StatusCode::INTERNAL_SERVER_ERROR, error).into_response(),
+        Err(error) => return with_cors(&state, &headers, error.into_response()),
     };
     let body = match responses.len() {
         0 => Value::Null,
@@ -772,23 +774,38 @@ fn with_cors(state: &AppState, headers: &HeaderMap, mut response: Response) -> R
     response
 }
 
+/// Read one dispatcher frame within the original request's deadline.
+async fn recv_outbound(
+    outbound: &mut broadcast::Receiver<Value>,
+    deadline: Instant,
+) -> Result<Value, HttpError> {
+    match tokio::time::timeout_at(deadline, outbound.recv()).await {
+        Ok(Ok(frame)) => Ok(frame),
+        Ok(Err(broadcast::error::RecvError::Lagged(skipped))) => Err(HttpError::new(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("outbound stream lagged by {skipped} frames"),
+        )),
+        Ok(Err(broadcast::error::RecvError::Closed)) => Err(HttpError::new(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "MCP session closed before all replies arrived",
+        )),
+        Err(_) => Err(HttpError::new(
+            StatusCode::GATEWAY_TIMEOUT,
+            "timed out waiting for MCP replies",
+        )),
+    }
+}
+
 /// Wait for one response per requested id, ignoring unrelated frames.
 async fn gather(
     outbound: &mut broadcast::Receiver<Value>,
     ids: HashSet<Value>,
-) -> Result<Vec<Value>, String> {
+    deadline: Instant,
+) -> Result<Vec<Value>, HttpError> {
     let mut pending = ids;
     let mut responses = Vec::new();
-    let deadline = tokio::time::Instant::now() + REQUEST_DEADLINE;
     while !pending.is_empty() {
-        let frame = match tokio::time::timeout_at(deadline, outbound.recv()).await {
-            Ok(Ok(frame)) => frame,
-            Ok(Err(broadcast::error::RecvError::Lagged(skipped))) => {
-                return Err(format!("outbound stream lagged by {skipped} frames"));
-            }
-            Ok(Err(broadcast::error::RecvError::Closed)) => break,
-            Err(_) => break,
-        };
+        let frame = recv_outbound(outbound, deadline).await?;
         if frame.get("method").is_some() {
             continue;
         }
@@ -807,28 +824,26 @@ fn spawn_stream(
     stream: Arc<StreamState>,
     mut outbound: broadcast::Receiver<Value>,
     ids: HashSet<Value>,
+    deadline: Instant,
 ) {
     tokio::spawn(async move {
         let mut pending = ids;
-        let deadline = tokio::time::Instant::now() + REQUEST_DEADLINE;
         while !pending.is_empty() {
-            let frame = match tokio::time::timeout_at(deadline, outbound.recv()).await {
-                Ok(Ok(frame)) => frame,
-                Ok(Err(broadcast::error::RecvError::Lagged(skipped))) => {
+            let frame = match recv_outbound(&mut outbound, deadline).await {
+                Ok(frame) => frame,
+                Err(HttpError(_, message)) => {
                     for id in pending.drain() {
                         stream.append(json!({
                             "jsonrpc": "2.0",
                             "id": id,
                             "error": {
                                 "code": -32603,
-                                "message": format!("SSE outbound stream lagged by {skipped} frames"),
+                                "message": message,
                             },
                         }));
                     }
                     break;
                 }
-                Ok(Err(broadcast::error::RecvError::Closed)) => break,
-                Err(_) => break,
             };
             if frame.get("method").is_some() {
                 // Progress and other server messages stream as they arrive.
@@ -1585,13 +1600,58 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn incomplete_json_replies_return_an_explicit_error() {
+        let (sender, mut receiver) = broadcast::channel(2);
+        sender.send(json!({"id":1,"result":{}})).unwrap();
+        let ids = HashSet::from([json!(1), json!(2)]);
+        let deadline = Instant::now();
+        let timed_out = gather(&mut receiver, ids, deadline).await.unwrap_err();
+        assert_eq!(timed_out.0, StatusCode::GATEWAY_TIMEOUT);
+
+        let (sender, mut receiver) = broadcast::channel(2);
+        sender.send(json!({"id":1,"result":{}})).unwrap();
+        drop(sender);
+        let ids = HashSet::from([json!(1), json!(2)]);
+        let closed = gather(&mut receiver, ids, deadline).await.unwrap_err();
+        assert_eq!(closed.0, StatusCode::SERVICE_UNAVAILABLE);
+    }
+
+    #[tokio::test]
+    async fn sse_reports_timeout_for_only_the_unanswered_request() {
+        let (sender, receiver) = broadcast::channel(2);
+        sender.send(json!({"id":1,"result":{}})).unwrap();
+        let stream = StreamState::new();
+        let ids = HashSet::from([json!(1), json!("unanswered")]);
+        spawn_stream(stream.clone(), receiver, ids, Instant::now());
+        let response = stream_response("session", stream, 0, &state(None, &[]), &HeaderMap::new());
+        let bytes = axum::body::to_bytes(response.into_body(), 4096)
+            .await
+            .unwrap();
+        let replies: Vec<Value> = std::str::from_utf8(&bytes)
+            .unwrap()
+            .lines()
+            .filter_map(|line| line.strip_prefix("data: "))
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        assert_eq!(replies.len(), 2);
+        assert_eq!(replies[0], json!({"id":1,"result":{}}));
+        assert_eq!(replies[1]["id"], "unanswered");
+        assert_eq!(replies[1]["error"]["code"], -32603);
+    }
+
+    #[tokio::test]
     async fn outbound_lag_errors_preserve_request_id_types() {
         let (sender, receiver) = broadcast::channel(1);
         sender.send(json!({"id":1,"result":{}})).unwrap();
         sender.send(json!({"id":2,"result":{}})).unwrap();
         let stream = StreamState::new();
         let ids = HashSet::from([json!(7), json!("7")]);
-        spawn_stream(stream.clone(), receiver, ids.clone());
+        spawn_stream(
+            stream.clone(),
+            receiver,
+            ids.clone(),
+            Instant::now() + REQUEST_DEADLINE,
+        );
 
         let response = stream_response("session", stream, 0, &state(None, &[]), &HeaderMap::new());
         let bytes = axum::body::to_bytes(response.into_body(), 4096)
