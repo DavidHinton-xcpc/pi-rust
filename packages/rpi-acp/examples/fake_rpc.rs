@@ -18,6 +18,17 @@ fn main() {
         println!("fixture logout stdout pollution");
         std::io::stdout().flush().unwrap();
         let _ = std::io::stdin().read_line(&mut String::new());
+        if let Some(gate) = std::env::var_os("RPI_TEST_LOGOUT_GATE") {
+            let gate = std::path::PathBuf::from(gate);
+            std::fs::write(gate.join(format!("started-{}", std::process::id())), "").unwrap();
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+            while !gate.join("release").is_file() {
+                if std::time::Instant::now() >= deadline {
+                    std::process::exit(1);
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+        }
         std::process::exit(0);
     }
     let argument = |name| {

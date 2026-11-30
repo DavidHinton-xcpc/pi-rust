@@ -1064,7 +1064,7 @@ where
         terminal_writer.close();
     });
     let mut prompt_tasks: HashMap<String, PromptTask> = HashMap::new();
-    let mut logout_tasks: Vec<tokio::task::JoinHandle<()>> = Vec::new();
+    let mut logout_tasks: HashMap<String, tokio::task::JoinHandle<()>> = HashMap::new();
     let mut list_tasks = crate::session_list::ListTasks::new(list_root);
     let mut query_tasks = tool_program_queries::QueryTasks::default();
     let live_tasks = tool_program_live::SubscriptionRegistry::default();
@@ -1124,6 +1124,7 @@ where
         // request. Keeping them briefly makes close/cancel races deterministic,
         // while avoiding an unbounded task map.
         prompt_tasks.retain(|_, task| !task.handle.is_finished());
+        logout_tasks.retain(|_, task| !task.is_finished());
         list_tasks.reap().await;
         query_tasks.reap().await;
         // IDs retain their JSON type: 1 and "1" are separate requests. Check
@@ -1131,6 +1132,7 @@ where
         if let Some(id) = &id {
             let key = request_key(id);
             if prompt_tasks.contains_key(&key)
+                || logout_tasks.contains_key(&key)
                 || list_tasks.contains(&key)
                 || query_tasks.contains(&key)
                 || live_tasks.contains_request(&key).await
@@ -1204,12 +1206,15 @@ where
                     continue;
                 }
                 let writer = writer.clone();
-                logout_tasks.push(tokio::spawn(async move {
-                    match crate::auth::logout_async().await {
-                        Ok(()) => writer.respond(&id, json!({})).await,
-                        Err(error) => writer.respond_error(&id, -32603, &error).await,
-                    }
-                }));
+                logout_tasks.insert(
+                    request_key(&id),
+                    tokio::spawn(async move {
+                        match crate::auth::logout_async().await {
+                            Ok(()) => writer.respond(&id, json!({})).await,
+                            Err(error) => writer.respond_error(&id, -32603, &error).await,
+                        }
+                    }),
+                );
             }
             (Some(id), "session/new") => {
                 let params = match request_params(&params, "session/new") {
@@ -1792,7 +1797,7 @@ where
         watcher.stop(&writer).await;
     }
     stop_all_prompt_tasks(&mut prompt_tasks).await;
-    for task in logout_tasks {
+    for (_, task) in logout_tasks {
         task.abort();
         let _ = task.await;
     }

@@ -22,7 +22,7 @@ import unittest
 
 
 class Bridge:
-    def __init__(self, executable, rpc, store, cwd):
+    def __init__(self, executable, rpc, store, cwd, extra_env=None):
         env = os.environ.copy()
         env.update(
             RPI_BIN=str(rpc),
@@ -30,6 +30,8 @@ class Bridge:
             RPI_ACP_NO_AUTO_REGISTER_ZED="1",
             RPI_ACP_NO_PERMISSION_GATE="1",
         )
+        if extra_env is not None:
+            env.update(extra_env)
         self.process = subprocess.Popen(
             [str(executable)],
             cwd=cwd,
@@ -90,6 +92,46 @@ class Bridge:
 
 
 class ProtocolRegression(unittest.TestCase):
+    def test_pending_logout_reserves_its_typed_request_id(self):
+        with tempfile.TemporaryDirectory(prefix="rpi-acp-logout-") as directory:
+            root = Path(directory)
+            bridge = Bridge(
+                self.bridge, self.rpc, root / "sessions", root,
+                extra_env={"RPI_TEST_LOGOUT_GATE": str(root)},
+            )
+            release = root / "release"
+            request_id = 31
+            logout = {"jsonrpc": "2.0", "id": request_id, "method": "logout", "params": {}}
+            initialize = {"jsonrpc": "2.0", "id": request_id, "method": "initialize",
+                          "params": {"protocolVersion": 1}}
+            try:
+                bridge.send(logout)
+                deadline = time.monotonic() + 5
+                while not list(root.glob("started-*")) and time.monotonic() < deadline:
+                    time.sleep(.01)
+                self.assertEqual(len(list(root.glob("started-*"))), 1)
+
+                bridge.send(logout)
+                bridge.send(initialize)
+                for _ in range(2):
+                    duplicate = bridge.output.get(timeout=5)
+                    self.assertEqual(duplicate["id"], request_id)
+                    self.assertEqual(duplicate.get("error", {}).get("code"), -32600, duplicate)
+
+                bridge.send(dict(initialize, id=str(request_id)))
+                distinct = bridge.output.get(timeout=5)
+                self.assertEqual(distinct["id"], str(request_id))
+                self.assertEqual(distinct.get("result", {}).get("protocolVersion"), 1, distinct)
+
+                release.touch()
+                finished = bridge.output.get(timeout=5)
+                self.assertEqual(finished.get("id"), request_id)
+                self.assertEqual(finished.get("result"), {}, finished)
+                self.assertEqual(len(list(root.glob("started-*"))), 1)
+            finally:
+                release.touch()
+                bridge.close()
+
     def test_envelopes_cancel_close_and_resume(self):
         with tempfile.TemporaryDirectory(prefix="rpi-acp-wire-") as directory:
             root = Path(directory)
