@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.28](https://github.com/pi-rust/rpi-extension/compare/rpi-httpcore-v0.1.27...rpi-httpcore-v0.1.28) - 2026-11-29
+
+### Fixed
+
+- retain the native version probe across request cancellation ([#147](https://github.com/pi-rust/rpi-extension/pull/147))
+- keep project catalog reads fast and accurate ([#146](https://github.com/pi-rust/rpi-extension/pull/146))
+- harden session replay and retirement ([#144](https://github.com/pi-rust/rpi-extension/pull/144))
+
 ## [0.1.27](https://github.com/pi-rust/rpi-extension/compare/rpi-httpcore-v0.1.26...rpi-httpcore-v0.1.27) - 2026-11-28
 
 ### Other

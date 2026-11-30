@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.4](https://github.com/pi-rust/rpi-extension/compare/rpi-mcp-core-v0.1.3...rpi-mcp-core-v0.1.4) - 2026-11-29
+
+### Fixed
+
+- *(mcp)* bound probe cleanup and normalize schema targets ([#140](https://github.com/pi-rust/rpi-extension/pull/140))
+- *(mcp)* complete compact discovery and schema lifecycle ([#139](https://github.com/pi-rust/rpi-extension/pull/139))
+
 ## [0.1.3](https://github.com/pi-rust/rpi-extension/compare/rpi-mcp-core-v0.1.2...rpi-mcp-core-v0.1.3) - 2026-11-28
 
 ### Fixed

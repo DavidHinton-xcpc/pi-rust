@@ -2,6 +2,26 @@
 
 ## [Unreleased]
 
+## [0.1.100](https://github.com/pi-rust/rpi-extension/compare/rpi-web-v0.1.99...rpi-web-v0.1.100) - 2026-11-29
+
+### Added
+
+- *(web)* split runtime settings from session details, fold trace into details ([#143](https://github.com/pi-rust/rpi-extension/pull/143))
+
+### Fixed
+
+- *(web)* archive legacy idle sessions ([#154](https://github.com/pi-rust/rpi-extension/pull/154))
+- *(web)* keep version badges inside narrow sidebar ([#152](https://github.com/pi-rust/rpi-extension/pull/152))
+- *(web)* keep page chrome in mobile browser fullscreen ([#153](https://github.com/pi-rust/rpi-extension/pull/153))
+- recheck session activity before idle retirement ([#148](https://github.com/pi-rust/rpi-extension/pull/148))
+- harden session replay and retirement ([#144](https://github.com/pi-rust/rpi-extension/pull/144))
+- *(web)* keep mobile fullscreen toolbar out of the display cutout ([#142](https://github.com/pi-rust/rpi-extension/pull/142))
+
+### Other
+
+- Fix subagent schema ownership and unlimited-turn display ([#155](https://github.com/pi-rust/rpi-extension/pull/155))
+- Stream delegate text and estimated progress during refresh ([#156](https://github.com/pi-rust/rpi-extension/pull/156))
+
 ## [0.1.99](https://github.com/pi-rust/rpi-extension/compare/rpi-web-v0.1.98...rpi-web-v0.1.99) - 2026-11-28
 
 ### Fixed

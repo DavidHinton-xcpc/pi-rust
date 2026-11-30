@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.20](https://github.com/pi-rust/rpi-extension/compare/rpi-extcore-v0.2.19...rpi-extcore-v0.2.20) - 2026-11-29
+
+### Fixed
+
+- recheck session activity before idle retirement ([#148](https://github.com/pi-rust/rpi-extension/pull/148))
+- retain the native version probe across request cancellation ([#147](https://github.com/pi-rust/rpi-extension/pull/147))
+- keep project catalog reads fast and accurate ([#146](https://github.com/pi-rust/rpi-extension/pull/146))
+- harden session replay and retirement ([#144](https://github.com/pi-rust/rpi-extension/pull/144))
+
 ## [0.2.19](https://github.com/pi-rust/rpi-extension/compare/rpi-extcore-v0.2.18...rpi-extcore-v0.2.19) - 2026-11-28
 
 ### Fixed

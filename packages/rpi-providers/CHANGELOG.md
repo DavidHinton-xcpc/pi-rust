@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+## [0.1.13](https://github.com/pi-rust/rpi-extension/compare/rpi-providers-v0.1.12...rpi-providers-v0.1.13) - 2026-11-29
+
+### Fixed
+
+- harden session replay and retirement ([#144](https://github.com/pi-rust/rpi-extension/pull/144))
+
 ## [0.1.12](https://github.com/pi-rust/rpi-extension/compare/rpi-providers-v0.1.11...rpi-providers-v0.1.12) - 2026-11-27
 
 ### Other

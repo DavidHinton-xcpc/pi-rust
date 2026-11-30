@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.20](https://github.com/pi-rust/rpi-extension/compare/rpi-subagents-v0.1.19...rpi-subagents-v0.1.20) - 2026-11-29
+
+### Other
+
+- Fix subagent schema ownership and unlimited-turn display ([#155](https://github.com/pi-rust/rpi-extension/pull/155))
+- Stream delegate text and estimated progress during refresh ([#156](https://github.com/pi-rust/rpi-extension/pull/156))
+
 ## [0.1.19](https://github.com/pi-rust/rpi-extension/compare/rpi-subagents-v0.1.18...rpi-subagents-v0.1.19) - 2026-11-27
 
 ### Other
