@@ -429,11 +429,12 @@ impl Service {
     /// deliberately separate from `live_session`: internal probes and the
     /// reaper must not keep a session alive just by inspecting it.
     pub async fn touch_session(&self, id: &str) {
-        if self.sessions.read().await.contains_key(id) {
-            self.session_activity
-                .write()
-                .await
-                .insert(id.to_owned(), Instant::now());
+        // Check ownership after waiting for the activity lock. Retirement
+        // removes the host before removing its timestamp.
+        let mut activity = self.session_activity.write().await;
+        let sessions = self.sessions.read().await;
+        if sessions.contains_key(id) {
+            activity.insert(id.to_owned(), Instant::now());
         }
     }
 

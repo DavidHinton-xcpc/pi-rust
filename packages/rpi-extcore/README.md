@@ -144,6 +144,8 @@ is retained. Archived sessions reject open/fork/commands until an explicit
 `archived: false` restore; restoring alone does not start a native process.
 Busy sessions are not interrupted (`session_busy`); missing or unsupported idle
 proof fails closed (`session_idle_unknown`). Metadata is validated before close.
+Monotonic activity belongs to a registered live host. Retirement removes that
+host's activity record after native exit.
 
 `service::delete_session` closes an idle host, then discovers a unique native v4
 history using bounded header-only reads. It acquires the native-compatible stable

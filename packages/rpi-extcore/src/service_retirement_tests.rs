@@ -93,6 +93,38 @@ impl Fixture {
         std::fs::remove_dir_all(self.root).unwrap();
     }
 }
+#[tokio::test]
+async fn late_activity_cannot_restore_a_retired_sessions_timestamp() {
+    let fixture = Fixture::new().await;
+    let (_host, _events, _peer) = fixture.connect().await;
+    let state = &fixture.service;
+    state.touch_session(&fixture.id).await;
+    let mut activity = state.session_activity.write().await;
+    let mut touch = Box::pin(state.touch_session(&fixture.id));
+    assert!(futures_util::poll!(&mut touch).is_pending());
+
+    // Retirement removes the live host and its activity after native exit.
+    // Complete the same bookkeeping while this request waits to refresh it.
+    let mut sessions = tokio::time::timeout(Duration::from_secs(1), state.sessions.write())
+        .await
+        .unwrap();
+    assert!(sessions.remove(&fixture.id).is_some());
+    assert!(activity.remove(&fixture.id).is_some());
+    drop(sessions);
+    drop(activity);
+    touch.await;
+
+    assert!(
+        !state
+            .session_activity
+            .read()
+            .await
+            .contains_key(&fixture.id),
+        "a retired session regained an activity timestamp"
+    );
+    fixture.finish().await;
+}
+
 fn metadata(archived: Option<bool>) -> MetadataRequest {
     MetadataRequest {
         archived,
