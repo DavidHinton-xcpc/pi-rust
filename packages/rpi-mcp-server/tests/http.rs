@@ -846,6 +846,69 @@ mod resumption {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn malformed_resume_cursor_cannot_dispatch_a_prompt() {
+        let commands = Arc::new(Mutex::new(Vec::new()));
+        let sse = start_logged(Arc::clone(&commands)).await;
+        let response = prompt_request(&sse, Some(("last-event-id", "malformed"))).await;
+        let status = response.status();
+        let _ = response.bytes().await.unwrap();
+        let count = commands
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|cmd| cmd["type"] == "prompt")
+            .count();
+        assert_eq!((status.as_u16(), count), (400, 0));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_cursor_after_the_latest_event_is_unknown() {
+        let sse = start().await;
+        let response = prompt_request(&sse, None).await;
+        assert_eq!(response.status(), 200);
+        let mut body = response.text().await.unwrap();
+        let events = parse(&mut body);
+        let (first, _) = events.first().expect("a replayable event");
+        let (stream_id, _) = first.rsplit_once(':').unwrap();
+        let future = format!("{stream_id}:{}", u64::MAX);
+        let replay = prompt_request(&sse, Some(("last-event-id", &future))).await;
+        assert_eq!(replay.status(), 404);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn valid_resume_uses_the_cursor_without_interpreting_the_body() {
+        let commands = Arc::new(Mutex::new(Vec::new()));
+        let sse = start_logged(Arc::clone(&commands)).await;
+        let response = prompt_request(&sse, None).await;
+        assert_eq!(response.status(), 200);
+        let mut initial_body = response.text().await.unwrap();
+        let initial = parse(&mut initial_body);
+        let (first_id, _) = initial.first().expect("a replayable progress event");
+
+        let replay = client()
+            .post(&sse.url)
+            .header("mcp-session-id", &sse.session)
+            .header("last-event-id", first_id)
+            .body("this body would not parse as a request")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(replay.status(), 200);
+        assert_eq!(replay.headers()["content-type"], "text/event-stream");
+        let mut replay_body = replay.text().await.unwrap();
+        assert_eq!(parse(&mut replay_body), initial[1..]);
+        assert_eq!(
+            commands
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|cmd| cmd["type"] == "prompt")
+                .count(),
+            1
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn large_streaming_batch_drains_replies_before_dispatch_finishes() {
         let sse = start().await;
         let mut batch: Vec<Value> = (1..=400)

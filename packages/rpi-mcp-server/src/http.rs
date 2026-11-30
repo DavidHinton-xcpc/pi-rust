@@ -670,10 +670,6 @@ async fn handle_post(State(state): State<AppState>, headers: HeaderMap, body: By
     if let Err(error) = state.check_access(&headers) {
         return error.into_response();
     }
-    let frames = match parse_frames(&body) {
-        Ok(frames) => frames,
-        Err(error) => return error.into_response(),
-    };
     if let Some(version) = header(&headers, "mcp-protocol-version") {
         if !crate::protocol::supports_protocol(version) {
             return (
@@ -684,12 +680,36 @@ async fn handle_post(State(state): State<AppState>, headers: HeaderMap, body: By
         }
     }
 
+    let session_header = header(&headers, "mcp-session-id");
+    // Last-Event-ID selects replay before the request body is interpreted.
+    // A malformed cursor must never fall through to a fresh dispatch.
+    if let Some(raw_cursor) = headers.get("last-event-id") {
+        let Some(resume) = raw_cursor.to_str().ok().and_then(parse_event_id) else {
+            return (StatusCode::BAD_REQUEST, "invalid Last-Event-ID").into_response();
+        };
+        let Some(id) = session_header else {
+            return (
+                StatusCode::BAD_REQUEST,
+                "mcp-session-id is required to resume",
+            )
+                .into_response();
+        };
+        let Some(session) = state.session(id) else {
+            return (StatusCode::NOT_FOUND, "unknown or expired MCP session").into_response();
+        };
+        session.touch();
+        return resume_stream(&session, resume, &state, &headers);
+    }
+
+    let frames = match parse_frames(&body) {
+        Ok(frames) => frames,
+        Err(error) => return error.into_response(),
+    };
     let initializing = frames
         .iter()
         .any(|frame| frame.get("method").and_then(Value::as_str) == Some("initialize"));
-    let session_header = header(&headers, "mcp-session-id").map(str::to_string);
     let session = match session_header {
-        Some(id) if !initializing => match state.session(&id) {
+        Some(id) if !initializing => match state.session(id) {
             Some(session) => session,
             None => {
                 return (StatusCode::NOT_FOUND, "unknown or expired MCP session").into_response()
@@ -723,15 +743,7 @@ async fn handle_post(State(state): State<AppState>, headers: HeaderMap, body: By
         .filter(|frame| is_request(frame))
         .map(|frame| frame["id"].clone())
         .collect();
-    // A resumed POST replays the retained stream and must NOT execute its body:
-    // forwarding first would start a second run and settle the original stream
-    // with a "another tool call is already driving the agent" error.
     let stream_requested = wants_stream(&frames, &headers);
-    if stream_requested {
-        if let Some(resume) = header(&headers, "last-event-id").and_then(parse_event_id) {
-            return resume_stream(&session, resume, &state, &headers);
-        }
-    }
 
     let mut outbound = session.outbound.subscribe();
     let deadline = Instant::now() + REQUEST_DEADLINE;
@@ -913,6 +925,10 @@ fn resume_stream(
     else {
         return (StatusCode::NOT_FOUND, "unknown or expired MCP stream").into_response();
     };
+    let latest = stream.log.lock().expect("stream log").next_seq;
+    if after > latest {
+        return (StatusCode::NOT_FOUND, "unknown MCP event cursor").into_response();
+    }
     if stream.is_gap(after) {
         // The gap is real: resuming would silently drop events.
         return (StatusCode::NOT_FOUND, "MCP stream events have expired").into_response();
