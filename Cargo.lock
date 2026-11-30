@@ -2576,7 +2576,7 @@ dependencies = [
 
 [[package]]
 name = "rpi-acp"
-version = "0.2.23"
+version = "0.2.24"
 dependencies = [
  "rpi-extcore",
  "rpi-plugin-sdk",
@@ -2642,7 +2642,7 @@ dependencies = [
 
 [[package]]
 name = "rpi-background-tasks"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "rpi-plugin-sdk",
  "serde_json",
@@ -2686,7 +2686,7 @@ dependencies = [
 
 [[package]]
 name = "rpi-extcore"
-version = "0.2.20"
+version = "0.2.21"
 dependencies = [
  "base64 0.22.1",
  "fs2",
@@ -2750,7 +2750,7 @@ dependencies = [
 
 [[package]]
 name = "rpi-http"
-version = "0.2.9"
+version = "0.2.10"
 dependencies = [
  "rpi-httpcore",
  "rpi-plugin-sdk",
@@ -2760,7 +2760,7 @@ dependencies = [
 
 [[package]]
 name = "rpi-httpcore"
-version = "0.1.28"
+version = "0.1.29"
 dependencies = [
  "axum",
  "futures-util",
@@ -2838,7 +2838,7 @@ dependencies = [
 
 [[package]]
 name = "rpi-mcp-server"
-version = "0.1.5"
+version = "0.1.6"
 dependencies = [
  "axum",
  "futures-util",
@@ -2855,7 +2855,7 @@ dependencies = [
 
 [[package]]
 name = "rpi-mess"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "async-stream",
  "axum",
@@ -3013,7 +3013,7 @@ dependencies = [
 
 [[package]]
 name = "rpi-run-stats"
-version = "0.1.8"
+version = "0.1.9"
 dependencies = [
  "rpi-plugin-sdk",
  "serde_json",
@@ -3121,7 +3121,7 @@ dependencies = [
 
 [[package]]
 name = "rpi-web"
-version = "0.1.100"
+version = "0.1.101"
 dependencies = [
  "axum",
  "rpi-httpcore",

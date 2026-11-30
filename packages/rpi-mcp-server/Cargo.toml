@@ -1,6 +1,6 @@
 [package]
 name = "rpi-mcp-server"
-version = "0.1.5"
+version = "0.1.6"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
@@ -28,7 +28,7 @@ name = "rpi-mcp-bridge"
 path = "src/main.rs"
 
 [dependencies]
-rpi-extcore = { path = "../rpi-extcore", version = "0.2.20" }
+rpi-extcore = { path = "../rpi-extcore", version = "0.2.21" }
 rpi-plugin-sdk = { workspace = true, features = ["stdio"] }
 rpi-stdio = { path = "../rpi-stdio", version = "0.1.0" }
 serde = { version = "1", features = ["derive"] }
@@ -40,7 +40,7 @@ uuid = { version = "1", features = ["v4"] }
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["test-util"] }
-rpi-extcore = { path = "../rpi-extcore", version = "0.2.20", features = ["test-support"] }
+rpi-extcore = { path = "../rpi-extcore", version = "0.2.21", features = ["test-support"] }
 reqwest = { workspace = true, features = ["json", "stream"] }
 tokio-tungstenite = "0.29"
 

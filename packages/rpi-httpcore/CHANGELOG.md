@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.29](https://github.com/pi-rust/rpi-extension/compare/rpi-httpcore-v0.1.28...rpi-httpcore-v0.1.29) - 2026-11-30
+
+### Fixed
+
+- *(sse)* preserve terminal host state when recovering event gaps ([#227](https://github.com/pi-rust/rpi-extension/pull/227))
+- *(events)* bind transcript cursors to the native host lifetime ([#221](https://github.com/pi-rust/rpi-extension/pull/221))
+- *(sse)* end root event streams after native host closure ([#223](https://github.com/pi-rust/rpi-extension/pull/223))
+- *(snapshot)* reject a replaced native host ([#220](https://github.com/pi-rust/rpi-extension/pull/220))
+- *(events)* avoid resyncing for already replayed events ([#219](https://github.com/pi-rust/rpi-extension/pull/219))
+- *(http)* deliver live events after a stale host cursor ([#210](https://github.com/pi-rust/rpi-extension/pull/210))
+
 ## [0.1.28](https://github.com/pi-rust/rpi-extension/compare/rpi-httpcore-v0.1.27...rpi-httpcore-v0.1.28) - 2026-11-29
 
 ### Fixed

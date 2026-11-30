@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.10](https://github.com/pi-rust/rpi-extension/compare/rpi-http-v0.2.9...rpi-http-v0.2.10) - 2026-11-30
+
+### Other
+
+- updated the following local packages: rpi-httpcore
+
 ## [0.2.9](https://github.com/pi-rust/rpi-extension/compare/rpi-http-v0.2.8...rpi-http-v0.2.9) - 2026-11-29
 
 ### Fixed

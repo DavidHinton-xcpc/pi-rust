@@ -2,6 +2,23 @@
 
 ## [Unreleased]
 
+## [0.1.101](https://github.com/pi-rust/rpi-extension/compare/rpi-web-v0.1.100...rpi-web-v0.1.101) - 2026-11-30
+
+### Fixed
+
+- *(sse)* preserve terminal host state when recovering event gaps ([#227](https://github.com/pi-rust/rpi-extension/pull/227))
+- *(events)* bind transcript cursors to the native host lifetime ([#221](https://github.com/pi-rust/rpi-extension/pull/221))
+- *(sse)* end root event streams after native host closure ([#223](https://github.com/pi-rust/rpi-extension/pull/223))
+- *(web)* bound and reap update inventory commands ([#216](https://github.com/pi-rust/rpi-extension/pull/216))
+- *(web)* keep in-flight update refreshes owned by the service ([#215](https://github.com/pi-rust/rpi-extension/pull/215))
+- *(web)* retry failed update support probes ([#214](https://github.com/pi-rust/rpi-extension/pull/214))
+- *(web)* bind update refreshes to their proxy setting ([#213](https://github.com/pi-rust/rpi-extension/pull/213))
+- *(web)* honor forced update inventory checks ([#209](https://github.com/pi-rust/rpi-extension/pull/209))
+- *(web)* report each session connection error once ([#157](https://github.com/pi-rust/rpi-extension/pull/157))
+- *(web)* add Huawei-only cutout strip in browser fullscreen ([#166](https://github.com/pi-rust/rpi-extension/pull/166))
+- *(web)* restore native mobile fullscreen behaviour from 0.1.85 ([#164](https://github.com/pi-rust/rpi-extension/pull/164))
+- *(web)* paint a black cutout strip in mobile fullscreen ([#162](https://github.com/pi-rust/rpi-extension/pull/162))
+
 ## [0.1.100](https://github.com/pi-rust/rpi-extension/compare/rpi-web-v0.1.99...rpi-web-v0.1.100) - 2026-11-29
 
 ### Added

@@ -7,6 +7,35 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.21](https://github.com/pi-rust/rpi-extension/compare/rpi-extcore-v0.2.20...rpi-extcore-v0.2.21) - 2026-11-30
+
+### Fixed
+
+- *(extcore)* retry failed turn-end saves on shutdown ([#232](https://github.com/pi-rust/rpi-extension/pull/232))
+- *(extcore)* refuse late session publication during shutdown ([#230](https://github.com/pi-rust/rpi-extension/pull/230))
+- *(sse)* preserve terminal host state when recovering event gaps ([#227](https://github.com/pi-rust/rpi-extension/pull/227))
+- *(extcore)* flush pending turn settlements on shutdown ([#225](https://github.com/pi-rust/rpi-extension/pull/225))
+- *(events)* bind transcript cursors to the native host lifetime ([#221](https://github.com/pi-rust/rpi-extension/pull/221))
+- *(sse)* end root event streams after native host closure ([#223](https://github.com/pi-rust/rpi-extension/pull/223))
+- *(extcore)* retain authoritative turn settlements for registry observers ([#222](https://github.com/pi-rust/rpi-extension/pull/222))
+- *(snapshot)* reject a replaced native host ([#220](https://github.com/pi-rust/rpi-extension/pull/220))
+- *(events)* avoid resyncing for already replayed events ([#219](https://github.com/pi-rust/rpi-extension/pull/219))
+- *(extcore)* keep activity owned by live sessions ([#211](https://github.com/pi-rust/rpi-extension/pull/211))
+- *(http)* deliver live events after a stale host cursor ([#210](https://github.com/pi-rust/rpi-extension/pull/210))
+- *(extcore)* release settlement watchers on host closure ([#172](https://github.com/pi-rust/rpi-extension/pull/172))
+- *(extcore)* release launch lock despite inherited descriptors ([#196](https://github.com/pi-rust/rpi-extension/pull/196))
+- *(extcore)* bound projected event replay bytes ([#189](https://github.com/pi-rust/rpi-extension/pull/189))
+- *(acp)* scope tool and plan updates to the current run ([#180](https://github.com/pi-rust/rpi-extension/pull/180))
+
+### Other
+
+- *(extcore)* use lightweight session list summaries ([#231](https://github.com/pi-rust/rpi-extension/pull/231))
+- *(extcore)* align dependency examples with the published crate ([#229](https://github.com/pi-rust/rpi-extension/pull/229))
+- *(snapshot)* move owned native snapshot payloads ([#228](https://github.com/pi-rust/rpi-extension/pull/228))
+- *(extcore)* publish fork readback marker atomically ([#173](https://github.com/pi-rust/rpi-extension/pull/173))
+- *(mcp)* preserve mixed bridge failure stages ([#212](https://github.com/pi-rust/rpi-extension/pull/212))
+- *(extcore)* release the simulated transcript lock explicitly ([#181](https://github.com/pi-rust/rpi-extension/pull/181))
+
 ## [0.2.20](https://github.com/pi-rust/rpi-extension/compare/rpi-extcore-v0.2.19...rpi-extcore-v0.2.20) - 2026-11-29
 
 ### Fixed

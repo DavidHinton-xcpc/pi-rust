@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.9](https://github.com/pi-rust/rpi-extension/compare/rpi-run-stats-v0.1.8...rpi-run-stats-v0.1.9) - 2026-11-30
+
+### Other
+
+- *(run-stats)* skip updates while the monitor is hidden ([#218](https://github.com/pi-rust/rpi-extension/pull/218))
+
 ## [0.1.8](https://github.com/pi-rust/rpi-extension/compare/rpi-run-stats-v0.1.7...rpi-run-stats-v0.1.8) - 2026-11-27
 
 ### Other

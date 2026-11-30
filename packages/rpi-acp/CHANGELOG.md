@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.24](https://github.com/pi-rust/rpi-extension/compare/rpi-acp-v0.2.23...rpi-acp-v0.2.24) - 2026-11-30
+
+### Fixed
+
+- *(acp)* reserve request IDs during logout ([#217](https://github.com/pi-rust/rpi-extension/pull/217))
+- *(acp)* bound shutdown when stdout stops draining ([#184](https://github.com/pi-rust/rpi-extension/pull/184))
+- *(acp)* order cancellation with its prompt task ([#182](https://github.com/pi-rust/rpi-extension/pull/182))
+- *(acp)* scope tool and plan updates to the current run ([#180](https://github.com/pi-rust/rpi-extension/pull/180))
+
+### Other
+
+- *(acp)* restore restart smoke against current native sessions ([#195](https://github.com/pi-rust/rpi-extension/pull/195))
+
 ## [0.2.23](https://github.com/pi-rust/rpi-extension/compare/rpi-acp-v0.2.22...rpi-acp-v0.2.23) - 2026-11-29
 
 ### Other
