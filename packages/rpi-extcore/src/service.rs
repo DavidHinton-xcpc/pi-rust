@@ -358,11 +358,12 @@ impl Service {
         self.sessions.read().await.get(id).cloned()
     }
 
-    /// Start a bounded watcher that persists the host's authoritative run-settlement
-    /// time into the registry. It is attached once per live host and never keeps a
-    /// session alive: it only follows the host's existing broadcast channel.
+    /// Persist the host's latest authoritative turn settlement without
+    /// retaining the host or consuming its general event stream.
     pub(crate) fn watch_turn_ends(&self, id: &str, session: &Arc<HostSession>) {
-        let host_key = Arc::as_ptr(session) as usize;
+        // Keep the allocation identity reserved until the watcher unregisters.
+        let identity = Arc::downgrade(session);
+        let host_key = identity.as_ptr() as usize;
         let fresh = self
             .turn_end_watchers
             .lock()
@@ -374,54 +375,32 @@ impl Service {
         let registry = Arc::clone(&self.registry);
         let watchers = Arc::clone(&self.turn_end_watchers);
         let session_id = id.to_owned();
-        let watcher_session = Arc::downgrade(session);
-        let mut events = session.subscribe();
+        let mut observations = session.observe_turn_ends();
         tokio::spawn(async move {
-            // Subscribe first so any settlement published concurrently with closure
-            // is drained in order. A host already closed before subscription has
-            // no terminal event left in this receiver.
-            let already_closed = match watcher_session.upgrade() {
-                Some(session) => session.is_projected_closed().await && events.is_empty(),
-                None => false,
-            };
-            if !already_closed {
-                loop {
-                    let event = match events.recv().await {
-                        Ok(event) => event,
-                        Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
-                        Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
-                    };
-                    match event.value["type"].as_str() {
-                        Some("host_closed") => break,
-                        Some("agent_settled") => {
-                            let ended_at = event
-                                .value
-                                .get("timestamp")
-                                .and_then(Value::as_u64)
-                                .or_else(|| {
-                                    watcher_session
-                                        .upgrade()?
-                                        .runtime_snapshot_last_turn_ended_at()
-                                })
-                                .unwrap_or_else(|| {
-                                    std::time::SystemTime::now()
-                                        .duration_since(std::time::UNIX_EPOCH)
-                                        .unwrap_or_default()
-                                        .as_millis() as u64
-                                });
-                            let mut registry = registry.write().await;
-                            if let Err(error) = registry.note_turn_ended(&session_id, ended_at) {
-                                eprintln!("rpi-extcore: cannot persist turn end for {session_id}: {error}");
-                            }
+            let mut persisted = None;
+            loop {
+                let observation = *observations.borrow_and_update();
+                if let Some(ended_at) = observation.ended_at.filter(|time| Some(*time) != persisted)
+                {
+                    let mut registry = registry.write().await;
+                    match registry.note_turn_ended(&session_id, ended_at) {
+                        Ok(_) => persisted = Some(ended_at),
+                        Err(error) => {
+                            eprintln!(
+                                "rpi-extcore: cannot persist turn end for {session_id}: {error}"
+                            );
                         }
-                        _ => {}
                     }
+                }
+                if observation.closed || observations.changed().await.is_err() {
+                    break;
                 }
             }
             watchers
                 .lock()
                 .expect("turn-end watchers")
                 .remove(&host_key);
+            drop(identity);
         });
     }
 

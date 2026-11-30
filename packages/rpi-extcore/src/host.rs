@@ -412,6 +412,7 @@ struct HostRuntime {
     events: broadcast::Sender<BufferedEvent>,
     pending: Pending,
     state: Arc<RwLock<HostState>>,
+    turn_end_observer: tokio::sync::watch::Receiver<TurnEndObservation>,
     history: Arc<Mutex<ReplayHistory>>,
     seq: Arc<AtomicU64>,
     timings: StdMutex<Option<crate::timing::ToolTimings>>,
@@ -539,13 +540,19 @@ impl Drop for ExternalConfigurationGuard {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct TurnEndObservation {
+    pub ended_at: Option<u64>,
+    pub closed: bool,
+}
+
 #[derive(Debug)]
 struct HostState {
     live_message: crate::message::LiveMessageProjection,
     status: String,
     last_error: Option<String>,
     latest_settlement: Option<Value>,
-    last_turn_ended_at: Option<u64>,
+    turn_end: tokio::sync::watch::Sender<TurnEndObservation>,
     pending_dialogs: Vec<Value>,
     resource_unsettled: bool,
     title: Option<String>,
@@ -1082,12 +1089,14 @@ impl HostSession {
         let (commands, outbound) = mpsc::channel::<Outbound>(32);
         let pending: Pending = Arc::new(StdMutex::new(HashMap::new()));
         let created_at = now_ms();
+        let (turn_end, turn_end_observer) =
+            tokio::sync::watch::channel(TurnEndObservation::default());
         let state = Arc::new(RwLock::new(HostState {
             live_message: Default::default(),
             status: "ready".into(),
             last_error: None,
             latest_settlement: None,
-            last_turn_ended_at: None,
+            turn_end,
             pending_dialogs: Vec::new(),
             resource_unsettled: false,
             title: None,
@@ -1103,6 +1112,7 @@ impl HostSession {
             events: events.clone(),
             pending: pending.clone(),
             state: state.clone(),
+            turn_end_observer,
             history: history.clone(),
             seq: seq.clone(),
             timings: StdMutex::new(Some(timings)),
@@ -1498,6 +1508,8 @@ impl HostSession {
         let pending: Pending = Arc::new(StdMutex::new(HashMap::new()));
         let (raw_events, _) = broadcast::channel(capacity);
         let execution = ExecutionAdmission::from_ready(&ready);
+        let (turn_end, turn_end_observer) =
+            tokio::sync::watch::channel(TurnEndObservation::default());
         let session = Arc::new(Self {
             child_owner: None,
             socket_eof: None,
@@ -1527,7 +1539,7 @@ impl HostSession {
                     status: "ready".into(),
                     last_error: None,
                     latest_settlement: None,
-                    last_turn_ended_at: None,
+                    turn_end,
                     pending_dialogs: vec![],
                     resource_unsettled: false,
                     title: None,
@@ -1535,6 +1547,7 @@ impl HostSession {
                     updated_at: 0,
                     last_seq: 0,
                 })),
+                turn_end_observer,
                 history: Arc::new(Mutex::new(ReplayHistory::default())),
                 seq: Arc::new(AtomicU64::new(0)),
                 timings: StdMutex::new(None),
@@ -1965,27 +1978,19 @@ impl HostSession {
         Ok(())
     }
 
-    pub(crate) async fn is_projected_closed(&self) -> bool {
-        self.runtime.state.read().await.status == "closed"
-    }
-
-    pub(crate) fn runtime_snapshot_last_turn_ended_at(&self) -> Option<u64> {
-        self.runtime
-            .state
-            .try_read()
-            .map(|state| state.last_turn_ended_at)
-            .ok()
-            .flatten()
+    pub(crate) fn observe_turn_ends(&self) -> tokio::sync::watch::Receiver<TurnEndObservation> {
+        self.runtime.turn_end_observer.clone()
     }
 
     pub async fn snapshot(&self) -> HostSnapshot {
         let state = self.runtime.state.read().await;
+        let last_turn_ended_at = state.turn_end.borrow().ended_at;
         HostSnapshot {
             ready: self.ready(),
             status: state.status.clone(),
             last_error: state.last_error.clone(),
             latest_settlement: state.latest_settlement.clone(),
-            last_turn_ended_at: state.last_turn_ended_at,
+            last_turn_ended_at,
             pending_dialog: state.pending_dialogs.first().cloned(),
             pending_dialogs: state.pending_dialogs.clone(),
             title: state.title.clone(),
@@ -2263,6 +2268,7 @@ async fn publish_with_execution(
     let mut history = history.lock().await;
     let mut state = state.write().await;
     let next = seq.fetch_add(1, Ordering::SeqCst) + 1;
+    let mut turn_end = None;
     {
         state.live_message.project(&mut value);
         let kind = value["type"].as_str().unwrap_or("message");
@@ -2312,16 +2318,21 @@ async fn publish_with_execution(
                     .get("timestamp")
                     .and_then(Value::as_u64)
                     .unwrap_or_else(now_ms);
-                if state
-                    .last_turn_ended_at
-                    .map_or(true, |previous| ended_at > previous)
-                {
-                    state.last_turn_ended_at = Some(ended_at);
+                let current = *state.turn_end.borrow();
+                if current.ended_at.is_none_or(|previous| ended_at > previous) {
+                    turn_end = Some(TurnEndObservation {
+                        ended_at: Some(ended_at),
+                        ..current
+                    });
                 }
             }
             "host_closed" => {
                 state.status = "closed".into();
                 state.pending_dialogs.clear();
+                turn_end = Some(TurnEndObservation {
+                    closed: true,
+                    ..*state.turn_end.borrow()
+                });
             }
             "host_error" => {
                 state.last_error = value
@@ -2346,6 +2357,9 @@ async fn publish_with_execution(
     let buffered = BufferedEvent { seq: next, value };
     history.push(&buffered);
     let _ = events.send(buffered);
+    if let Some(observation) = turn_end {
+        state.turn_end.send_replace(observation);
+    }
 }
 
 #[cfg(test)]
@@ -2786,7 +2800,7 @@ mod tests {
             status: "ready".into(),
             last_error: None,
             latest_settlement: None,
-            last_turn_ended_at: None,
+            turn_end: tokio::sync::watch::channel(TurnEndObservation::default()).0,
             pending_dialogs: Vec::new(),
             resource_unsettled: false,
             title: None,

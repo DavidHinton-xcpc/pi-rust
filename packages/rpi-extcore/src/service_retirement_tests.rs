@@ -192,6 +192,59 @@ async fn turn_end_watcher_releases_a_closed_host_after_recording_settlement() {
 }
 
 #[tokio::test]
+async fn turn_end_watcher_recovers_a_settlement_published_before_attachment() {
+    let f = Fixture::new().await;
+    let (host, events, _peer) = f.connect().await;
+    events
+        .send_projected(json!({"type":"agent_settled","outcome":"completed","timestamp":123}))
+        .await;
+    host.terminate().await;
+    f.service.watch_turn_ends(&f.id, &host);
+
+    bounded(async {
+        while !f.service.turn_end_watchers.lock().unwrap().is_empty() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await;
+    let registry = Registry::load(f.service.config.registry.clone()).unwrap();
+    assert_eq!(registry.get(&f.id).unwrap().last_turn_ended_at, Some(123));
+    f.finish().await;
+}
+
+#[tokio::test]
+async fn turn_end_watcher_recovers_the_latest_settlement_after_event_queue_lag() {
+    let f = Fixture::new().await;
+    let (host, events, _peer) = f.connect().await;
+    f.service.watch_turn_ends(&f.id, &host);
+    let registry_guard = f.service.registry.write().await;
+    events
+        .send_projected(json!({"type":"agent_settled","outcome":"completed","timestamp":100}))
+        .await;
+    tokio::task::yield_now().await;
+    events
+        .send_projected(json!({"type":"agent_settled","outcome":"completed","timestamp":200}))
+        .await;
+    for _ in 0..64 {
+        events
+            .send_projected(json!({"type":"message_update"}))
+            .await;
+    }
+    host.terminate().await;
+    drop(registry_guard);
+
+    bounded(async {
+        while !f.service.turn_end_watchers.lock().unwrap().is_empty() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await;
+    let registry = Registry::load(f.service.config.registry.clone()).unwrap();
+    assert_eq!(registry.get(&f.id).unwrap().last_turn_ended_at, Some(200));
+    f.finish().await;
+}
+
+#[tokio::test]
 async fn turn_end_watcher_exits_when_the_host_already_closed() {
     let f = Fixture::new().await;
     let (host, _events, _peer) = f.connect().await;

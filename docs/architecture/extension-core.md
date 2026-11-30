@@ -244,9 +244,10 @@ installed-extension qualification, Unix native execution or deployment.
   while waiting for either guard leaves the cursor unchanged. Reconnects read
   the retained bounds and copy only entries newer than the requested cursor.
   A gap remains an explicit resync condition.
-- The service observer persists settlement timestamps in the registry. It processes
-  queued settlements before the terminal `host_closed` event and releases its
-  subscription at closure. The service owns the live session and native host.
+- The service observer persists the latest authoritative settlement timestamp
+  from a dedicated coalescing watch. It reads the retained value when it starts
+  and persists the final value before releasing its subscription at closure.
+  The service owns the live session and native host.
 - Preserve request-ID isolation, bounded queues, timeouts and cancellation
   cleanup.
 
