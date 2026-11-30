@@ -16,13 +16,13 @@ use std::{
     collections::HashMap,
     path::PathBuf,
     sync::{Arc, Mutex},
-    time::{SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 use uuid::Uuid;
 
 use crate::server::AppConfig;
 
-const CHECK_CACHE_TTL_MS: u64 = 30 * 60 * 1000;
+const CHECK_CACHE_TTL: Duration = Duration::from_secs(30 * 60);
 const MAX_LOG_CHARS: usize = 8_000;
 /// Finished tasks stay queryable for this long so a page that polls slowly
 /// still observes the outcome, then the map stops growing.
@@ -32,7 +32,7 @@ const MAX_TASKS: usize = 32;
 #[derive(Clone)]
 pub(crate) struct UpdateState {
     config: Arc<AppConfig>,
-    cache: Arc<Mutex<Option<Value>>>,
+    cache: Arc<Mutex<Option<Arc<UpdateInventory>>>>,
     tasks: Arc<Mutex<HashMap<String, UpdateTask>>>,
     /// One install at a time: `rpi update` replaces a running binary and the
     /// extension installer rewrites the installed cdylib, so a second
@@ -46,6 +46,17 @@ pub(crate) struct UpdateState {
     /// the prompt path and runs a model turn — so every check must know
     /// whether the subcommand exists *before* invoking it.
     inventory_support: Arc<Mutex<Option<bool>>>,
+}
+
+struct UpdateInventory {
+    response: Value,
+    expires_at: Instant,
+}
+
+impl UpdateInventory {
+    fn is_fresh(&self) -> bool {
+        Instant::now() < self.expires_at
+    }
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -118,23 +129,32 @@ async fn check(
     State(state): State<Arc<UpdateState>>,
     Query(query): Query<CheckQuery>,
 ) -> Json<Value> {
-    if !query.force {
-        if let Some(cached) = cached_inventory(&state) {
-            return Json(cached);
-        }
+    let observed = remembered_inventory(&state);
+    if let Some(inventory) = observed
+        .as_ref()
+        .filter(|inventory| !query.force && inventory.is_fresh())
+    {
+        return Json(inventory.response.clone());
     }
-    // Serialize checks, then re-read the cache: a concurrent request that just
-    // finished populates it, so the second caller reuses that answer instead of
-    // spawning another CLI.
-    let _checking = state.checking.clone().lock_owned().await;
-    if let Some(cached) = cached_inventory(&state) {
-        return Json(cached);
+
+    let _checking = state.checking.lock().await;
+    let cached = remembered_inventory(&state);
+    // A force request can share a refresh completed while it was waiting.
+    // Queueing alone does not make the same cached inventory a new result.
+    if let Some(inventory) = cached.as_ref().filter(|entry| {
+        entry.is_fresh()
+            && (!query.force
+                || observed
+                    .as_ref()
+                    .is_none_or(|observed| !Arc::ptr_eq(observed, entry)))
+    }) {
+        return Json(inventory.response.clone());
     }
     // Never invoke an unknown subcommand: this CLI sends unrecognized
     // arguments to the prompt path, which spends a model turn per call.
     if !inventory_supported(&state).await {
         return Json(unavailable_response(
-            cached_inventory(&state),
+            cached.as_deref(),
             "This rpi build has no `rpi updates` command; install a newer native rpi to check for updates."
                 .into(),
         ));
@@ -143,16 +163,15 @@ async fn check(
     let (inventory, mut error) = match refresh {
         Ok(value) => (Some(value), None),
         Err(message) => {
-            let cached = run_cli_json(&state, &["updates", "check", "--json"]).await;
-            match cached {
+            let fallback = run_cli_json(&state, &["updates", "check", "--json"]).await;
+            match fallback {
                 Ok(value) => (
                     Some(value),
                     Some(format!("Could not refresh update information: {message}")),
                 ),
                 Err(cached_error) => {
-                    let stale = cached_inventory(&state);
                     return Json(unavailable_response(
-                        stale,
+                        cached.as_deref(),
                         format!("{message}; cached check also failed: {cached_error}"),
                     ));
                 }
@@ -347,24 +366,20 @@ fn evict_tasks(tasks: &mut HashMap<String, UpdateTask>) {
     }
 }
 
-fn cached_inventory(state: &Arc<UpdateState>) -> Option<Value> {
-    let cache = state.cache.lock().expect("update cache poisoned");
-    let value = cache.as_ref()?.clone();
-    let checked_at = value
-        .get("checkedAt")
-        .and_then(Value::as_u64)
-        .unwrap_or_default();
-    let fresh = now_ms().saturating_sub(checked_at) < CHECK_CACHE_TTL_MS;
-    fresh.then_some(value)
+fn remembered_inventory(state: &UpdateState) -> Option<Arc<UpdateInventory>> {
+    state.cache.lock().expect("update cache poisoned").clone()
 }
 
-fn remember_inventory(state: &Arc<UpdateState>, value: &Value) {
-    let mut cache = state.cache.lock().expect("update cache poisoned");
-    *cache = Some(value.clone());
+fn remember_inventory(state: &UpdateState, value: &Value) {
+    let inventory = Arc::new(UpdateInventory {
+        response: value.clone(),
+        expires_at: Instant::now() + CHECK_CACHE_TTL,
+    });
+    *state.cache.lock().expect("update cache poisoned") = Some(inventory);
 }
 
-fn unavailable_response(stale: Option<Value>, error: String) -> Value {
-    let mut response = stale.unwrap_or_else(|| json!({}));
+fn unavailable_response(stale: Option<&UpdateInventory>, error: String) -> Value {
+    let mut response = stale.map_or_else(|| json!({}), |inventory| inventory.response.clone());
     normalize_inventory(&mut response);
     if let Some(object) = response.as_object_mut() {
         object.insert("error".into(), json!(error));
@@ -620,10 +635,6 @@ fn now_ms() -> u64 {
 mod tests {
     use super::{normalize_inventory, validate_proxy, write_atomically};
     use serde_json::json;
-    // Only the process-level probe test needs `Arc`/`UpdateState`, and that
-    // test is Unix-only: an unconditional import would be unused (and a
-    // `-D warnings` failure) on Windows.
-    #[cfg(unix)]
     use std::sync::Arc;
 
     #[test]
@@ -641,7 +652,6 @@ mod tests {
         assert!(validate_proxy("http://proxy:8080\nHTTPS_PROXY=x").is_err());
     }
 
-    #[cfg(unix)]
     fn state_with(bin: std::path::PathBuf) -> Arc<super::UpdateState> {
         Arc::new(super::UpdateState {
             config: Arc::new(crate::server::AppConfig {
@@ -700,6 +710,81 @@ mod tests {
         );
         assert!(super::inventory_supported(&state_with(new)).await);
         std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn forced_checks_refresh_and_coalesce_while_queued() {
+        use std::future::Future;
+        use std::os::unix::fs::PermissionsExt;
+
+        let root = std::env::temp_dir().join(format!("rpi-refresh-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&root).unwrap();
+        let cli = root.join("rpi");
+        let calls = root.join("rpi.calls");
+        std::fs::write(
+            &cli,
+            r#"#!/bin/sh
+test "$1" = updates && test "$2" = refresh && test "$3" = --json || exit 1
+printf 'refresh\n' >> "$0.calls"
+printf '%s\n' '{"host":{"name":"rpi","latest":"fresh"},"extensions":[]}'
+"#,
+        )
+        .unwrap();
+        std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let state = state_with(cli);
+        *state.inventory_support.lock().unwrap() = Some(true);
+        super::remember_inventory(
+            &state,
+            &json!({"checkedAt":super::now_ms(),"host":{"latest":"cached"},"extensions":[]}),
+        );
+
+        let cached = super::check(
+            super::State(state.clone()),
+            super::Query(super::CheckQuery { force: false }),
+        )
+        .await;
+        assert_eq!(cached.0["host"]["latest"], "cached");
+        let locked = state.checking.lock().await;
+        let mut first = Box::pin(super::check(
+            super::State(state.clone()),
+            super::Query(super::CheckQuery { force: true }),
+        ));
+        let mut second = Box::pin(super::check(
+            super::State(state.clone()),
+            super::Query(super::CheckQuery { force: true }),
+        ));
+        std::future::poll_fn(|cx| {
+            assert!(first.as_mut().poll(cx).is_pending());
+            assert!(second.as_mut().poll(cx).is_pending());
+            std::task::Poll::Ready(())
+        })
+        .await;
+        drop(locked);
+        let (first, second) = tokio::join!(first, second);
+        let invocations = std::fs::read_to_string(&calls).unwrap_or_default();
+        std::fs::remove_dir_all(&root).unwrap();
+
+        assert_eq!(first.0["host"]["latest"], "fresh");
+        assert_eq!(second.0["host"]["latest"], "fresh");
+        assert_eq!(invocations.lines().count(), 1);
+    }
+
+    #[tokio::test]
+    async fn an_expired_inventory_can_still_be_used_when_refresh_is_unavailable() {
+        let state = state_with(std::path::PathBuf::new());
+        *state.inventory_support.lock().unwrap() = Some(false);
+        *state.cache.lock().unwrap() = Some(Arc::new(super::UpdateInventory {
+            response: json!({"checkedAt":1,"host":{"latest":"last known"},"extensions":[]}),
+            expires_at: super::Instant::now(),
+        }));
+        let response = super::check(
+            super::State(state),
+            super::Query(super::CheckQuery { force: false }),
+        )
+        .await;
+        assert_eq!(response.0["host"]["latest"], "last known");
+        assert!(response.0["error"].is_string());
     }
 
     #[test]
