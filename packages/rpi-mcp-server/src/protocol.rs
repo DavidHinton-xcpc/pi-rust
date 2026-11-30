@@ -666,7 +666,7 @@ impl McpServer {
         out: &mpsc::Sender<Value>,
         progress_token: Option<Value>,
     ) -> Result<Value, String> {
-        let mut text = String::new();
+        let mut text = ToolText::default();
         let mut progress_chars = 0;
         let mut cancelled = false;
         let mut denied: Vec<String> = Vec::new();
@@ -740,7 +740,7 @@ impl McpServer {
                 let Some(chunk) = delta["text"].as_str() else {
                     continue;
                 };
-                text.push_str(chunk);
+                text.push(chunk);
                 if let Some(token) = &progress_token {
                     progress_chars += chunk.chars().count();
                     let notification = json!({
@@ -762,7 +762,7 @@ impl McpServer {
                 Ok(RunOutcome::Cancelled) => Err("prompt cancelled".into()),
                 Ok(outcome) => {
                     let mut result = json!({
-                        "text": truncate(&text, MAX_TOOL_TEXT),
+                        "text": text.finish(),
                         "outcome": format_outcome(outcome),
                     });
                     if !denied.is_empty() {
@@ -1098,15 +1098,48 @@ fn string_argument(arguments: &Map<String, Value>, key: &str) -> Result<String, 
         .ok_or_else(|| format!("{key} must be a non-empty string"))
 }
 
+const TRUNCATED_TEXT_SUFFIX: &str = "\n[truncated]";
+
+/// Retain the same UTF-8 prefix as truncating the complete MCP reply at settlement.
+#[derive(Default)]
+struct ToolText {
+    prefix: String,
+    truncated: bool,
+}
+
+impl ToolText {
+    fn push(&mut self, chunk: &str) {
+        if self.truncated {
+            return;
+        }
+        let keep = text_prefix(chunk, MAX_TOOL_TEXT - self.prefix.len());
+        self.prefix.push_str(keep);
+        // Once a character falls outside the prefix, later chunks cannot fill
+        // the remaining bytes without changing what the client sees.
+        self.truncated = keep.len() < chunk.len();
+    }
+
+    fn finish(mut self) -> String {
+        if self.truncated {
+            self.prefix.push_str(TRUNCATED_TEXT_SUFFIX);
+        }
+        self.prefix
+    }
+}
+
+fn text_prefix(text: &str, limit: usize) -> &str {
+    let mut end = text.len().min(limit);
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    &text[..end]
+}
+
 fn truncate(text: &str, limit: usize) -> String {
     if text.len() <= limit {
         return text.to_string();
     }
-    let mut end = limit;
-    while end > 0 && !text.is_char_boundary(end) {
-        end -= 1;
-    }
-    format!("{}\n[truncated]", &text[..end])
+    format!("{}{TRUNCATED_TEXT_SUFFIX}", text_prefix(text, limit))
 }
 
 fn ok_response(id: Value, result: Value) -> Value {
@@ -1601,6 +1634,39 @@ mod tests {
         let cut = truncate(text, 7);
         assert!(cut.ends_with("\n[truncated]"));
         assert!(cut.len() < text.len() + 13);
+    }
+
+    #[test]
+    fn tool_text_keeps_the_same_prefix_for_every_chunk_boundary() {
+        let prefix = "x".repeat(MAX_TOOL_TEXT - 2);
+        let full = format!("{prefix}🌊tail");
+        let expected = format!("{prefix}{TRUNCATED_TEXT_SUFFIX}");
+        for split in [0, MAX_TOOL_TEXT - 2, MAX_TOOL_TEXT + 2, full.len()] {
+            let mut result = ToolText::default();
+            result.push(&full[..split]);
+            result.push(&full[split..]);
+            assert!(result.prefix.len() <= MAX_TOOL_TEXT);
+            assert_eq!(result.finish(), expected);
+        }
+        let mut result = ToolText::default();
+        let exact = "é".repeat(MAX_TOOL_TEXT / 2);
+        result.push(&exact);
+        result.push("");
+        assert_eq!(result.finish(), exact);
+    }
+
+    #[test]
+    fn tool_text_does_not_accumulate_more_bytes_after_its_prefix_is_full() {
+        let mut result = ToolText::default();
+        let chunk = "x".repeat(128 * 1024);
+        for _ in 0..256 {
+            result.push(&chunk);
+            assert!(result.prefix.len() <= MAX_TOOL_TEXT);
+        }
+        assert_eq!(
+            result.finish().len(),
+            MAX_TOOL_TEXT + TRUNCATED_TEXT_SUFFIX.len()
+        );
     }
 
     #[test]

@@ -231,7 +231,9 @@ to use gated tools.
   default, 16 retained streams per session and 512 retained events/8 MiB per stream.
 - 64 queued outbound frames of backpressure.
 - 256 KiB of model-visible text per tool result, truncated with
-  `\n[truncated]`.
+  `\n[truncated]`. Prompt and compaction results retain this text prefix
+  during the run. Optional progress notifications still count all emitted
+  text, including text beyond the prefix.
 - One `rpi_prompt` at a time: a second concurrent prompt fails closed with
   `-32603` instead of queueing behind the active run.
 - Other tools run concurrently with an active prompt, so `rpi_state`,

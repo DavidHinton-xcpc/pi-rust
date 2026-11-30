@@ -404,6 +404,45 @@ async fn prompt_returns_settled_text_and_reports_progress() {
     }
 }
 
+#[tokio::test]
+async fn prompt_progress_includes_text_beyond_the_result_prefix() {
+    const LIMIT: usize = 256 * 1024;
+    let mut harness = Harness::new();
+    harness.push(request(1, "initialize", json!({})));
+    harness.push(request(
+        2,
+        "tools/call",
+        json!({
+            "name":"rpi_prompt","arguments":{"message":"fixture"},
+            "_meta":{"progressToken":"long"}
+        }),
+    ));
+    let prefix = "x".repeat(LIMIT - 1);
+    let expected = format!("{prefix}\n[truncated]");
+    let events = harness.events.clone();
+    let (frames, _) = harness.run(move |command| {
+        if command["type"] == "prompt" {
+            events.send(json!({"type":"response","id":command["id"],"success":true,"data":{"accepted":true}})).unwrap();
+            for delta in [prefix.as_str(), "🌊", "tail"] {
+                events.send(json!({"type":"message_update","eventType":"text_delta","delta":delta})).unwrap();
+            }
+            events.send(json!({"type":"agent_settled","outcome":"completed"})).unwrap();
+        }
+        None
+    }).await;
+    let result = &frames.iter().find(|frame| frame["id"] == 2).unwrap()["result"];
+    assert_eq!(result["structuredContent"]["text"], expected);
+    let progress = frames
+        .iter()
+        .filter(|frame| frame["method"] == "notifications/progress")
+        .map(|frame| frame["params"]["progress"].as_u64().unwrap())
+        .collect::<Vec<_>>();
+    assert_eq!(
+        progress,
+        [(LIMIT - 1) as u64, LIMIT as u64, (LIMIT + 4) as u64]
+    );
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn denies_permission_dialogs_instead_of_hanging() {
     let mut harness = Harness::new();
