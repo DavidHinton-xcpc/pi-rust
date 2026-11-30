@@ -203,6 +203,12 @@ import {
   type Row,
 } from "./transcript";
 
+// Huawei Browser/HarmonyOS needs a page-side cutout strip in Element
+// Fullscreen; see the `huaweiFullscreen` state below.
+function isHuaweiBrowser() {
+  return /HuaweiBrowser|HarmonyOS/i.test(navigator.userAgent);
+}
+
 function isImageAttachment(name: string, mimeType = "") {
   return (
     mimeType.toLowerCase().startsWith("image/") ||
@@ -807,6 +813,11 @@ export default function App() {
   // reading mode; the two paths are deliberately independent.
   const [browserFullscreen, setBrowserFullscreen] = useState(false);
   const browserFullscreenRef = useRef(false);
+  // Huawei Browser/HarmonyOS extends the WebView under the camera cutout on
+  // Element Fullscreen while `env(safe-area-inset-top)` stays 0, so its sticky
+  // toolbar lands in the hardware row. Other browsers (Edge, Safari) already
+  // draw that row themselves and must keep the untouched 0.1.85 behaviour.
+  const huaweiFullscreen = browserFullscreen && isHuaweiBrowser();
   const immersiveActionsRef = useRef<{ exit: () => void } | null>(null);
   useEffect(() => {
     setTimelineOpen(false);
@@ -6159,7 +6170,9 @@ export default function App() {
 
   return (
     <div
-      className={`workspace${immersive ? " workspace--immersive" : ""}`}
+      className={`workspace${immersive ? " workspace--immersive" : ""}${
+        huaweiFullscreen ? " workspace--huawei-fullscreen" : ""
+      }`}
       style={
         {
           "--sidebar-width": `${sidebarWidth}px`,

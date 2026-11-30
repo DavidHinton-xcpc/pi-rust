@@ -458,13 +458,17 @@ test("conversation supports immersive full-screen viewing and Escape exit", asyn
   await expect(page.locator(".toolbar")).toBeVisible();
 });
 
-test("mobile fullscreen hides browser chrome but keeps the composer visible", async ({
+for (const huawei of [false, true]) {
+test(`mobile fullscreen hides browser chrome but keeps the composer visible (${huawei ? "Huawei" : "default"})`, async ({
   browser,
 }) => {
   const context = await browser.newContext({
     isMobile: true,
     hasTouch: true,
     viewport: { width: 390, height: 844 },
+    ...(huawei
+      ? { userAgent: "Mozilla/5.0 (Linux; HarmonyOS 4.0) HuaweiBrowser/13.0" }
+      : {}),
   });
   try {
     const page = await context.newPage();
@@ -513,13 +517,29 @@ test("mobile fullscreen hides browser chrome but keeps the composer visible", as
               .fullscreenProbe.entered,
         ),
       ).toBe(1);
-      // Fullscreen hides only the browser chrome; the page UI and the
-      // composer must stay intact. 0.1.85 deliberately applied no page-side
-      // state class here: the browser paints the cutout/status-bar row itself.
-      // Re-introducing a workspace modifier for browser fullscreen broke that
-      // native behaviour (#163), so assert the page stays class-free.
+      // Other browsers keep the untouched 0.1.85 behaviour (no page class:
+      // the browser paints the cutout row itself). Huawei Browser extends the
+      // WebView under the cutout, so only it gets a scoped black strip (#165).
       await expect(workspace).not.toHaveClass(/workspace--immersive/);
-      await expect(workspace).toHaveClass(/^workspace$/);
+      if (huawei) {
+        await expect(workspace).toHaveClass(/workspace--huawei-fullscreen/);
+        expect(
+          await page.locator(".toolbar").evaluate((element) => ({
+            paddingTop: parseFloat(getComputedStyle(element).paddingTop),
+            backgroundImage: getComputedStyle(element).backgroundImage,
+          })),
+        ).toMatchObject({
+          paddingTop: expect.any(Number),
+          backgroundImage: expect.stringContaining("rgb(0, 0, 0)"),
+        });
+        expect(
+          await page
+            .locator(".toolbar")
+            .evaluate((element) => parseFloat(getComputedStyle(element).paddingTop)),
+        ).toBeGreaterThanOrEqual(32);
+      } else {
+        await expect(workspace).toHaveClass(/^workspace$/);
+      }
       await expect(page.locator(".composer-area")).toBeVisible();
       await expect(page.locator(".toolbar")).toBeVisible();
       await expect(page.locator(".immersive-exit")).toHaveCount(0);
@@ -547,6 +567,7 @@ test("mobile fullscreen hides browser chrome but keeps the composer visible", as
               .fullscreenProbe.exited,
         ),
       ).toBe(1);
+      await expect(workspace).not.toHaveClass(/workspace--huawei-fullscreen/);
       await expect(workspace).toHaveClass(/^workspace$/);
       await expect(page.locator(".toolbar")).toBeVisible();
       await expect(page.locator(".composer-area")).toBeVisible();
@@ -558,6 +579,7 @@ test("mobile fullscreen hides browser chrome but keeps the composer visible", as
     await context.close();
   }
 });
+}
 
 async function attemptComposerWrites(page: Page) {
   await expect(composer(page)).toHaveJSProperty("readOnly", true);

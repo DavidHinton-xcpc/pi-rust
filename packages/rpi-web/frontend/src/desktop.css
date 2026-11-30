@@ -2241,3 +2241,22 @@
 }
 /* Recent rows intentionally match .project-session-link visually; the extra
    class only gives tests and ARIA consumers a stable, scoped selector. */
+
+/* Huawei Browser/HarmonyOS extends the WebView under the camera cutout in
+   Element Fullscreen while `env(safe-area-inset-top)` stays 0, leaving the
+   sticky toolbar buried in the hardware row. Other browsers already draw that
+   row themselves (0.1.85 behaviour) and are deliberately left untouched. The
+   black strip is scoped to Huawei fullscreen only, so Edge is unaffected. */
+@media (max-width: 767px) {
+  .workspace.workspace--huawei-fullscreen .toolbar {
+    --huawei-cutout-height: max(32px, env(safe-area-inset-top));
+    padding-top: var(--huawei-cutout-height);
+    background:
+      linear-gradient(
+        to bottom,
+        #000 0,
+        #000 var(--huawei-cutout-height),
+        var(--bg) var(--huawei-cutout-height)
+      );
+  }
+}
