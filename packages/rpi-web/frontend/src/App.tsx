@@ -6159,9 +6159,7 @@ export default function App() {
 
   return (
     <div
-      className={`workspace${immersive ? " workspace--immersive" : ""}${
-        browserFullscreen ? " workspace--browser-fullscreen" : ""
-      }`}
+      className={`workspace${immersive ? " workspace--immersive" : ""}`}
       style={
         {
           "--sidebar-width": `${sidebarWidth}px`,

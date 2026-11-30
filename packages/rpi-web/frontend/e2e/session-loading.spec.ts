@@ -514,36 +514,15 @@ test("mobile fullscreen hides browser chrome but keeps the composer visible", as
         ),
       ).toBe(1);
       // Fullscreen hides only the browser chrome; the page UI and the
-      // composer must stay intact. The toolbar's own toggle remains reachable
-      // because no floating button covers it.
+      // composer must stay intact. 0.1.85 deliberately applied no page-side
+      // state class here: the browser paints the cutout/status-bar row itself.
+      // Re-introducing a workspace modifier for browser fullscreen broke that
+      // native behaviour (#163), so assert the page stays class-free.
       await expect(workspace).not.toHaveClass(/workspace--immersive/);
-      await expect(workspace).toHaveClass(/workspace--browser-fullscreen/);
+      await expect(workspace).toHaveClass(/^workspace$/);
       await expect(page.locator(".composer-area")).toBeVisible();
       await expect(page.locator(".toolbar")).toBeVisible();
       await expect(page.locator(".immersive-exit")).toHaveCount(0);
-
-      // Element Fullscreen zeroes `env(safe-area-inset-top)` while the display
-      // cutout remains, so the sticky toolbar must keep a floor or its controls
-      // land under the Dynamic Island (#141). The dev browser reports no
-      // cutout, which is exactly the failing case: the floor is what keeps the
-      // toolbar controls tappable. The same strip must be black so the camera
-      // row matches the browser's fullscreen status bar instead of being
-      // painted over with the white page background.
-      expect(
-        await page.locator(".toolbar").evaluate((element) => ({
-          paddingTop: parseFloat(getComputedStyle(element).paddingTop),
-          top: element.getBoundingClientRect().top,
-          backgroundImage: getComputedStyle(element).backgroundImage,
-        })),
-      ).toMatchObject({
-        top: 0,
-        backgroundImage: expect.stringContaining("rgb(0, 0, 0)"),
-      });
-      expect(
-        await page
-          .locator(".toolbar")
-          .evaluate((element) => parseFloat(getComputedStyle(element).paddingTop)),
-      ).toBeGreaterThanOrEqual(32);
 
       const sidebarToggle = page.getByRole("button", {
         name: "Toggle sidebar",
@@ -568,7 +547,7 @@ test("mobile fullscreen hides browser chrome but keeps the composer visible", as
               .fullscreenProbe.exited,
         ),
       ).toBe(1);
-      await expect(workspace).not.toHaveClass(/workspace--browser-fullscreen/);
+      await expect(workspace).toHaveClass(/^workspace$/);
       await expect(page.locator(".toolbar")).toBeVisible();
       await expect(page.locator(".composer-area")).toBeVisible();
     } finally {

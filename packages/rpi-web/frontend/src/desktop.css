@@ -2241,28 +2241,3 @@
 }
 /* Recent rows intentionally match .project-session-link visually; the extra
    class only gives tests and ARIA consumers a stable, scoped selector. */
-
-/* Element Fullscreen hides the browser chrome, so `env(safe-area-inset-top)`
-   collapses to 0 on a phone while the display cutout stays on screen. Without
-   a page-side safe area the sticky toolbar paints white over the camera row
-   and its controls land under the cutout, where taps cannot reach them (#141).
-   Paint that row black — matching the browser's own fullscreen status bar in
-   0.1.85 — and push the toolbar controls below it. The ordinary mobile layout
-   still honours the real inset. This rule outranks
-   `.workspace .toolbar { padding: 0 17px }` by carrying both the workspace and
-   toolbar class plus the fullscreen state, so it does not depend on source
-   order against that shorthand. */
-@media (max-width: 767px) {
-  .workspace.workspace--browser-fullscreen .toolbar {
-    --fullscreen-cutout-height: max(32px, env(safe-area-inset-top));
-    position: relative;
-    padding-top: var(--fullscreen-cutout-height);
-    background:
-      linear-gradient(
-        to bottom,
-        #000 0,
-        #000 var(--fullscreen-cutout-height),
-        var(--bg) var(--fullscreen-cutout-height)
-      );
-  }
-}
