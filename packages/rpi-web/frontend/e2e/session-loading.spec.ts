@@ -526,13 +526,19 @@ test("mobile fullscreen hides browser chrome but keeps the composer visible", as
       // cutout remains, so the sticky toolbar must keep a floor or its controls
       // land under the Dynamic Island (#141). The dev browser reports no
       // cutout, which is exactly the failing case: the floor is what keeps the
-      // toolbar controls tappable.
+      // toolbar controls tappable. The same strip must be black so the camera
+      // row matches the browser's fullscreen status bar instead of being
+      // painted over with the white page background.
       expect(
         await page.locator(".toolbar").evaluate((element) => ({
           paddingTop: parseFloat(getComputedStyle(element).paddingTop),
           top: element.getBoundingClientRect().top,
+          backgroundImage: getComputedStyle(element).backgroundImage,
         })),
-      ).toMatchObject({ top: 0 });
+      ).toMatchObject({
+        top: 0,
+        backgroundImage: expect.stringContaining("rgb(0, 0, 0)"),
+      });
       expect(
         await page
           .locator(".toolbar")
