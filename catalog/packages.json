@@ -80,6 +80,22 @@
     "prebuilt_manifest": "https://github.com/pi-rust/rpi-extension/releases/download/rpi-codemode-v0.1.19/rpi-extension.json"
   },
   {
+    "name": "rpi-workflow",
+    "nameZh": "rpi-workflow",
+    "nameEn": "rpi-workflow",
+    "descriptionZh": "创建、修改、检查和运行带版本的项目流程，复用当前会话里的 rpi 工具。",
+    "descriptionEn": "Create, revise, check, and run versioned project workflows over rpi tools.",
+    "description": "Create, revise, check, and run versioned project workflows over rpi tools.",
+    "version": "0.1.0",
+    "type": "extension",
+    "tool": "workflow",
+    "inspiredBy": "pi-extensible-workflows",
+    "sourceDownloadsPerMonth": null,
+    "install": "rpi install rpi-workflow --github pi-rust/rpi-extension",
+    "repository": "https://github.com/pi-rust/rpi-extension",
+    "prebuilt_manifest": "https://github.com/pi-rust/rpi-extension/releases/download/rpi-workflow-v0.1.0/rpi-extension.json"
+  },
+  {
     "name": "rpi-orchestrator",
     "nameZh": "rpi-orchestrator",
     "nameEn": "rpi-orchestrator",

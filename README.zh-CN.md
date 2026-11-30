@@ -51,6 +51,7 @@ crates.io 发布并创建各包标签，入口是
 | [rpi-subagents](packages/rpi-subagents/README.md) | 用 `delegate_task` 委派任务 |
 | [rpi-host](packages/rpi-host/README.md) | 可选、尚未发布的 `host` 管理工具：显式连接共享 Host，查询、提交/收据及受控生命周期操作，不回退子进程 |
 | [rpi-codemode](packages/rpi-codemode/README.md) | 用受限 JavaScript 组合原生工具，支持无损业务 JSON 和显式精确原生结果选择（内联限额内）；已发布/预编译扩展，需要配套的 ToolProgram v1 能力 |
+| [rpi-workflow](packages/rpi-workflow/README.md) | 创建、修改、检查和运行带版本的项目流程，复用当前会话中的 rpi 工具 |
 | [rpi-orchestrator](packages/rpi-orchestrator/README.md) | 通过 `subagent`、`plan`、`dispatch` 实现有边界的子代理与任务图 |
 | [rpi-lens](packages/rpi-lens/README.md) | 用 `code_lens` 检查代码 |
 | [rpi-codegraph](packages/rpi-codegraph/README.md) | 用 `codegraph_*` 查询索引化的符号、源码与关系（自动初始化并同步索引） |

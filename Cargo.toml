@@ -6,6 +6,7 @@ members = [
     "packages/rpi-mcp-server",
     "packages/rpi-subagents",
     "packages/rpi-codemode",
+    "packages/rpi-workflow",
     "packages/rpi-btw",
     "packages/rpi-lens",
     "packages/rpi-orchestrator",

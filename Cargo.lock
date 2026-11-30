@@ -3143,6 +3143,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "rpi-workflow"
+version = "0.1.0"
+dependencies = [
+ "fs2",
+ "rpi-plugin-sdk",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "uuid",
+]
+
+[[package]]
 name = "rquickjs"
 version = "0.8.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"

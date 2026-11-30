@@ -1,0 +1,25 @@
+{
+  "schemaVersion": 1,
+  "id": "todo/follow-up",
+  "version": 1,
+  "definition": {
+    "description": "Add an item to the current Todo list and mark that item in progress.",
+    "steps": [
+      { "id": "list", "tool": "todo", "arguments": { "action": "list" } },
+      {
+        "id": "add",
+        "tool": "todo",
+        "arguments": { "action": "add", "text": { "$input": "/text" } }
+      },
+      {
+        "id": "mark",
+        "tool": "todo",
+        "arguments": {
+          "action": "update",
+          "id": { "$step": { "id": "list", "pointer": "/nextId" } },
+          "status": "in_progress"
+        }
+      }
+    ]
+  }
+}

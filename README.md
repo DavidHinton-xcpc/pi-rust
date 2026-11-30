@@ -62,6 +62,7 @@ contributors must open an issue before submitting a pull request.
 | [rpi-subagents](packages/rpi-subagents/README.md) | Delegate work with `delegate_task` |
 | [rpi-host](packages/rpi-host/README.md) | Optional source-only `host` tool for an explicitly configured shared Host: queries, submit/receipts and guarded lifecycle control; no subprocess fallback |
 | [rpi-codemode](packages/rpi-codemode/README.md) | Compose native tools with bounded JavaScript, lossless business JSON and explicit exact native-result selection within inline limits; published/prebuilt extension, requires the companion ToolProgram v1 capabilities |
+| [rpi-workflow](packages/rpi-workflow/README.md) | Create, revise, check, and run versioned project workflows over rpi tools |
 | [rpi-orchestrator](packages/rpi-orchestrator/README.md) | Bounded child agents and task graphs with `subagent`, `plan` and `dispatch` |
 | [rpi-lens](packages/rpi-lens/README.md) | Inspect code with `code_lens` |
 | [rpi-codegraph](packages/rpi-codegraph/README.md) | Query indexed symbols, source, and relationships with `codegraph_*` (automatically initializes/syncs the index) |
