@@ -310,7 +310,8 @@ impl Session {
             };
             match event {
                 Ok(value) => {
-                    let progress = run.tracker.observe(&value, cancelled);
+                    let (progress, is_run_event) =
+                        run.tracker.observe_with_scope(&value, cancelled);
                     for delta in progress.deltas {
                         writer
                             .notify(
@@ -353,21 +354,19 @@ impl Session {
                         }
                         continue;
                     }
-                    let updates = if matches!(
-                        value["type"].as_str(),
-                        Some("message_start" | "message_update" | "message_end")
-                    ) {
-                        Vec::new()
-                    } else {
-                        translate_event(&value).into_iter().collect::<Vec<_>>()
-                    };
-                    for update in updates {
-                        writer
-                            .notify(
-                                "session/update",
-                                json!({"sessionId": acp_session_id, "update": update}),
-                            )
-                            .await;
+                    if !is_run_event {
+                        continue;
+                    }
+                    // The tracker already projected message frames.
+                    if value["type"] != "message_update" {
+                        if let Some(update) = translate_event(&value) {
+                            writer
+                                .notify(
+                                    "session/update",
+                                    json!({"sessionId": acp_session_id, "update": update}),
+                                )
+                                .await;
+                        }
                     }
                     if let Some(plan) = translate_plan_event(&value) {
                         writer
@@ -1293,6 +1292,112 @@ mod tests {
                 .unwrap()
                 .unwrap(),
             Ok("end_turn")
+        );
+    }
+
+    #[tokio::test]
+    async fn correlated_prompt_projects_only_its_own_tool_and_plan_updates() {
+        let (stdin, commands) = tokio::io::duplex(8192);
+        let (rpc, events) = HostSession::test_connection_with_ready(
+            stdin,
+            64,
+            json!({"semantics":{"executionLifecycle":"correlated-v1"}}),
+        );
+        let session = Session::attach_for_test(rpc).await.unwrap();
+        let (output, peer) = tokio::io::duplex(8192);
+        let writer = Arc::new(Writer::with_output(output));
+        let task = tokio::spawn(async move { session.prompt(&writer, "s", &[]).await });
+        let mut commands = BufReader::new(commands).lines();
+        let mut replies = BufReader::new(peer).lines();
+        let command = read_json(&mut commands).await;
+        let request = &command["id"];
+
+        events
+            .send(json!({"type":"response","id":request,"success":true,"data":{"accepted":true}}))
+            .unwrap();
+        events
+            .send(json!({
+                "type":"tool_execution_start","toolCallId":"no-execution","toolName":"read",
+                "requestId":request,"lane":"main"
+            }))
+            .unwrap();
+        events
+            .send(json!({
+                "type":"execution_started","executionId":"current","requestId":request,"lane":"main"
+            }))
+            .unwrap();
+        events.send(json!({
+            "type":"ui_dialog_request","requestId":"question","ui":{"kind":"input","title":"Question"}
+        })).unwrap();
+        let answer = read_json(&mut commands).await;
+        assert_eq!(
+            (answer["requestId"].as_str(), answer["cancelled"].as_bool()),
+            (Some("question"), Some(true))
+        );
+
+        for (tool_id, owner, execution, lane) in [
+            ("autonomous", Value::Null, "other", "main"),
+            ("stale", request.clone(), "old", "main"),
+            ("other-lane", request.clone(), "current", "child"),
+            ("matched", request.clone(), "current", "main"),
+        ] {
+            events
+                .send(json!({
+                    "type":"tool_execution_start","toolCallId":tool_id,"toolName":"todo",
+                    "requestId":owner,"executionId":execution,"lane":lane
+                }))
+                .unwrap();
+            events
+                .send(json!({
+                    "type":"tool_execution_update","toolCallId":tool_id,"toolName":"todo",
+                    "requestId":owner,"executionId":execution,"lane":lane,
+                    "partialResult":{"content":[{"type":"text","text":tool_id}]}
+                }))
+                .unwrap();
+            events
+                .send(json!({
+                    "type":"tool_execution_end","toolCallId":tool_id,"toolName":"todo",
+                    "requestId":owner,"executionId":execution,"lane":lane,
+                    "result":{"details":{"todos":[{"text":tool_id,"done":true}]}}
+                }))
+                .unwrap();
+        }
+        events
+            .send(json!({
+                "type":"agent_settled","outcome":"completed",
+                "requestId":request,"executionId":"current","lane":"main"
+            }))
+            .unwrap();
+        assert_eq!(
+            tokio::time::timeout(std::time::Duration::from_secs(2), task)
+                .await
+                .expect("the matching settlement must end the prompt")
+                .unwrap(),
+            Ok("end_turn"),
+        );
+        let mut updates = Vec::new();
+        while let Some(line) = replies.next_line().await.unwrap() {
+            let message: Value = serde_json::from_str(&line).unwrap();
+            let update = &message["params"]["update"];
+            let identity = update["toolCallId"]
+                .as_str()
+                .or_else(|| update.pointer("/entries/0/content").and_then(Value::as_str));
+            updates.push((
+                update["sessionUpdate"].as_str().unwrap().to_owned(),
+                identity.unwrap().to_owned(),
+            ));
+        }
+        assert_eq!(
+            updates
+                .iter()
+                .map(|(kind, id)| (kind.as_str(), id.as_str()))
+                .collect::<Vec<_>>(),
+            [
+                ("tool_call", "matched"),
+                ("tool_call_update", "matched"),
+                ("tool_call_update", "matched"),
+                ("plan", "matched"),
+            ],
         );
     }
 

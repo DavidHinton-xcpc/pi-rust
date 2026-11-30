@@ -510,6 +510,12 @@ the final `message_end`. Missing text is sent before ACP reports completion,
 without duplicating chunks already delivered. Backend failures return an ACP
 request error; output length limits report `max_tokens` instead of `end_turn`.
 
+With a native host advertising `correlated-v1`, streamed text, tool calls and
+plan updates are attributed to the active prompt or compaction execution.
+Updates from autonomous work or another execution are excluded from that turn.
+Native UI dialogs keep their own request IDs. Older hosts retain the legacy
+uncorrelated stream.
+
 | rpi `--mode rpc` event | ACP `session/update` |
 | --- | --- |
 | `message_update` / `text_delta` | `agent_message_chunk` |

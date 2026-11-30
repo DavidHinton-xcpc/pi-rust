@@ -96,9 +96,15 @@ impl RunTracker {
     }
 
     pub fn observe(&mut self, event: &Value, cancelled: bool) -> RunProgress {
+        self.observe_with_scope(event, cancelled).0
+    }
+
+    /// Observe an event and report whether an adapter can project it as part of
+    /// this run. Session-scoped notifications use their own native identities.
+    pub fn observe_with_scope(&mut self, event: &Value, cancelled: bool) -> (RunProgress, bool) {
         let mut progress = RunProgress::default();
         if self.compact_settled {
-            return progress;
+            return (progress, false);
         }
         if event["type"] == "response" && event["id"] == self.id {
             if event["success"] != true {
@@ -118,23 +124,30 @@ impl RunTracker {
             } else {
                 self.accepted = true;
             }
-            return progress;
+            return (progress, false);
         }
-        if self.correlated && !matches!(event["type"].as_str(), Some("host_closed" | "session_end"))
-        {
+        let host_ended = matches!(event["type"].as_str(), Some("host_closed" | "session_end"));
+        if self.correlated && !host_ended {
             if event["requestId"] != self.id || event["lane"] != "main" {
-                return progress;
+                return (progress, false);
             }
             if event["type"] == "execution_started" {
                 if let Some(execution) = event["executionId"].as_str() {
                     self.execution = Some(execution.into());
                 }
-                return progress;
+                return (progress, false);
             }
-            if !self.accepted || self.execution.as_deref() != event["executionId"].as_str() {
-                return progress;
+            let execution = event["executionId"].as_str();
+            if !self.accepted || self.execution.as_deref() != execution {
+                return (progress, false);
+            }
+            // Native can settle an accepted request that stopped before
+            // admission. Progress frames still need a known execution.
+            if execution.is_none() && event["type"] != "agent_settled" {
+                return (progress, false);
             }
         }
+        let is_run_event = !host_ended;
         if self.kind == RunKind::Compact {
             if event["type"] == "agent_settled" && self.accepted {
                 self.compact_settled = true;
@@ -167,20 +180,20 @@ impl RunTracker {
                 progress.outcome =
                     Some(Err("rpi session ended before compaction completed".into()));
             }
-            return progress;
+            return (progress, is_run_event);
         }
         if event["type"] == "agent_settled" && self.accepted {
             self.compact_settled = true;
             if let Some(error) = self.stream_error.take() {
                 progress.outcome = Some(Err(error));
-                return progress;
+                return (progress, is_run_event);
             }
             if let Some(text) = event["finalText"].as_str() {
                 match self.messages.complete(text) {
                     Ok(delta) => progress.deltas.extend(delta),
                     Err(error) => {
                         progress.outcome = Some(Err(error));
-                        return progress;
+                        return (progress, is_run_event);
                     }
                 }
             }
@@ -213,7 +226,7 @@ impl RunTracker {
                 }
             }
         }
-        progress
+        (progress, is_run_event)
     }
 }
 

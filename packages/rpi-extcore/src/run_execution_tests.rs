@@ -46,3 +46,28 @@ fn correlated_tracker_ignores_autonomous_progress_and_stale_settlements() {
         );
     }
 }
+
+#[test]
+fn accepted_correlated_request_can_settle_before_execution_but_cannot_project_progress() {
+    for kind in [RunKind::Prompt, RunKind::Compact] {
+        let mut tracker = RunTracker::for_kind(json!("request"), kind);
+        tracker.require_execution_identity(true);
+        tracker.observe(
+            &json!({"type":"response","id":"request","success":true,"data":{"accepted":true}}),
+            false,
+        );
+        let (progress, is_run_event) = tracker.observe_with_scope(
+            &json!({"type":"message_update","requestId":"request","executionId":null,
+                "lane":"main","eventType":"text_delta","delta":"unowned"}),
+            false,
+        );
+        assert!(!is_run_event);
+        assert!(progress.deltas.is_empty());
+        let settled = tracker.observe(
+            &json!({"type":"agent_settled","requestId":"request","executionId":null,
+                "lane":"main","outcome":"aborted"}),
+            true,
+        );
+        assert_eq!(settled.outcome, Some(Ok(RunOutcome::Cancelled)));
+    }
+}
