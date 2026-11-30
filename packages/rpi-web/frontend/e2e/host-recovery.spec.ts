@@ -230,3 +230,65 @@ test("a stream that keeps failing stops retrying and reports the session", async
     .toBeLessThanOrEqual(6);
   await expect(page.getByText("session not found")).toBeVisible();
 });
+
+const missingProject = "session project is no longer configured";
+
+test("each connection error is shown once across retries, recovery, and reload", async ({
+  page,
+  host,
+}) => {
+  let failure = missingProject;
+  let retired = false;
+  let failedOpens = 0;
+  await page.route(`**/api/v1/sessions/${A}/open`, (route) => {
+    if (!failure) return route.fallback();
+    failedOpens++;
+    return route.fulfill({ status: 400, json: { error: failure } });
+  });
+  await page.route(`**/api/v1/sessions/${A}`, (route) =>
+    route.fulfill({ json: { status: retired ? "offline" : "ready" } }),
+  );
+  // A deep link can explicitly open a session whose project is missing.
+  await page.route("**/api/v1/projects", (route) =>
+    route.fulfill({ json: { projects: [], defaultProjectId: "" } }),
+  );
+  await page.goto(`/?session=${A}`);
+
+  const banner = page.locator(".error-banner");
+  const detail = banner.getByRole("alert");
+  const retry = page.getByRole("button", { name: "Retry connection" });
+  await expect(detail).toHaveText(missingProject);
+  await retry.click();
+  await expect.poll(() => failedOpens).toBe(2);
+  await expect(banner).toContainText("Connection failed");
+  await expect(detail).toHaveCount(0);
+
+  failure = "Host startup failed";
+  await retry.click();
+  await expect(detail).toHaveText(failure);
+  await banner.getByRole("button", { name: "Dismiss" }).click();
+  await expect(detail).toHaveCount(0);
+  await expect(retry).toBeVisible();
+  await retry.click();
+  await expect.poll(() => failedOpens).toBe(4);
+  await expect(banner).toContainText("Connection failed");
+  await expect(detail).toHaveCount(0);
+
+  failure = "";
+  await retry.click();
+  await expect(banner).toHaveCount(0);
+  await expect.poll(() => host.streamClosers.length).toBe(1);
+
+  retired = true;
+  failure = missingProject;
+  host.streamClosers[0]();
+  await expect.poll(() => failedOpens).toBe(5);
+  await expect(banner).toContainText("Connection failed");
+  await expect(detail).toHaveCount(0);
+
+  await page.reload();
+  await expect.poll(() => failedOpens).toBe(6);
+  await expect(banner).toContainText("Connection failed");
+  await expect(detail).toHaveCount(0);
+  await expect(retry).toBeVisible();
+});

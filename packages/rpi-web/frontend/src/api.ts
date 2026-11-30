@@ -700,7 +700,8 @@ export async function hostIsRetired(
     });
     return session.status === "offline" || session.status === "closed";
   } catch (cause) {
-    if (signal?.aborted) throw cause;
+    if (signal?.aborted || (cause instanceof ApiError && cause.status === 401))
+      throw cause;
     return null;
   }
 }
