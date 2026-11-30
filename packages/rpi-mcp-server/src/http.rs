@@ -1,11 +1,10 @@
 //! MCP Streamable HTTP transport.
 //!
-//! One HTTP session maps to one native session. Each session reuses the stdio
-//! dispatcher: inbound frames arrive over a channel and every frame the
-//! dispatcher writes is broadcast to the HTTP requests waiting on that session.
+//! One HTTP session maps to one native session and reuses the MCP dispatcher.
+//! Each request carries its own reply channel. The session channel carries
+//! resource updates for standalone GET readers.
 
-use crate::protocol::serve as serve_stdio;
-use crate::protocol::MAX_FRAME;
+use crate::protocol::{serve_frames, Frame, IncomingFrame, ReplySink, MAX_FRAME};
 use crate::{McpServer, ServerOptions};
 use axum::{
     body::{Body, Bytes},
@@ -19,7 +18,6 @@ use axum::{
     Router,
 };
 use futures_util::{SinkExt, StreamExt};
-use rpi_plugin_sdk::stdio::InputLine;
 use serde_json::{json, Value};
 use std::{
     collections::{HashMap, HashSet},
@@ -34,7 +32,6 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 use tokio::{
-    io::AsyncWrite,
     net::TcpListener,
     sync::{broadcast, mpsc, watch},
     time::Instant,
@@ -52,6 +49,8 @@ pub const DEFAULT_MAX_SESSIONS: usize = 8;
 const SESSION_IDLE: Duration = Duration::from_secs(15 * 60);
 /// How long one POST waits for its own responses.
 const REQUEST_DEADLINE: Duration = Duration::from_secs(600);
+/// Pending outbound frames per reply stream or session subscription.
+const OUTBOUND_BUFFER: usize = 256;
 /// Bounded wait when stopping a session.
 const STOP_DEADLINE: Duration = Duration::from_secs(5);
 /// Retained SSE frames per stream; older events cannot be resumed.
@@ -260,8 +259,8 @@ impl StreamState {
 /// One HTTP session: its native server, inbound queue and outbound broadcast.
 struct HttpSession {
     id: String,
-    inbound: mpsc::Sender<String>,
-    outbound: broadcast::Sender<Value>,
+    inbound: mpsc::Sender<Frame>,
+    updates: broadcast::Sender<Value>,
     stop: watch::Sender<bool>,
     last_used: AtomicU64,
     task: Mutex<Option<tokio::task::JoinHandle<()>>>,
@@ -292,33 +291,30 @@ impl StreamRegistry {
 impl HttpSession {
     async fn spawn(server: McpServer) -> Arc<Self> {
         let server = Arc::new(server);
-        let (inbound, mut inbound_rx) = mpsc::channel::<String>(64);
-        let (outbound, _) = broadcast::channel::<Value>(256);
+        let (inbound, mut inbound_rx) = mpsc::channel(64);
+        let (updates, receiver) = broadcast::channel(OUTBOUND_BUFFER);
         let (stop, stop_rx) = watch::channel(false);
-        let writer = BroadcastWriter {
-            sender: outbound.clone(),
-            buffer: Vec::new(),
-        };
+        let notifications = ReplySink::Stream(updates.clone());
         let notification_log = StreamState::new();
         let _log_task = HttpSession::spawn_notification_log(
-            outbound.subscribe(),
+            receiver,
             Arc::clone(&notification_log),
             stop.subscribe(),
         );
         let task = tokio::spawn(async move {
             let poll = move || {
                 Ok(match inbound_rx.try_recv() {
-                    Ok(line) => InputLine::Line(line),
-                    Err(mpsc::error::TryRecvError::Empty) => InputLine::Pending,
-                    Err(mpsc::error::TryRecvError::Disconnected) => InputLine::Eof,
+                    Ok(frame) => IncomingFrame::Line(frame),
+                    Err(mpsc::error::TryRecvError::Empty) => IncomingFrame::Pending,
+                    Err(mpsc::error::TryRecvError::Disconnected) => IncomingFrame::Eof,
                 })
             };
-            let _ = serve_stdio(server, poll, None, stop_rx, writer).await;
+            serve_frames(server, poll, stop_rx, notifications).await;
         });
         Arc::new(Self {
             id: uuid::Uuid::new_v4().to_string(),
             inbound,
-            outbound,
+            updates,
             stop,
             last_used: AtomicU64::new(now_ms()),
             task: Mutex::new(Some(task)),
@@ -328,7 +324,7 @@ impl HttpSession {
     }
 
     /// Copy server notifications into the retained log so a `GET /mcp` stream can
-    /// replay them. Responses stay with the POST that asked for them.
+    /// replay them.
     fn spawn_notification_log(
         mut outbound: broadcast::Receiver<Value>,
         log: Arc<StreamState>,
@@ -342,8 +338,7 @@ impl HttpSession {
                     frame = outbound.recv() => frame,
                 };
                 match frame {
-                    Ok(frame) if frame.get("method").is_some() => log.append(frame),
-                    Ok(_) => continue,
+                    Ok(frame) => log.append(frame),
                     Err(broadcast::error::RecvError::Lagged(skipped)) => {
                         log.append(json!({
                             "jsonrpc": "2.0",
@@ -395,44 +390,6 @@ impl HttpSession {
 
 async fn session_ended(stop: &mut watch::Receiver<bool>) {
     let _ = stop.wait_for(|closed| *closed).await;
-}
-
-/// Splits the dispatcher's byte stream into JSON frames on the session bus.
-struct BroadcastWriter {
-    sender: broadcast::Sender<Value>,
-    buffer: Vec<u8>,
-}
-
-impl AsyncWrite for BroadcastWriter {
-    fn poll_write(
-        mut self: Pin<&mut Self>,
-        _: &mut std::task::Context<'_>,
-        buf: &[u8],
-    ) -> std::task::Poll<std::io::Result<usize>> {
-        self.buffer.extend_from_slice(buf);
-        while let Some(end) = self.buffer.iter().position(|byte| *byte == b'\n') {
-            let line: Vec<u8> = self.buffer.drain(..=end).collect();
-            let text = String::from_utf8_lossy(&line[..line.len() - 1]).to_string();
-            if let Ok(value) = serde_json::from_str::<Value>(text.trim()) {
-                let _ = self.sender.send(value);
-            }
-        }
-        std::task::Poll::Ready(Ok(buf.len()))
-    }
-
-    fn poll_flush(
-        self: Pin<&mut Self>,
-        _: &mut std::task::Context<'_>,
-    ) -> std::task::Poll<std::io::Result<()>> {
-        std::task::Poll::Ready(Ok(()))
-    }
-
-    fn poll_shutdown(
-        self: Pin<&mut Self>,
-        _: &mut std::task::Context<'_>,
-    ) -> std::task::Poll<std::io::Result<()>> {
-        std::task::Poll::Ready(Ok(()))
-    }
 }
 
 /// One slot is held from the beginning of startup until the session is removed.
@@ -765,12 +722,28 @@ async fn handle_post(State(state): State<AppState>, headers: HeaderMap, body: By
         .filter(|frame| is_request(frame))
         .map(|frame| frame["id"].clone())
         .collect();
-    let stream_requested = wants_stream(&frames, &headers);
+    let streaming = wants_stream(&frames, &headers);
 
-    let mut outbound = session.outbound.subscribe();
+    let capacity = if streaming {
+        OUTBOUND_BUFFER
+    } else {
+        frames.len().clamp(1, OUTBOUND_BUFFER)
+    };
+    let (replies, mut outbound) = broadcast::channel(capacity);
+    let replies = if streaming {
+        ReplySink::Stream(replies)
+    } else {
+        ReplySink::Json(replies)
+    };
     let deadline = Instant::now() + REQUEST_DEADLINE;
     let mut stop = session.stop.subscribe();
-    let forward = forward_frames(session.inbound.clone(), frames, deadline, stop.clone());
+    let forward = forward_frames(
+        session.inbound.clone(),
+        frames,
+        replies,
+        deadline,
+        stop.clone(),
+    );
     if ids.is_empty() {
         // Notifications and responses only: 202 with no body.
         return match forward.await {
@@ -779,7 +752,7 @@ async fn handle_post(State(state): State<AppState>, headers: HeaderMap, body: By
         };
     }
 
-    if stream_requested {
+    if streaming {
         let stream = StreamState::new();
         session
             .streams
@@ -823,14 +796,19 @@ fn with_cors(state: &AppState, headers: &HeaderMap, mut response: Response) -> R
 
 /// Forward in request order under the same deadline used to gather replies.
 async fn forward_frames(
-    inbound: mpsc::Sender<String>,
+    inbound: mpsc::Sender<Frame>,
     frames: Vec<Value>,
+    replies: ReplySink,
     deadline: Instant,
     mut stop: watch::Receiver<bool>,
 ) -> Result<(), HttpError> {
     let forward = async {
         for frame in frames {
-            inbound.send(frame.to_string()).await.map_err(|_| {
+            let input = Frame {
+                text: frame.to_string(),
+                reply_to: Some(replies.clone()),
+            };
+            inbound.send(input).await.map_err(|_| {
                 HttpError::new(StatusCode::SERVICE_UNAVAILABLE, "session is shutting down")
             })?;
         }
@@ -899,7 +877,7 @@ async fn gather(
     Ok(responses)
 }
 
-/// Drain the session's frames into a retained stream.
+/// Drain the request's frames into a retained stream.
 fn spawn_stream(
     stream: Arc<StreamState>,
     mut outbound: broadcast::Receiver<Value>,
@@ -1193,30 +1171,29 @@ async fn handle_websocket(
         },
     };
     session.touch();
-    let outbound = session.outbound.subscribe();
-    let inbound = session.inbound.clone();
-    let session_id = session.id.clone();
+    let (replies, outbound) = broadcast::channel(OUTBOUND_BUFFER);
     upgrade
         .max_message_size(MAX_BODY)
-        .on_upgrade(move |socket| pump(socket, session_id, inbound, outbound, session))
+        .on_upgrade(move |socket| pump(socket, session, replies, outbound))
 }
 
 /// Bridge one socket onto the session's dispatcher queues.
 async fn pump(
     socket: WebSocket,
-    session_id: String,
-    inbound: mpsc::Sender<String>,
-    mut outbound: broadcast::Receiver<Value>,
     session: Arc<HttpSession>,
+    replies: broadcast::Sender<Value>,
+    mut outbound: broadcast::Receiver<Value>,
 ) {
     let mut stop = session.stop.subscribe();
     let conversation = async {
         let (mut sink, mut stream) = socket.split();
+        let mut updates = session.updates.subscribe();
+        let replies = ReplySink::Stream(replies);
         // Announce the handle first so a client can reattach after a reconnect.
         let hello = json!({
             "jsonrpc": "2.0",
             "method": "rpi/session",
-            "params": {"sessionId": session_id},
+            "params": {"sessionId": session.id},
         });
         if sink
             .send(Message::Text(hello.to_string().into()))
@@ -1227,23 +1204,28 @@ async fn pump(
         }
         loop {
             tokio::select! {
-                incoming = stream.next() => match incoming {
-                    Some(Ok(Message::Text(text))) => {
-                        session.touch();
-                        if inbound.send(text.to_string()).await.is_err() {
-                            break;
-                        }
+                incoming = stream.next() => {
+                    let text = match incoming {
+                        Some(Ok(Message::Text(text))) => text.to_string(),
+                        Some(Ok(Message::Binary(bytes))) => match String::from_utf8(bytes.to_vec()) {
+                            Ok(text) => text,
+                            Err(_) => continue,
+                        },
+                        Some(Ok(Message::Close(_))) | None | Some(Err(_)) => break,
+                        Some(Ok(_)) => continue,
+                    };
+                    session.touch();
+                    let frame = Frame { text, reply_to: Some(replies.clone()) };
+                    if session.inbound.send(frame).await.is_err() {
+                        break;
                     }
-                    Some(Ok(Message::Binary(bytes))) => {
-                        session.touch();
-                        if let Ok(text) = String::from_utf8(bytes.to_vec()) {
-                            let _ = inbound.send(text).await;
-                        }
-                    }
-                    Some(Ok(Message::Close(_))) | None | Some(Err(_)) => break,
-                    Some(Ok(_)) => continue,
                 },
-                outgoing = outbound.recv() => match outgoing {
+                outgoing = async {
+                    tokio::select! {
+                        reply = outbound.recv() => reply,
+                        update = updates.recv() => update,
+                    }
+                } => match outgoing {
                     Ok(value) => {
                         if sink.send(Message::Text(value.to_string().into())).await.is_err() {
                             break;
@@ -1732,15 +1714,7 @@ mod tests {
                             .unwrap();
                     }
                     upgrade.on_upgrade(move |socket| async move {
-                        pump(
-                            socket,
-                            session.id.clone(),
-                            session.inbound.clone(),
-                            receiver,
-                            session,
-                        )
-                        .await;
-                        drop(sender);
+                        pump(socket, session, sender, receiver).await;
                     })
                 }
             }),

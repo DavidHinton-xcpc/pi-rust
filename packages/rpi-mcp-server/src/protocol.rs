@@ -235,8 +235,11 @@ impl McpServer {
         method: &str,
         params: Value,
         deadline: Duration,
-        out: &mpsc::Sender<Value>,
+        out: &ReplySink,
     ) -> Option<Value> {
+        if !out.supports_messages() {
+            return None;
+        }
         let id = Value::String(uuid::Uuid::new_v4().to_string());
         let (sender, receiver) = oneshot::channel();
         self.state
@@ -250,7 +253,7 @@ impl McpServer {
         };
         let frame = json!({"jsonrpc":"2.0","id":id,"method":method,"params":params});
         tokio::time::timeout(deadline, async {
-            send(out, frame).await.ok()?;
+            out.send(frame).await.ok()?;
             receiver.await.ok()
         })
         .await
@@ -326,7 +329,7 @@ impl McpServer {
         self: &Arc<Self>,
         method: &str,
         params: Option<Value>,
-        out: &mpsc::Sender<Value>,
+        notifications: &ReplySink,
     ) -> Result<Value, RpcError> {
         if (method.starts_with("tools/") || method.starts_with("resources/")) && !self.initialized()
         {
@@ -348,7 +351,7 @@ impl McpServer {
             }
             "resources/list" => Ok(json!({"resources": resource_definitions()})),
             "resources/read" => self.read_resource(params).await,
-            "resources/subscribe" => self.subscribe_resource(params, out),
+            "resources/subscribe" => self.subscribe_resource(params, notifications),
             "resources/unsubscribe" => self.unsubscribe_resource(params),
             other => Err(RpcError::method_not_found(other)),
         }
@@ -404,7 +407,7 @@ impl McpServer {
     fn subscribe_resource(
         self: &Arc<Self>,
         params: Option<Value>,
-        out: &mpsc::Sender<Value>,
+        out: &ReplySink,
     ) -> Result<Value, RpcError> {
         let uri = resource_uri(params)?;
         if !resource_definitions()
@@ -444,7 +447,7 @@ impl McpServer {
     async fn watch_settlements(
         self: Arc<Self>,
         mut events: broadcast::Receiver<rpi_extcore::host::BufferedEvent>,
-        out: mpsc::Sender<Value>,
+        out: ReplySink,
     ) {
         loop {
             match events.recv().await {
@@ -479,7 +482,7 @@ impl McpServer {
         self: &Arc<Self>,
         id: &Value,
         params: Option<Value>,
-        out: &mpsc::Sender<Value>,
+        out: &ReplySink,
         mut cancelled: watch::Receiver<bool>,
     ) {
         let call = match self.initialized() {
@@ -531,7 +534,7 @@ impl McpServer {
     async fn execute(
         self: &Arc<Self>,
         call: ToolCall,
-        out: &mpsc::Sender<Value>,
+        out: &ReplySink,
         cancelled: &mut watch::Receiver<bool>,
     ) -> Result<Value, String> {
         let arguments = call.arguments;
@@ -581,7 +584,7 @@ impl McpServer {
         &self,
         request_id: &str,
         event: &Value,
-        out: &mpsc::Sender<Value>,
+        out: &ReplySink,
     ) -> Option<Value> {
         if !self.state.lock().expect("server state").elicitation {
             return None;
@@ -635,7 +638,7 @@ impl McpServer {
     async fn operation(
         &self,
         message: Option<String>,
-        out: &mpsc::Sender<Value>,
+        out: &ReplySink,
         progress_token: Option<Value>,
         cancelled: &mut watch::Receiver<bool>,
     ) -> Result<Value, String> {
@@ -663,10 +666,11 @@ impl McpServer {
     async fn drive_operation(
         &self,
         run: &mut PromptRun,
-        out: &mpsc::Sender<Value>,
+        out: &ReplySink,
         progress_token: Option<Value>,
     ) -> Result<Value, String> {
         let mut text = ToolText::default();
+        let progress_token = progress_token.filter(|_| out.supports_messages());
         let mut progress_chars = 0;
         let mut cancelled = false;
         let mut denied: Vec<String> = Vec::new();
@@ -803,8 +807,50 @@ pub async fn run(
     serve(server, move || input.poll_line(), pending, stop, output).await
 }
 
-/// Transport-independent dispatcher. `poll` yields one stdin line at a time and
-/// `out` receives serialized JSON-RPC frames, one per line.
+/// Where the dispatcher can send a reply and any messages preceding it.
+#[derive(Clone)]
+pub(crate) enum ReplySink {
+    Stdio(mpsc::Sender<Value>),
+    Stream(broadcast::Sender<Value>),
+    Json(broadcast::Sender<Value>),
+}
+
+impl ReplySink {
+    fn supports_messages(&self) -> bool {
+        !matches!(self, Self::Json(_))
+    }
+
+    async fn send(&self, value: Value) -> Result<(), ()> {
+        match self {
+            Self::Stdio(sender) => sender.send(value).await.map_err(|_| ()),
+            Self::Stream(sender) | Self::Json(sender) => {
+                sender.send(value).map(|_| ()).map_err(|_| ())
+            }
+        }
+    }
+}
+
+pub(crate) struct Frame {
+    pub text: String,
+    pub reply_to: Option<ReplySink>,
+}
+
+impl Frame {
+    fn stdio(text: String) -> Self {
+        Self {
+            text,
+            reply_to: None,
+        }
+    }
+}
+
+pub(crate) enum IncomingFrame {
+    Line(Frame),
+    Pending,
+    Eof,
+}
+
+/// Serve stdio with one serialized JSON-RPC frame per line.
 pub async fn serve<W, F>(
     server: Arc<McpServer>,
     mut poll: F,
@@ -819,12 +865,20 @@ where
     let (sender, receiver) = mpsc::channel(OUTPUT_QUEUE);
     let (input_eof, eof_rx) = watch::channel(false);
     let mut writer = tokio::spawn(writer_task(out, receiver, eof_rx));
+    let mut poll = move || {
+        Ok(match poll()? {
+            InputLine::Line(line) => IncomingFrame::Line(Frame::stdio(line)),
+            InputLine::Pending => IncomingFrame::Pending,
+            InputLine::Eof => IncomingFrame::Eof,
+        })
+    };
+    let stdio = ReplySink::Stdio(sender.clone());
     let mut calls = JoinSet::new();
     let input_end = tokio::select! {
         biased;
         _ = stopped(&mut stop) => InputEnd::Stopped,
         _ = sender.closed() => InputEnd::Failed,
-        end = dispatch_input(&server, &sender, &mut calls, &mut poll, pending) => end,
+        end = dispatch_input(&server, &stdio, &mut calls, &mut poll, pending) => end,
     };
     let mut code = i32::from(input_end == InputEnd::Failed);
     let mut drain_output = input_end == InputEnd::Eof;
@@ -848,9 +902,8 @@ where
     if !drain_output {
         writer.abort();
     }
-    calls.shutdown().await;
-    let _ = tokio::time::timeout(Duration::from_secs(1), server.session.abort_run()).await;
-    server.close().await;
+    close_dispatcher(&server, &mut calls).await;
+    drop(stdio);
     drop(sender);
 
     let written = if drain_output {
@@ -878,6 +931,30 @@ where
     code
 }
 
+/// Dispatch frames supplied by a channel transport.
+pub(crate) async fn serve_frames<F>(
+    server: Arc<McpServer>,
+    mut poll: F,
+    mut stop: watch::Receiver<bool>,
+    session_out: ReplySink,
+) where
+    F: FnMut() -> std::io::Result<IncomingFrame>,
+{
+    let mut calls = JoinSet::new();
+    tokio::select! {
+        biased;
+        _ = stopped(&mut stop) => {}
+        _ = dispatch_input(&server, &session_out, &mut calls, &mut poll, None) => {}
+    }
+    close_dispatcher(&server, &mut calls).await;
+}
+
+async fn close_dispatcher(server: &McpServer, calls: &mut JoinSet<()>) {
+    calls.shutdown().await;
+    let _ = tokio::time::timeout(Duration::from_secs(1), server.session.abort_run()).await;
+    server.close().await;
+}
+
 #[derive(PartialEq, Eq)]
 enum InputEnd {
     Eof,
@@ -891,18 +968,21 @@ async fn stopped(stop: &mut watch::Receiver<bool>) {
 
 async fn dispatch_input<F>(
     server: &Arc<McpServer>,
-    sender: &mpsc::Sender<Value>,
+    session_out: &ReplySink,
     calls: &mut JoinSet<()>,
     poll: &mut F,
     mut pending: Option<String>,
 ) -> InputEnd
 where
-    F: FnMut() -> std::io::Result<InputLine>,
+    F: FnMut() -> std::io::Result<IncomingFrame>,
 {
     let permits = Arc::new(Semaphore::new(MAX_CONCURRENT_CALLS));
     loop {
         while calls.try_join_next().is_some() {}
-        let line = match next_line(&mut pending, poll).await {
+        let Frame {
+            text: line,
+            reply_to,
+        } = match next_line(&mut pending, poll).await {
             Ok(Some(line)) => line,
             Ok(None) => return InputEnd::Eof,
             Err(error) => {
@@ -910,6 +990,7 @@ where
                 return InputEnd::Failed;
             }
         };
+        let sender = reply_to.as_ref().unwrap_or(session_out);
         if line.len() > MAX_FRAME {
             let response = error_response(
                 Value::Null,
@@ -1005,7 +1086,7 @@ where
         }
 
         let response = match server
-            .handle_request(&request.method, request.params, sender)
+            .handle_request(&request.method, request.params, session_out)
             .await
         {
             Ok(result) => ok_response(id, result),
@@ -1030,23 +1111,28 @@ async fn writer_task<W: AsyncWrite + Unpin>(
     Ok(())
 }
 
-/// Queue one outbound frame. `Err` means the client is gone.
-async fn send(out: &mpsc::Sender<Value>, value: Value) -> Result<(), ()> {
-    out.send(value).await.map_err(|_| ())
+/// Queue one outbound frame. A lost stdio reader stops the dispatcher.
+async fn send(out: &ReplySink, value: Value) -> Result<(), ()> {
+    let result = out.send(value).await;
+    if matches!(out, ReplySink::Stdio(_)) {
+        return result;
+    }
+    // Other requests can still use the dispatcher after one reader disconnects.
+    Ok(())
 }
 
-async fn next_line<F>(pending: &mut Option<String>, poll: &mut F) -> std::io::Result<Option<String>>
+async fn next_line<F>(pending: &mut Option<String>, poll: &mut F) -> std::io::Result<Option<Frame>>
 where
-    F: FnMut() -> std::io::Result<InputLine>,
+    F: FnMut() -> std::io::Result<IncomingFrame>,
 {
     loop {
         if let Some(line) = pending.take() {
-            return Ok(Some(line));
+            return Ok(Some(Frame::stdio(line)));
         }
         match poll()? {
-            InputLine::Line(line) => return Ok(Some(line)),
-            InputLine::Eof => return Ok(None),
-            InputLine::Pending => tokio::time::sleep(Duration::from_millis(5)).await,
+            IncomingFrame::Line(frame) => return Ok(Some(frame)),
+            IncomingFrame::Eof => return Ok(None),
+            IncomingFrame::Pending => tokio::time::sleep(Duration::from_millis(5)).await,
         }
     }
 }
@@ -1542,6 +1628,7 @@ mod tests {
         let (session, _events) = HostSession::test_connection(input, 4);
         let server = McpServer::from_session(session);
         let (out, mut frames) = mpsc::channel(1);
+        let out = ReplySink::Stdio(out);
         let mut request = Box::pin(server.client_request(
             "elicitation/create",
             json!({}),
@@ -1588,7 +1675,8 @@ mod tests {
         let mut commands = BufReader::new(native).lines();
         let (session, events) = HostSession::test_connection(input, 8);
         let server = McpServer::from_session(session);
-        let (out, mut frames) = mpsc::channel(1);
+        let (output, mut frames) = mpsc::channel(1);
+        let out = ReplySink::Stdio(output.clone());
         out.send(Value::Null).await.unwrap();
         let (signal, mut cancelled) = watch::channel(false);
         let mut operation = Box::pin(server.operation(
@@ -1607,7 +1695,7 @@ mod tests {
             .send(json!({"type":"message_update","eventType":"text_delta","delta":"blocked"}))
             .unwrap();
         assert!(futures_util::poll!(&mut operation).is_pending());
-        assert_eq!(out.capacity(), 0);
+        assert_eq!(output.capacity(), 0);
 
         signal.send_replace(true);
         assert!(futures_util::poll!(&mut operation).is_pending());
@@ -1704,6 +1792,7 @@ mod tests {
         let (session, events) = HostSession::test_connection(stdin, 4);
         let server = Arc::new(McpServer::from_session(session));
         let (out, mut frames) = mpsc::channel(4);
+        let out = ReplySink::Stdio(out);
         server
             .subscribe_resource(Some(json!({"uri": TRANSCRIPT_URI})), &out)
             .unwrap();
@@ -1725,6 +1814,7 @@ mod tests {
         let (session, events) = HostSession::test_connection(stdin, 4);
         let server = Arc::new(McpServer::from_session(session));
         let (out, mut frames) = mpsc::channel(4);
+        let out = ReplySink::Stdio(out);
         server
             .subscribe_resource(Some(json!({"uri": STATE_URI})), &out)
             .unwrap();

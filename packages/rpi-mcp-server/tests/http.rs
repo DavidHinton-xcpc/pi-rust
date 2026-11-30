@@ -771,6 +771,17 @@ mod websocket {
         let response = next_json(&mut second).await;
         assert_eq!(response["id"], 3);
 
+        socket
+            .send(Message::Text(
+                json!({"jsonrpc":"2.0","id":4,"method":"ping"})
+                    .to_string()
+                    .into(),
+            ))
+            .await
+            .expect("ping on the original socket");
+        // A response to the second socket must not precede this ping reply.
+        assert_eq!(next_json(&mut socket).await["id"], 4);
+
         let _ = socket.close(None).await;
         let _ = second.close(None).await;
     }
@@ -1192,6 +1203,61 @@ mod resumption {
             1,
             "resuming after a discarded reply must not rerun the prompt"
         );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_streaming_prompts_progress_is_not_copied_to_standalone_get() {
+        let sse = start().await;
+        let subscribed = client()
+            .post(&sse.url)
+            .header("mcp-session-id", &sse.session)
+            .json(
+                &json!({"jsonrpc":"2.0","id":50,"method":"resources/subscribe","params":{
+                    "uri":"rpi://session/transcript"
+                }}),
+            )
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(subscribed.status(), 200);
+
+        let independent = client()
+            .get(&sse.url)
+            .header("accept", "text/event-stream")
+            .header("mcp-session-id", &sse.session)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(independent.status(), 200);
+        let response = prompt_request(&sse, None).await;
+        assert_eq!(response.status(), 200);
+        let mut post_body = response.text().await.unwrap();
+        let post_frames = parse(&mut post_body);
+        assert!(post_frames
+            .iter()
+            .any(|(_, frame)| { frame["method"] == "notifications/progress" }));
+        let mut independent_body = independent.bytes_stream();
+        let mut buffer = String::new();
+        let mut methods = Vec::new();
+        tokio::time::timeout(std::time::Duration::from_secs(3), async {
+            loop {
+                let bytes = independent_body.next().await.unwrap().unwrap();
+                buffer.push_str(std::str::from_utf8(&bytes).unwrap());
+                for (_, frame) in parse(&mut buffer) {
+                    let method = frame["method"].as_str().unwrap().to_owned();
+                    methods.push(method);
+                }
+                if methods
+                    .iter()
+                    .any(|method| method == "notifications/resources/updated")
+                {
+                    break;
+                }
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(methods, ["notifications/resources/updated"]);
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

@@ -75,6 +75,8 @@ notifications such as resource updates. A `Last-Event-ID` from an interrupted
 POST resumes that POST stream and can deliver its original reply. A cursor
 from the standalone stream replays that stream. The server returns `400` for
 a missing session header or malformed cursor and `404` for an unknown stream.
+Prompt progress and elicitation use the SSE stream opened by the originating
+POST.
 
 ## What the client can call
 
