@@ -461,9 +461,10 @@ impl Service {
 
     /// Start an optional service-owned reaper for idle native hosts. Closing a
     /// host preserves its registry entry and native transcript; the next Web
-    /// open can restore it.
+    /// open can restore it. Between passes the reaper holds only a weak
+    /// reference to the service. It exits on its next tick if ownership ended.
     pub fn spawn_idle_reaper(self: &Arc<Self>, timeout: Duration) -> tokio::task::JoinHandle<()> {
-        let state = Arc::clone(self);
+        let owner = Arc::downgrade(self);
         tokio::spawn(async move {
             let interval = timeout
                 .min(Duration::from_secs(60))
@@ -472,6 +473,9 @@ impl Service {
             ticker.tick().await;
             loop {
                 ticker.tick().await;
+                let Some(state) = owner.upgrade() else {
+                    break;
+                };
                 if state.closing.load(std::sync::atomic::Ordering::Acquire) {
                     break;
                 }

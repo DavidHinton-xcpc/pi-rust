@@ -93,6 +93,21 @@ impl Fixture {
         std::fs::remove_dir_all(self.root).unwrap();
     }
 }
+
+#[tokio::test(start_paused = true)]
+async fn idle_reaper_releases_a_dropped_service_and_exits() {
+    let Fixture { service, root, .. } = Fixture::new().await;
+    let owner = Arc::downgrade(&service);
+    let reaper = service.spawn_idle_reaper(Duration::from_secs(1));
+    drop(service);
+
+    let owner_released = owner.upgrade().is_none();
+    let result = tokio::time::timeout(Duration::from_secs(2), reaper).await;
+    std::fs::remove_dir_all(root).unwrap();
+    assert!(owner_released, "idle reaper retained the service");
+    result.expect("idle reaper did not exit").unwrap();
+}
+
 #[tokio::test]
 async fn late_activity_cannot_restore_a_retired_sessions_timestamp() {
     let fixture = Fixture::new().await;
