@@ -80,8 +80,24 @@ class Client:
         self.process.stderr.close()
 
 
-def check(command, env, cwd, store):
+def replay_updates(updates, session_id):
     from compact_protocol import controls
+
+    frames, _ = controls(updates, session_id)
+    history = []
+    for frame in frames:
+        params = frame.get("params", {})
+        update = params.get("update", {})
+        if update.get("sessionUpdate") == "usage_update":
+            assert frame["method"] == "session/update" and params["sessionId"] == session_id, frame
+            assert isinstance(update["used"], int) and update["used"] >= 0, frame
+            assert isinstance(update["size"], int) and update["size"] > 0, frame
+        else:
+            history.append(frame)
+    return history
+
+
+def check(command, env, cwd, store):
     first = Client(command, env)
     try:
         result, _ = first.request("initialize", {"protocolVersion": 1})
@@ -104,10 +120,13 @@ def check(command, env, cwd, store):
     finally:
         first.close()
 
-    files = list((store / session_id).rglob("*.jsonl"))
+    # Native may keep an adjacent .progress.jsonl sidecar.
+    files = list((store / session_id).rglob(f"*_{session_id}.jsonl"))
     assert len(files) == 1, files
     path = files[0]
     entries = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
+    header = entries[0]
+    assert header["kind"] == "header" and header["version"] == 4 and header["id"] == session_id
     seq = max((entry.get("seq", 0) for entry in entries), default=0) + 1
     leaf = None
     for entry in entries:
@@ -132,10 +151,9 @@ def check(command, env, cwd, store):
                 assert any(item.get("params", {}).get("update", {}).get("content", {}).get("text")
                            == "ACP_RESTART_HISTORY" for item in updates), updates
             else:
-                history, _ = controls(updates, session_id)
-                assert history == [], updates
+                assert not replay_updates(updates, session_id), updates
             result, updates = client.request("session/load", {"sessionId": "rpi-old-1", "cwd": cwd})
-            assert "error" in result and not controls(updates, session_id)[0], (result, updates)
+            assert "error" in result and not replay_updates(updates, session_id), (result, updates)
             result, _ = client.request("session/load", {"sessionId": str(uuid.uuid4()), "cwd": cwd})
             assert "error" in result, result
         finally:
