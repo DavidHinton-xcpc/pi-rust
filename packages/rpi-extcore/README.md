@@ -35,7 +35,9 @@ blocking child-tree reaper owns that lock through actual child exit, not just
 RPC EOF, request cancellation, a stop acknowledgement or a cleanup waiter
 returning. If exit cannot be confirmed, cleanup stays owned and same-ID launches
 in that directory fail closed. Confirmed cleanup releases the lock before it
-signals completion. Stable lock files are never unlinked; their existence alone
+signals completion. The reaper explicitly unlocks the file so a concurrent
+Unix fork holding a descriptor copy cannot prolong launch exclusion. Stable
+lock files are never unlinked; their existence alone
 is not evidence of an active owner.
 
 This is launch/cleanup exclusion for callers using the same timings directory

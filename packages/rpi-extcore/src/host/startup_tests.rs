@@ -278,6 +278,23 @@ exit 1
         );
     }
 
+    #[test]
+    fn releasing_a_launch_guard_unlocks_open_descriptor_copies() {
+        let fixture = Fixture::new(READY_SCRIPT);
+        let options = fixture.options();
+        let guard = LaunchGuard::acquire(&options).unwrap();
+        // Another child may still have the descriptor from fork before exec.
+        let inherited_descriptor = guard.file.try_clone().unwrap();
+        assert!(LaunchGuard::acquire(&options).is_err());
+        drop(guard);
+
+        let replacement = LaunchGuard::acquire(&options)
+            .expect("releasing the owner must unlock independently of descriptor lifetime");
+        drop(inherited_descriptor);
+        assert!(LaunchGuard::acquire(&options).is_err());
+        drop(replacement);
+    }
+
     #[tokio::test]
     async fn fork_cut_entrypoint_preserves_launch_ownership_and_arguments() {
         let f = Fixture::new(&format!("printf '%s\\n' \"$@\" > argv\n{READY_SCRIPT}"));

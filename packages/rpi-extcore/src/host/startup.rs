@@ -12,7 +12,7 @@ const STDERR_LIMIT: usize = 16 * 1024;
 const STDERR_DRAIN_GRACE: Duration = Duration::from_millis(200);
 
 pub(super) struct LaunchGuard {
-    _file: File,
+    file: File,
 }
 impl LaunchGuard {
     pub(super) fn acquire(options: &SessionOptions) -> Result<Self, String> {
@@ -41,7 +41,16 @@ impl LaunchGuard {
             }
         })?;
         // Never unlink this file: replacing its inode would split ownership.
-        Ok(Self { _file: file })
+        Ok(Self { file })
+    }
+}
+
+impl Drop for LaunchGuard {
+    fn drop(&mut self) {
+        // A concurrent Unix fork can briefly share the underlying open file
+        // description. Unlock before closing this handle so it cannot keep
+        // launch ownership after the reaper confirms exit.
+        let _ = fs2::FileExt::unlock(&self.file);
     }
 }
 
