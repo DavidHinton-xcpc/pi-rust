@@ -39,9 +39,14 @@ JSON paths are relative to the file, except a bare executable name, which is res
 
 ## Authentication and compatibility
 
-Use `RPI_HTTP_PASSWORD` for access authentication and `RPI_HTTP_ALLOWED_HOSTS` for allowed Host authorities. Both fall back to their legacy `RPI_WEB_*` names. The Web entrypoint keeps `RPI_WEB_*` precedence.
+Standalone HTTP reads `RPI_HTTP_PASSWORD` for access authentication and
+`RPI_HTTP_ALLOWED_HOSTS` for allowed Host authorities. Each falls back to the
+corresponding `RPI_WEB_*` variable when its primary variable is unavailable.
+The Web entrypoint reads its `RPI_WEB_*` variables first. An empty selected
+password disables password authentication. An empty selected allowlist uses
+`allowedHosts` from the configuration or the listener defaults.
 
-The existing `/api/v1` payloads, cookie authentication, `X-Rpi-Web: 1` mutation marker, SSE event names/IDs and `Last-Event-ID` behavior are preserved. Log in with `POST /api/v1/auth`, retain its cookie, and include the mutation marker on POST/DELETE requests. Secure cookies follow HTTPS Origin or trusted reverse-proxy `Forwarded`/`X-Forwarded-Proto` signals while remaining usable for direct local HTTP. Protected owner mutations perform a second `authorize_before_commit` check and suppress a successful response if the Lease was revoked while the operation was running. Model API credentials remain separate and are handled by the native host.
+The existing `/api/v1` payloads, cookie authentication, `X-Rpi-Web: 1` mutation marker, SSE event names/IDs and `Last-Event-ID` behavior are preserved. Log in with `POST /api/v1/auth`, retain its cookie, and include the mutation marker on POST/DELETE requests. Secure cookies follow HTTPS Origin or trusted reverse-proxy `Forwarded`/`X-Forwarded-Proto` signals while remaining usable for direct local HTTP. Protected owner mutations acquire an `authorize_commit` fence before dispatch. The request guard rechecks the lease before returning a successful response. Model API credentials remain separate and are handled by the native host.
 
 `GET /api/v1/sessions/{id}/events` emits `resync_required` when its replay cursor
 cannot be matched to the current native host's retained history. Clients should
