@@ -18,6 +18,7 @@
 //! the agent's tools run in the client's workspace.
 
 use rpi_extcore::host::{HostSession, SessionOptions};
+use rpi_extcore::run::PromptRun;
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -29,7 +30,7 @@ use tokio::io::AsyncWrite;
 use tokio::io::{AsyncBufReadExt, BufReader};
 #[cfg(test)]
 use tokio::process::Command;
-use tokio::sync::broadcast;
+use tokio::sync::{broadcast, watch};
 use tokio::task::{AbortHandle, JoinSet};
 
 use crate::protocol::{ContentBlock, Writer};
@@ -283,6 +284,20 @@ impl Session {
         acp_session_id: &str,
         blocks: &[ContentBlock],
     ) -> Result<&'static str, String> {
+        self.prompt_with_cancellation(writer, acp_session_id, blocks, None)
+            .await
+    }
+
+    pub(crate) async fn prompt_with_cancellation(
+        self: &Arc<Self>,
+        writer: &Arc<Writer>,
+        acp_session_id: &str,
+        blocks: &[ContentBlock],
+        cancellation: Option<watch::Receiver<bool>>,
+    ) -> Result<&'static str, String> {
+        if cancellation.as_ref().is_some_and(|cancel| *cancel.borrow()) {
+            return Ok("cancelled");
+        }
         let mut run = match compact_instructions(blocks) {
             Some(instructions) => self.rpc.begin_compaction(instructions).await?,
             None => match prompt_content(blocks)? {
@@ -290,9 +305,42 @@ impl Session {
                 None => self.rpc.begin_prompt(prompt_text(blocks)).await?,
             },
         };
+        let mut dialogs = DialogTasks::default();
+        let (stop_reason, settled) = {
+            let stream = self.stream_prompt(writer, acp_session_id, &mut run, &mut dialogs);
+            tokio::pin!(stream);
+            if let Some(mut cancellation) = cancellation {
+                // Begin queues the native command before this abort can run.
+                // Keep polling cancellation even if an ACP update is backpressured.
+                tokio::select! {
+                    biased;
+                    result = &mut stream => result,
+                    () = async {
+                        if cancellation.wait_for(|requested| *requested).await.is_ok() {
+                            let _ = self.abort().await;
+                        }
+                    } => stream.await,
+                }
+            } else {
+                stream.await
+            }
+        };
+        dialogs.cancel_all(writer, acp_session_id).await;
+        if settled {
+            self.refresh_context_usage(writer, acp_session_id).await;
+        }
+        stop_reason
+    }
+
+    async fn stream_prompt(
+        self: &Arc<Self>,
+        writer: &Arc<Writer>,
+        acp_session_id: &str,
+        run: &mut PromptRun,
+        dialogs: &mut DialogTasks,
+    ) -> (Result<&'static str, String>, bool) {
         let mut cancelled = false;
         let mut settled = false;
-        let mut dialogs = DialogTasks::default();
 
         let stop_reason = 'prompt: loop {
             let event = tokio::select! {
@@ -399,11 +447,7 @@ impl Session {
                 }
             }
         };
-        dialogs.cancel_all(writer, acp_session_id).await;
-        if settled {
-            self.refresh_context_usage(writer, acp_session_id).await;
-        }
-        stop_reason
+        (stop_reason, settled)
     }
 
     /// A presentation gate spans the native read and completed frame write.
@@ -1454,6 +1498,82 @@ mod tests {
                 expected
             );
         }
+    }
+
+    #[tokio::test]
+    async fn cancelling_before_start_sends_no_native_command() {
+        let (session, commands) = test_session();
+        let mut commands = BufReader::new(commands).lines();
+        let writer = Arc::new(Writer::with_output(tokio::io::sink()));
+        let (_cancel, cancelled) = watch::channel(true);
+        assert_eq!(
+            session
+                .prompt_with_cancellation(&writer, "s", &[], Some(cancelled))
+                .await,
+            Ok("cancelled"),
+        );
+        let (_cancel, live) = watch::channel(false);
+        let task = tokio::spawn({
+            let session = session.clone();
+            async move {
+                session
+                    .prompt_with_cancellation(&writer, "s", &[], Some(live))
+                    .await
+            }
+        });
+        let command = read_json(&mut commands).await;
+        assert_eq!(command["type"], "prompt");
+        settle_prompt(&session, &command, json!({"outcome":"completed"}));
+        assert_eq!(task.await.unwrap(), Ok("end_turn"));
+    }
+
+    #[tokio::test]
+    async fn cancelling_a_prompt_during_a_backpressured_update_reaches_native() {
+        use tokio::io::AsyncReadExt;
+        use tokio::time::{timeout, Duration};
+
+        let (session, commands) = test_session();
+        let mut commands = BufReader::new(commands).lines();
+        let (output, mut peer) = tokio::io::duplex(1);
+        let writer = Arc::new(Writer::with_output(output));
+        let (cancel, cancelled) = watch::channel(false);
+        let task = tokio::spawn({
+            let session = session.clone();
+            async move {
+                session
+                    .prompt_with_cancellation(&writer, "s", &[], Some(cancelled))
+                    .await
+            }
+        });
+        let prompt = read_json(&mut commands).await;
+        let events = session.events.as_ref().unwrap();
+        events.send(json!({"type":"response","id":prompt["id"],"success":true,"data":{"accepted":true}})).unwrap();
+        events
+            .send(
+                json!({"type":"message_update","eventType":"text_delta","delta":"blocked output"}),
+            )
+            .unwrap();
+        // A one-byte pipe proves the update has started while its write remains pending.
+        let first = timeout(Duration::from_secs(2), peer.read_u8())
+            .await
+            .unwrap()
+            .unwrap();
+        cancel.send_replace(true);
+        assert_eq!(read_json(&mut commands).await["type"], "abort");
+        events
+            .send(json!({"type":"agent_settled","outcome":"aborted"}))
+            .unwrap();
+        let mut frame = vec![first];
+        timeout(Duration::from_secs(2), peer.read_to_end(&mut frame))
+            .await
+            .unwrap()
+            .unwrap();
+        let frame: Value = serde_json::from_slice(&frame).unwrap();
+        assert_eq!(
+            frame["params"]["update"]["content"]["text"],
+            "blocked output"
+        );
+        assert_eq!(task.await.unwrap(), Ok("cancelled"));
     }
 
     #[tokio::test]

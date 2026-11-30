@@ -532,6 +532,12 @@ uncorrelated stream.
 | `agent_settled` with `outcome: completed` | prompt `stopReason: end_turn` (or `max_tokens` for length limits) |
 | rejected response or failed `agent_settled` | ACP request error |
 
+Cancellation targets the pending ACP prompt, including `/compact`. If it arrives
+before the prompt starts, the request returns `cancelled` without starting native
+work. Once the prompt has been queued to native, the adapter sends abort after
+that command and waits for settlement. `$/cancel_request` targets the supplied
+request ID, while `session/cancel` targets the session.
+
 ## Requirements
 
 * A current `rpi` RPC host with prompt `message`, `success`/`data` responses,

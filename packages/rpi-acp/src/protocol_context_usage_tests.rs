@@ -300,6 +300,134 @@ async fn dispatcher_usage_unknown_malformed_timeout_and_failed_settlement_preser
 }
 
 #[tokio::test]
+async fn immediate_cancel_completes_without_overtaking_native_prompt() {
+    for method in ["$/cancel_request", "session/cancel"] {
+        let id = "d304b7c4-ae49-41bc-97e8-f9aec9c0ed57";
+        let fixture = Native::new(id.into(), false).await;
+        fixture.data.lock().unwrap()["holdRun"] = json!(true);
+        let (out, peer) = tokio::io::duplex(65536);
+        let mut lines = BufReader::new(peer).lines();
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let (_stop_tx, stop) = watch::channel(false);
+        send_usage(
+            &tx,
+            1,
+            "session/prompt",
+            json!({"sessionId":id,"prompt":[{"type":"text","text":"cancel before native start"}]}),
+        );
+        let params = if method == "$/cancel_request" {
+            json!({"requestId":1})
+        } else {
+            json!({"sessionId":id})
+        };
+        send_usage(&tx, 2, method, params);
+        let server = run_connection_with_sessions(
+            stop,
+            || poll_usage(&mut rx),
+            None,
+            Arc::new(Writer::with_output(out)),
+            Err("unused".into()),
+            Arc::new(Mutex::new(HashMap::from([(
+                id.into(),
+                fixture.session.clone(),
+            )]))),
+        );
+        let scenario = async {
+            let mut replies = HashMap::new();
+            for _ in 0..2 {
+                let reply = usage_frame(&mut lines).await;
+                replies.insert(reply["id"].as_u64().unwrap(), reply["result"].clone());
+            }
+            assert_eq!(replies[&1], json!({"stopReason":"cancelled"}), "{method}");
+            assert_eq!(replies[&2], json!({}), "{method}");
+            let mut expected = fixture.types();
+            assert!(
+                expected.is_empty() || expected == ["prompt", "abort"],
+                "{method}: {expected:?}"
+            );
+
+            fixture.data.lock().unwrap()["holdRun"] = json!(false);
+            send_usage(
+                &tx,
+                3,
+                "session/prompt",
+                json!({"sessionId":id,"prompt":[{"type":"text","text":"next prompt"}]}),
+            );
+            assert_eq!(
+                usage_frame(&mut lines).await["result"]["stopReason"],
+                "end_turn"
+            );
+            expected.push("prompt".into());
+            assert_eq!(fixture.types(), expected);
+            drop(tx);
+        };
+        let (exit, ()) = tokio::time::timeout(Duration::from_secs(10), async {
+            tokio::join!(server, scenario)
+        })
+        .await
+        .unwrap();
+        assert_eq!(exit, 0);
+    }
+}
+
+#[tokio::test]
+async fn cancelling_a_second_prompt_does_not_abort_the_running_prompt() {
+    let id = "d304b7c4-ae49-41bc-97e8-f9aec9c0ed57";
+    let fixture = Native::new(id.into(), false).await;
+    fixture.data.lock().unwrap()["holdRun"] = json!(true);
+    let (out, peer) = tokio::io::duplex(65536);
+    let mut lines = BufReader::new(peer).lines();
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let (_stop_tx, stop) = watch::channel(false);
+    let server = run_connection_with_sessions(
+        stop,
+        || poll_usage(&mut rx),
+        None,
+        Arc::new(Writer::with_output(out)),
+        Err("unused".into()),
+        Arc::new(Mutex::new(HashMap::from([(
+            id.into(),
+            fixture.session.clone(),
+        )]))),
+    );
+    let scenario = async {
+        let prompt = json!({"sessionId":id,"prompt":[{"type":"text","text":"hold native run"}]});
+        send_usage(&tx, 1, "session/prompt", prompt.clone());
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while fixture.types().is_empty() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+
+        send_usage(&tx, 2, "session/prompt", prompt);
+        send_usage(&tx, 3, "$/cancel_request", json!({"requestId":2}));
+        let one = usage_frame(&mut lines).await;
+        let two = usage_frame(&mut lines).await;
+        let mut ids = [one["id"].as_u64().unwrap(), two["id"].as_u64().unwrap()];
+        ids.sort_unstable();
+        assert_eq!(ids, [2, 3], "{one}, {two}");
+        assert_eq!(fixture.types(), ["prompt"]);
+
+        // Closing still cancels the active prompt and joins it before replying.
+        send_usage(&tx, 4, "session/close", json!({"sessionId":id}));
+        let first = usage_frame(&mut lines).await;
+        assert_eq!(first["id"], 1);
+        assert_eq!(first["result"]["stopReason"], "cancelled");
+        assert_eq!(usage_frame(&mut lines).await["id"], 4);
+        assert_eq!(fixture.types(), ["prompt", "abort"]);
+        drop(tx);
+    };
+    let (exit, ()) = tokio::time::timeout(Duration::from_secs(10), async {
+        tokio::join!(server, scenario)
+    })
+    .await
+    .unwrap();
+    assert_eq!(exit, 0);
+}
+
+#[tokio::test]
 async fn dispatcher_usage_cancel_reads_after_settlement_and_unsupported_host_never_queries() {
     for supported in [true, false] {
         let id = "d304b7c4-ae49-41bc-97e8-f9aec9c0ed57";

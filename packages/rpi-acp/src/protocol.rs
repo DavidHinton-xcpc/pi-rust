@@ -714,7 +714,14 @@ fn request_key(id: &Value) -> String {
 struct PromptTask {
     session_id: String,
     session: Arc<Session>,
+    cancellation: watch::Sender<bool>,
     handle: tokio::task::JoinHandle<()>,
+}
+
+impl PromptTask {
+    fn cancel(&self) {
+        self.cancellation.send_replace(true);
+    }
 }
 
 async fn wait_prompt_task(task: PromptTask) {
@@ -749,7 +756,7 @@ async fn stop_live_session(
     let mut tasks = Vec::new();
     for key in task_keys {
         if let Some(task) = prompt_tasks.remove(&key) {
-            let _ = task.session.abort().await;
+            task.cancel();
             tasks.push(task);
         }
     }
@@ -768,7 +775,7 @@ async fn stop_live_session(
 async fn stop_all_prompt_tasks(prompt_tasks: &mut HashMap<String, PromptTask>) {
     let tasks: Vec<_> = prompt_tasks.drain().map(|(_, task)| task).collect();
     for task in &tasks {
-        let _ = task.session.abort().await;
+        task.cancel();
     }
     for task in tasks {
         wait_prompt_task(task).await;
@@ -1297,9 +1304,15 @@ where
                         let task_session = session.clone();
                         let task_session_id = session_id.clone();
                         let task_id = id.clone();
+                        let (cancellation, cancelled) = watch::channel(false);
                         let handle = tokio::spawn(async move {
                             match task_session
-                                .prompt(&writer, &task_session_id, &prompt)
+                                .prompt_with_cancellation(
+                                    &writer,
+                                    &task_session_id,
+                                    &prompt,
+                                    Some(cancelled),
+                                )
                                 .await
                             {
                                 Ok(stop_reason) => {
@@ -1320,6 +1333,7 @@ where
                             PromptTask {
                                 session_id,
                                 session,
+                                cancellation,
                                 handle,
                             },
                         );
@@ -1665,7 +1679,7 @@ where
                 };
                 let key = request_key(&request_id);
                 let prompt_found = if let Some(task) = prompt_tasks.get(&key) {
-                    let _ = task.session.abort().await;
+                    task.cancel();
                     true
                 } else {
                     false
@@ -1701,13 +1715,18 @@ where
                 };
                 query_tasks.cancel_session(&session_id).await;
                 live_tasks.cancel_session(&session_id).await;
-                let sessions_session = sessions.lock().await.get(&session_id).cloned();
-                if let Some(session) = sessions_session {
-                    let _ = session.abort().await;
+                let mut prompt_found = false;
+                for task in prompt_tasks
+                    .values()
+                    .filter(|task| task.session_id == session_id)
+                {
+                    task.cancel();
+                    prompt_found = true;
                 }
-                for task in prompt_tasks.values() {
-                    if task.session_id == session_id {
-                        let _ = task.session.abort().await;
+                if !prompt_found {
+                    let session = sessions.lock().await.get(&session_id).cloned();
+                    if let Some(session) = session {
+                        let _ = session.abort().await;
                     }
                 }
                 if let Some(id) = id {
