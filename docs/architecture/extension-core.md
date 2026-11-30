@@ -254,8 +254,9 @@ installed-extension qualification, Unix native execution or deployment.
 - The service observer persists the latest authoritative settlement timestamp
   from a dedicated coalescing watch. It reads the retained value when it starts
   and persists the final value before releasing its subscription at closure.
-  Service shutdown also flushes observations still awaiting a registry write,
-  including retired hosts that have left the live session map.
+  Service shutdown flushes observations still awaiting a registry write and
+  retries the latest observation per session retained after a write failure.
+  Both include retired hosts that have left the live session map.
   The service owns the live session and native host.
 - Preserve request-ID isolation, bounded queues, timeouts and cancellation
   cleanup.

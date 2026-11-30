@@ -272,6 +272,47 @@ async fn service_shutdown_flushes_a_retired_hosts_pending_settlement() {
 }
 
 #[tokio::test]
+async fn service_shutdown_retries_a_retired_hosts_turn_end_after_registry_recovers() {
+    let f = Fixture::new().await;
+    let (host, events, _peer) = f.connect().await;
+    events
+        .send_projected(json!({"type":"agent_settled","outcome":"completed","timestamp":432}))
+        .await;
+    host.terminate().await;
+    f.service.sessions.write().await.remove(&f.id);
+
+    let path = &f.service.config.registry;
+    let saved = path.with_extension("original.json");
+    std::fs::rename(path, &saved).unwrap();
+    // Replacing an existing directory with our atomic registry file fails
+    // even when the test user can write to its parent.
+    std::fs::create_dir(path).unwrap();
+    f.service.watch_turn_ends(&f.id, &host);
+    bounded(async {
+        while !f.service.turn_end_watchers.lock().unwrap().is_empty() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await;
+    f.service.shutdown().await;
+    std::fs::remove_dir(path).unwrap();
+    std::fs::rename(&saved, path).unwrap();
+    assert_eq!(
+        Registry::load(path.clone())
+            .unwrap()
+            .get(&f.id)
+            .unwrap()
+            .last_turn_ended_at,
+        None,
+    );
+
+    f.service.shutdown().await;
+    let reopened = Registry::load(path.clone()).unwrap();
+    assert_eq!(reopened.get(&f.id).unwrap().last_turn_ended_at, Some(432));
+    f.finish().await;
+}
+
+#[tokio::test]
 async fn turn_end_watcher_exits_when_the_host_already_closed() {
     let f = Fixture::new().await;
     let (host, _events, _peer) = f.connect().await;

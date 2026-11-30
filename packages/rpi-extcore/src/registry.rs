@@ -61,6 +61,8 @@ pub struct Registry {
     preferences: HashMap<String, SessionPreferences>,
     resources: HashMap<String, crate::resources::ResourceConfiguration>,
     deletions: HashMap<String, crate::deletion::DeletionPlan>,
+    /// Latest authoritative turn end per session whose local save failed.
+    pending_turn_ends: HashMap<String, u64>,
 }
 
 /// Default registry location, outside the project tree.
@@ -108,6 +110,7 @@ impl Registry {
             preferences: data.preferences,
             resources: data.resources,
             deletions: data.deletions,
+            pending_turn_ends: HashMap::new(),
         })
     }
 
@@ -347,6 +350,7 @@ impl Registry {
                 self.preferences = preferences;
                 return Err(error);
             }
+            self.pending_turn_ends.remove(session_id);
         }
         Ok(removed)
     }
@@ -358,7 +362,24 @@ impl Registry {
         self.note_turn_ends([(session_id, ended_at)])
     }
 
-    pub(crate) fn note_turn_ends<'a>(
+    pub(crate) fn flush_turn_ends(
+        &mut self,
+        settlements: &[(String, u64)],
+    ) -> Result<bool, String> {
+        let pending = std::mem::take(&mut self.pending_turn_ends);
+        self.note_turn_ends(
+            pending
+                .iter()
+                .map(|(id, timestamp)| (id.as_str(), *timestamp))
+                .chain(
+                    settlements
+                        .iter()
+                        .map(|(id, timestamp)| (id.as_str(), *timestamp)),
+                ),
+        )
+    }
+
+    fn note_turn_ends<'a>(
         &mut self,
         settlements: impl IntoIterator<Item = (&'a str, u64)>,
     ) -> Result<bool, String> {
@@ -385,9 +406,29 @@ impl Registry {
         if save {
             if let Err(error) = self.save_result() {
                 for (index, previous) in changes.into_iter().rev() {
-                    self.entries[index].last_turn_ended_at = previous;
+                    let entry = &mut self.entries[index];
+                    if let Some(timestamp) = entry.last_turn_ended_at {
+                        let pending = self
+                            .pending_turn_ends
+                            .entry(entry.session_id.clone())
+                            .or_default();
+                        *pending = (*pending).max(timestamp);
+                    }
+                    entry.last_turn_ended_at = previous;
                 }
                 return Err(error);
+            }
+        }
+        if !self.pending_turn_ends.is_empty() {
+            for (index, _) in &changes {
+                let entry = &self.entries[*index];
+                if self
+                    .pending_turn_ends
+                    .get(&entry.session_id)
+                    .is_some_and(|time| Some(*time) <= entry.last_turn_ended_at)
+                {
+                    self.pending_turn_ends.remove(&entry.session_id);
+                }
             }
         }
         Ok(!changes.is_empty())
@@ -716,10 +757,12 @@ mod tests {
         assert_eq!(registry.get("b").unwrap().last_turn_ended_at, None);
 
         std::fs::remove_dir(&path).unwrap();
-        assert!(registry.note_turn_ends(updates).unwrap());
+        assert!(registry
+            .flush_turn_ends(&[("a".into(), 8), ("b".into(), 21)])
+            .unwrap());
         let reopened = Registry::load(path).unwrap();
         assert_eq!(reopened.get("a").unwrap().last_turn_ended_at, Some(11));
-        assert_eq!(reopened.get("b").unwrap().last_turn_ended_at, Some(20));
+        assert_eq!(reopened.get("b").unwrap().last_turn_ended_at, Some(21));
     }
 
     #[test]

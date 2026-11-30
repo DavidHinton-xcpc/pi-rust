@@ -543,15 +543,9 @@ impl Service {
                     .map(|ended_at| (watcher.session_id.clone(), ended_at))
             })
             .collect::<Vec<_>>();
-        if !settlements.is_empty() {
-            let mut registry = self.registry.write().await;
-            if let Err(error) = registry.note_turn_ends(
-                settlements
-                    .iter()
-                    .map(|(session_id, ended_at)| (session_id.as_str(), *ended_at)),
-            ) {
-                eprintln!("rpi-extcore: cannot persist turn ends on shutdown: {error}");
-            }
+        let mut registry = self.registry.write().await;
+        if let Err(error) = registry.flush_turn_ends(&settlements) {
+            eprintln!("rpi-extcore: cannot persist turn ends on shutdown: {error}");
         }
     }
 }
