@@ -14,8 +14,10 @@ unpublished changes, regenerates changelogs and synchronizes
 `catalog/packages.json`; the workflow then tests the workspace, dry-runs
 `cargo publish --workspace`, merges the prepared metadata through a version pull
 request and publishes the crates with per-package `<package>-v<version>` tags
-and GitHub Releases. The job needs the `CARGO_REGISTRY_TOKEN` secret; `dry-run`
-validates every step without uploading. Versions already on crates.io are
+and GitHub Releases. Publish mode needs the `CARGO_REGISTRY_TOKEN` secret.
+`dry-run` validates the candidate metadata, workspace tests and crate packages
+in the runner checkout. Version PRs, release tags, uploads, and the
+cross-platform asset jobs require `publish`. Versions already on crates.io are
 skipped.
 
 Prebuilt assets are built from the exact release commit for Windows x64, Linux

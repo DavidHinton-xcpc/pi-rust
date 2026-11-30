@@ -12,9 +12,9 @@ publisher for these extensions, exactly like the upstream repository. Release
 plz bumps versions, updates changelogs and the catalog, then publishes to
 crates.io and creates per-package tags in **Actions → Version and publish
 crates** (dispatch `main`). The `mode` input defaults to `dry-run`, which
-validates the whole path without uploading; choose `publish` to release. It
-requires the `CARGO_REGISTRY_TOKEN` secret. Prebuilt archives and
-`rpi-extension.json` manifests are then attached to
+generates candidate versions, runs workspace tests and checks crate packaging.
+Choose `publish` to release with the `CARGO_REGISTRY_TOKEN` secret.
+Prebuilt archives and `rpi-extension.json` manifests are then attached to
 [Releases](https://github.com/pi-rust/rpi-extension/releases) for six target
 platforms. See [the release guide](docs/github-releases.md).
 
@@ -380,8 +380,10 @@ synchronizes `catalog/packages.json`, tests the workspace, dry-runs
 request, publishes the crates and creates the `<package>-v<version>` tags and
 GitHub Releases. The workflow then builds the cross-platform assets.
 
-- The `mode` input defaults to `dry-run`, which performs every step except
-  `release-plz release`, so the pipeline is verifiable without uploading.
+- The `mode` input defaults to `dry-run`. It generates candidate versions and
+  changelogs in the runner checkout, tests the workspace and checks crate
+  packaging. Version PRs, crate publication, release tags and cross-platform
+  asset workflows require `publish`.
 - Publishing needs the `CARGO_REGISTRY_TOKEN` repository secret with permission
   for every crate in the workspace.
 - Versions already on crates.io are skipped; only unpublished changes release.

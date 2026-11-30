@@ -10,8 +10,8 @@
 发布源，行为与上游仓库一致。release-plz 会升版本、更新 changelog 与目录，然后向
 crates.io 发布并创建各包标签，入口是
 **Actions → Version and publish crates**（在 `main` 上手动触发）。`mode` 输入默认
-`dry-run`，只验证全流程而不上传；选 `publish` 才真正发布，并且需要
-`CARGO_REGISTRY_TOKEN` 密钥。预编译归档与 `rpi-extension.json` 清单随后附到
+`dry-run`，在运行器内验证版本、工作区测试和 crate 打包。选择 `publish` 启动发布，
+需要 `CARGO_REGISTRY_TOKEN` 密钥。预编译归档与 `rpi-extension.json` 清单随后附到
 [Releases](https://github.com/pi-rust/rpi-extension/releases)，覆盖六个目标平台。
 详见[发布指南](docs/github-releases.md)。
 
@@ -340,8 +340,8 @@ rpi --im-message-server --im-profile feishu-main
 `cargo publish --workspace` 干跑，经版本 PR 合入元数据后发布 crate，并创建
 `<package>-v<version>` 标签与 GitHub Release，随后构建跨平台产物。
 
-- `mode` 输入默认 `dry-run`，除 `release-plz release` 外执行全部步骤，可在不上传的前提下
-  验证整条链路。
+- `mode` 输入默认 `dry-run`，在运行器内生成候选版本和 changelog，运行工作区测试并
+  检查 crate 打包。版本 PR、crate 发布、发布标签和跨平台产物工作流均要求 `publish`。
 - 真正发布需要 `CARGO_REGISTRY_TOKEN` 仓库密钥，并具备工作区内全部 crate 的发布权限。
 - crates.io 上已存在的版本会被跳过，只有未发布的改动才会发版。
 - 包标签由发布流程创建，且不可变更。

@@ -278,6 +278,7 @@ jobs:
         run: cargo publish --workspace --dry-run --allow-dirty --locked
 
       - name: Select release source and merge new metadata through a version PR
+        if: inputs.mode == 'publish'
         id: version
         env:
           GH_TOKEN: ${{ secrets.RELEASE_GITHUB_TOKEN || github.token }}
@@ -305,16 +306,17 @@ jobs:
       - name: Report dry-run
         if: inputs.mode != 'publish'
         run: |
-          echo "- dry-run: release metadata, the catalog and \`cargo publish --dry-run\` succeeded; no crate was uploaded." >> "$GITHUB_STEP_SUMMARY"
+          echo "- dry-run: release metadata, the catalog and \`cargo publish --dry-run\` succeeded. No version PR, release tag or asset was published." >> "$GITHUB_STEP_SUMMARY"
           git --no-pager diff --stat || true
 
       - name: Select package releases from this exact commit
+        if: inputs.mode == 'publish'
         id: tags
         run: python3 .github/scripts/select-release-tags.py
 
   assets:
     needs: release
-    if: needs.release.outputs.package_releases != '[]' && needs.release.outputs.package_releases != ''
+    if: inputs.mode == 'publish' && needs.release.outputs.package_releases != '[]' && needs.release.outputs.package_releases != ''
     uses: ./.github/workflows/release-assets.yml
     with:
       source_ref: ${{ needs.release.outputs.source_ref }}
@@ -331,7 +333,7 @@ jobs:
 
   web-assets:
     needs: release
-    if: needs.release.outputs.web_tag != ''
+    if: inputs.mode == 'publish' && needs.release.outputs.web_tag != ''
     uses: ./.github/workflows/release-web.yml
     with:
       source_ref: ${{ needs.release.outputs.source_ref }}

@@ -2,6 +2,7 @@
 
 import os
 import pathlib
+import re
 import shutil
 import subprocess
 import tempfile
@@ -141,6 +142,23 @@ class ReleaseVersionPrTests(unittest.TestCase):
             self.assertEqual(git(remote, "rev-parse", "refs/heads/main"), original_main)
             # The version PR stays open for a human merge or a clean rerun.
             self.assertEqual(git(remote, "branch", "--list", "codex/release-*"), "codex/release-123-1")
+
+
+class ReleaseModeTests(unittest.TestCase):
+    def test_crate_dry_run_excludes_remote_release_changes(self):
+        workflow = pathlib.Path(__file__).parents[1] / "workflows/release-cargo.yml"
+        text = workflow.read_text()
+        self.assertRegex(text, r"(?m)^        default: dry-run$")
+        release = text.split("\n  release:\n", 1)[1].split("\n  assets:\n", 1)[0]
+        steps = re.split(r"^      - ", release, flags=re.MULTILINE)
+        for marker in ("id: version", "run: release-plz release", "id: tags"):
+            with self.subTest(step=marker):
+                step, = [block for block in steps if f"\n        {marker}\n" in block]
+                self.assertRegex(step, r"(?m)^        if: inputs\.mode == 'publish'$")
+        for job in ("assets", "web-assets"):
+            with self.subTest(job=job):
+                body = re.split(r"\n  [\w-]+:\n", text.split(f"\n  {job}:\n", 1)[1], maxsplit=1)[0]
+                self.assertRegex(body, r"(?m)^    if: inputs\.mode == 'publish' && ")
 
 
 if __name__ == "__main__":
