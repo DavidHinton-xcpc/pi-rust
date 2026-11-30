@@ -363,7 +363,8 @@ Get-CimInstance Win32_Process -Filter ('ParentProcessId = ' + $env:SMOKE_PARENT)
         assert not (root / 'workspace' / 'config').exists(), 'config paths reinterpreted under child cwd'
         request(path + '/rename', {'title': 'Shared HTTP session'})
         request(path + '/metadata', {'tags': ['http', 'shared'], 'pinned': True})
-        assert request(path + '/snapshot')['sessionId'] == sid
+        original_snapshot = request(path + '/snapshot')
+        assert original_snapshot['sessionId'] == sid
         with opener.open(base + path + '/events', timeout=10) as stream:
             assert stream.readline().startswith(b'event: ready')
         checks.update(nativeRpc=True, snapshot=True, sse=True, relativeConfigPaths=True)
@@ -412,7 +413,22 @@ Get-CimInstance Win32_Process -Filter ('ParentProcessId = ' + $env:SMOKE_PARENT)
         request(path + '/open', {})
         assert request(path + '/commands', {'type': 'get_state'})['success']
         assert history(sid) == main
-        checks.update(restart=True, metadata=True)
+        reopened_snapshot = request(path + '/snapshot')
+        assert reopened_snapshot['eventEpoch'] != original_snapshot['eventEpoch']
+        stale_epoch = original_snapshot['eventEpoch']
+        cursor = reopened_snapshot['lastSeq']
+        resume = urllib.request.Request(
+            base + path + '/events?eventEpoch=' + stale_epoch,
+            headers={'Last-Event-ID': str(cursor)},
+        )
+        with opener.open(resume, timeout=10) as stream:
+            assert stream.readline().startswith(b'event: ready')
+            for _ in range(8):
+                if stream.readline().startswith(b'event: resync_required'):
+                    break
+            else:
+                raise AssertionError('old host epoch silently accepted the new host sequence')
+        checks.update(restart=True, metadata=True, oldEpochRequiresResync=True)
 
         child = request(path + '/clone', {'title': 'Synthetic clone child'})['sessionId']
         fixtures.add(child)

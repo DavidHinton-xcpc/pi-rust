@@ -12,8 +12,10 @@ use std::{convert::Infallible, future::Future, pin::Pin, sync::Arc};
 use tokio::sync::broadcast;
 
 #[derive(Debug, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub(super) struct EventQuery {
     after: Option<u64>,
+    event_epoch: Option<String>,
 }
 
 pub(super) async fn events(
@@ -27,7 +29,26 @@ pub(super) async fn events(
         .and_then(|value| value.to_str().ok())
         .and_then(|value| value.parse::<u64>().ok())
         .or(query.after);
-    let Some(subscription) = state.backend.subscribe_events(&id, after).await else {
+    let expected_epoch = match query
+        .event_epoch
+        .as_deref()
+        .map(uuid::Uuid::parse_str)
+        .transpose()
+    {
+        Ok(epoch) => epoch,
+        Err(_) => {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(json!({"error":"invalid event epoch","code":"invalid_event_epoch"})),
+            )
+                .into_response();
+        }
+    };
+    let Some(subscription) = state
+        .backend
+        .subscribe_events_with_epoch(&id, after, expected_epoch)
+        .await
+    else {
         return (
             StatusCode::NOT_FOUND,
             Json(json!({"error":"session not found"})),

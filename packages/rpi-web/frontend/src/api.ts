@@ -354,6 +354,7 @@ export interface SnapshotFrame {
   total: number;
   truncated: boolean;
   lastSeq: number;
+  eventEpoch?: string;
   leafId?: string | null;
   pendingResume?: boolean;
   pendingDialog?: {

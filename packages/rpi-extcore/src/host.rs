@@ -387,6 +387,7 @@ pub struct HostSession {
     worker: Worker,
     shutdown_gate: Mutex<()>,
     ready: Value,
+    event_epoch: uuid::Uuid,
     runtime: Arc<HostRuntime>,
     run_gate: Arc<Mutex<()>>,
     admission_gate: Arc<RwLock<()>>,
@@ -1128,6 +1129,7 @@ impl HostSession {
             .as_ref()
             .map(|_| Arc::new(AtomicBool::new(false)));
         let session = Arc::new(Self {
+            event_epoch: uuid::Uuid::new_v4(),
             child_owner,
             socket_eof: socket_eof.clone(),
             worker: Arc::new(Mutex::new(None)),
@@ -1511,6 +1513,7 @@ impl HostSession {
         let (turn_end, turn_end_observer) =
             tokio::sync::watch::channel(TurnEndObservation::default());
         let session = Arc::new(Self {
+            event_epoch: uuid::Uuid::new_v4(),
             child_owner: None,
             socket_eof: None,
             worker: Arc::new(Mutex::new(None)),
@@ -1632,6 +1635,16 @@ impl HostSession {
             .and_then(Value::as_array)
             .is_some_and(|events| events.iter().any(|value| value.as_str() == Some(event)))
     }
+    /// Identifies the native host lifetime to which projected cursors belong.
+    pub fn event_epoch(&self) -> uuid::Uuid {
+        self.event_epoch
+    }
+
+    pub(crate) async fn replay_head(&self) -> (u64, bool) {
+        let history = self.runtime.history.lock().await;
+        (history.latest(), history.is_terminal())
+    }
+
     pub fn subscribe(&self) -> broadcast::Receiver<BufferedEvent> {
         self.runtime.events.subscribe()
     }

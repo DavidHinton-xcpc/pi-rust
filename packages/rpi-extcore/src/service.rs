@@ -449,8 +449,17 @@ impl Service {
         id: &str,
         after: Option<u64>,
     ) -> Option<crate::events::Subscription> {
+        self.subscribe_events_with_epoch(id, after, None).await
+    }
+
+    pub async fn subscribe_events_with_epoch(
+        &self,
+        id: &str,
+        after: Option<u64>,
+        expected_epoch: Option<uuid::Uuid>,
+    ) -> Option<crate::events::Subscription> {
         let session = self.live_session(id).await?;
-        Some(crate::events::Subscription::new(&session, after).await)
+        Some(crate::events::Subscription::new_with_epoch(&session, after, expected_epoch).await)
     }
     pub async fn shutdown(&self) {
         self.closing
@@ -1821,6 +1830,7 @@ pub async fn snapshot_with_options(
         "pendingDialogs": host_snapshot.pending_dialogs,
         "history": history,
         "lastSeq": last_seq,
+        "eventEpoch": session.event_epoch().to_string(),
         "events": events,
     })
     .into_reply()

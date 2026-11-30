@@ -3473,6 +3473,7 @@ export default function App() {
 
     // Direct prompts are persisted by the native harness without user message
     // events. Refresh at run boundaries so every open page sees that input.
+    let connectedEpoch: string | undefined;
     const refreshTranscript = async () => {
       if (refreshingTranscript || !isCurrent()) return;
       refreshingTranscript = true;
@@ -3483,6 +3484,16 @@ export default function App() {
           signal: requests.signal,
         });
         if (!isCurrent()) return;
+        if (
+          connectedEpoch &&
+          snapshot.eventEpoch &&
+          connectedEpoch !== snapshot.eventEpoch
+        ) {
+          stream?.close();
+          bufferedEvents = [];
+          setConnectionRevision((value) => value + 1);
+          return;
+        }
         traceSnapshot(snapshot, "refresh");
         restoreSnapshotStatus(
           snapshot,
@@ -3543,9 +3554,12 @@ export default function App() {
       }
     };
 
-    const connect = (after: number) => {
+    const connect = (after: number, eventEpoch?: string) => {
+      connectedEpoch = eventEpoch;
+      const query = new URLSearchParams({ after: String(after) });
+      if (eventEpoch) query.set("eventEpoch", eventEpoch);
       const next = new EventSource(
-        `/api/v1/sessions/${sessionId}/events?after=${after}`,
+        `/api/v1/sessions/${sessionId}/events?${query}`,
       );
       stream = next;
       source.current = next;
@@ -3700,6 +3714,7 @@ export default function App() {
       };
       let stateLoaded = false;
       let after = 0;
+      let eventEpoch: string | undefined;
       try {
         const snapshot = capabilities.supportedCommands.includes("get_messages")
           ? await snapshotOf(sessionId, {
@@ -3751,6 +3766,7 @@ export default function App() {
           restoreSnapshotStatus(snapshot);
           replaySnapshot(snapshot);
           after = snapshot.lastSeq;
+          eventEpoch = snapshot.eventEpoch;
           setSeen(snapshot.events.length);
         }
       } catch (cause) {
@@ -3761,7 +3777,7 @@ export default function App() {
       previewRequest.abort();
       setPreviewRows(null);
       if (!hostClosedRef.current) {
-        connect(after);
+        connect(after, eventEpoch);
         liveConnection.current = {
           sessionId,
           navigation,

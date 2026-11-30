@@ -45,7 +45,11 @@ The existing `/api/v1` payloads, cookie authentication, `X-Rpi-Web: 1` mutation 
 
 `GET /api/v1/sessions/{id}/events` emits `resync_required` when its replay cursor
 cannot be matched to the current native host's retained history. Clients should
-load a fresh snapshot and subscribe again using its sequence. A cursor ahead of
+load a fresh snapshot and subscribe again using its sequence. Pass the snapshot's
+`eventEpoch` as an optional query parameter alongside `after` or `Last-Event-ID` to
+identify the host lifetime. A replacement host emits `resync_required` even when
+the sequence number is unchanged. Numeric-only resumes remain supported.
+A cursor ahead of
 the current host still allows new live events to be delivered after that host's
 captured boundary. When the live queue lags, the stream reports a gap only for
 events missing after replay. The `dropped` count excludes events already delivered
