@@ -23,11 +23,11 @@ on:
   workflow_dispatch:
     inputs:
       source_ref:
-        description: Exact published source commit
+        description: Exact commit SHA referenced by the release tag
         required: true
         type: string
       tag:
-        description: Published rpi-web-vX.Y.Z tag
+        description: rpi-web-vX.Y.Z or rpi-web-vX.Y.Z-preview with an existing GitHub Release
         required: true
         type: string
 
@@ -35,7 +35,29 @@ permissions:
   contents: read
 
 jobs:
+  preflight:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 5
+    permissions:
+      # Draft Releases are only visible to identities with write access.
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          sparse-checkout: .github/scripts
+          persist-credentials: false
+      - name: Verify the release exists for the source tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE_REF: ${{ inputs.source_ref }}
+          RELEASE_TAG: ${{ inputs.tag }}
+        run: |
+          python3 .github/scripts/web-release.py check-release \
+            --source-ref "$SOURCE_REF" --tag "$RELEASE_TAG" --repository "$GITHUB_REPOSITORY"
+
   frontend:
+    needs: preflight
     runs-on: ubuntu-22.04
     # Keep release verification aligned with the pre-merge Web gate.
     timeout-minutes: 30

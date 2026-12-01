@@ -34,6 +34,12 @@ platform succeeds. Do not run it for versions that the crates.io flow is
 releasing in the same batch. See [the GitHub release guide](github-releases.md)
 for that path, retries, optional credentials and Android requirements.
 
+For a manual **Build portable Web releases** (`release-web.yml`) run, create a
+GitHub Release for the existing `rpi-web-vX.Y.Z` or `rpi-web-vX.Y.Z-preview` tag
+before dispatch. Use the exact commit SHA referenced by the tag. Mark a preview
+as a prerelease. If upload failed after the platform builds completed, fix the
+release and rerun the failed jobs to reuse the original build artifacts.
+
 Host developers can implement prebuilt installation using the discovery
 protocol below and its [JSON schema](rpi-extension.schema.json). Use
 `--github pi-rust/rpi-extension` when metadata still points at the upstream
