@@ -11,7 +11,11 @@ import type { Language } from "./i18n";
 import { useToolProgram } from "./useToolProgram";
 import { ToolProgramChildCard } from "./ToolProgramChildCard";
 import "./tool-program.css";
-import { validateChildCursor, type ToolProgramView } from "./toolProgram";
+import {
+  canonicalToolName,
+  validateChildCursor,
+  type ToolProgramView,
+} from "./toolProgram";
 
 const text = {
   en: {
@@ -196,9 +200,16 @@ function ChildWindow({
     }
   }
   const snapshot = history ?? live.snapshot;
+  // Binding is the native call ID; the name is only a second check so a child
+  // of a different tool can never appear under this parent. Compare it in the
+  // same canonical form the tool cards use, so an adapter prefix does not hide
+  // the parent's own children.
+  const rootName = canonicalToolName(rootToolName);
   const children =
     snapshot?.page.children.filter(
-      (c) => c.rootCallId === rootCallId && c.rootToolName === rootToolName,
+      (c) =>
+        c.rootCallId === rootCallId &&
+        canonicalToolName(c.rootToolName) === rootName,
     ) ?? [];
   return (
     <div className="tool-program-window">

@@ -43,6 +43,21 @@ export function validateChildCursor(
 export const childUnsupported = (error: unknown) =>
   error instanceof ApiError && [404, 405, 501].includes(error.status);
 
+/** Same normalization the tool cards use for adapter-prefixed names. */
+export function canonicalToolName(name: string): string {
+  return name
+    .trim()
+    .toLowerCase()
+    .replace(/^functions\./, "");
+}
+
+/**
+ * Native tools that can root ToolProgram child records. `codemode` is the
+ * official extension's registered name; `program` is the host's historical name
+ * for the same execution bridge, so an older transcript still works.
+ */
+export const TOOL_PROGRAM_ROOTS = new Set(["codemode", "program"]);
+
 /** Exact native call ID from the existing frontend row contract, not names/ordinals. */
 export function parentToolCallId(row: {
   kind: string;
@@ -50,10 +65,11 @@ export function parentToolCallId(row: {
   name?: string;
   nativeToolCallId?: string;
 }): string | null {
-  // ToolProgram records are rooted at Code Mode's `program` tool. A native
-  // call ID exists on every ordinary tool too, so it is not an eligibility
-  // signal by itself.
-  return row.kind === "tool" && row.name === "program" && row.nativeToolCallId
+  // A native call ID exists on every ordinary tool too, so it is not an
+  // eligibility signal by itself; the tool name decides.
+  return row.kind === "tool" &&
+    TOOL_PROGRAM_ROOTS.has(canonicalToolName(row.name ?? "")) &&
+    row.nativeToolCallId
     ? row.nativeToolCallId
     : null;
 }
