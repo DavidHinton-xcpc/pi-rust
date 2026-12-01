@@ -1396,7 +1396,8 @@ code {
   accent-color: var(--blue);
 }
 .auto-update-settings,
-.auto-archive-settings {
+.auto-archive-settings,
+.footer-metric-settings {
   border-top: 1px solid var(--line);
   padding-top: 16px;
   display: flex;

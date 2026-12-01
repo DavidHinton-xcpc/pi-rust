@@ -79,6 +79,13 @@ import {
 } from "./sessionRuntimePreference";
 import { rememberConnectionError } from "./connectionErrors";
 import {
+  FOOTER_METRICS,
+  normalizeFooterMetrics,
+  readFooterMetricPreference,
+  writeFooterMetricPreference,
+  type FooterMetricPreference,
+} from "./footerMetrics";
+import {
   normalizeSessionAutoArchiveDays,
   sessionAutoArchiveOptions,
   readSessionAutoArchivePreference,
@@ -858,6 +865,9 @@ export default function App() {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [autoArchive, setAutoArchive] = useState<SessionAutoArchivePreference>(
     readSessionAutoArchivePreference,
+  );
+  const [footerMetrics, setFooterMetrics] = useState<FooterMetricPreference>(
+    readFooterMetricPreference,
   );
   const [autoUpdate, setAutoUpdate] = useState(readAutoUpdatePreference);
   const [updateInfo, setUpdateInfo] = useState<UpdateInfo | null>(null);
@@ -3023,6 +3033,9 @@ export default function App() {
   useEffect(() => {
     writeSessionAutoArchivePreference(autoArchive);
   }, [autoArchive]);
+  useEffect(() => {
+    writeFooterMetricPreference(footerMetrics);
+  }, [footerMetrics]);
   useEffect(() => {
     const keydown = (event: KeyboardEvent) => {
       if (
@@ -6786,6 +6799,47 @@ export default function App() {
                 />
               </div>
             </div>
+            <div className="footer-metric-settings">
+              <div className="settings-row">
+                <div className="settings-row-label">
+                  <label>{t("footerMetrics")}</label>
+                  <span className="settings-row-hint">
+                    {t("footerMetricsHint")}
+                  </span>
+                </div>
+              </div>
+              {FOOTER_METRICS.map((metric) => (
+                <div className="settings-row" key={metric}>
+                  <div className="settings-row-label">
+                    <label htmlFor={`settings-footer-${metric}`}>
+                      {t(
+                        metric === "cache"
+                          ? "cacheHit"
+                          : metric === "context"
+                            ? "context"
+                            : "sessionWork",
+                      )}
+                    </label>
+                  </div>
+                  <span className="settings-switch">
+                    <input
+                      id={`settings-footer-${metric}`}
+                      type="checkbox"
+                      checked={footerMetrics.includes(metric)}
+                      onChange={(event) =>
+                        setFooterMetrics((previous) =>
+                          normalizeFooterMetrics(
+                            event.target.checked
+                              ? [...previous, metric]
+                              : previous.filter((item) => item !== metric),
+                          ),
+                        )
+                      }
+                    />
+                  </span>
+                </div>
+              ))}
+            </div>
             {capabilities?.autoName !== undefined && (
               <p className="form-hint">
                 {capabilities.autoName
@@ -8104,43 +8158,59 @@ export default function App() {
                 </div>
                 <div
                   className="composer-metrics slim-metrics"
-                  aria-label={`${t("cacheHit")}, ${t("context")}, ${t("sessionWork")}`}
+                  aria-label={footerMetrics
+                    .map((metric) =>
+                      metric === "cache"
+                        ? t("cacheHit")
+                        : metric === "context"
+                          ? t("context")
+                          : t("sessionWork"),
+                    )
+                    .join(", ")}
                 >
-                  <span
-                    className="composer-metric"
-                    title={t("cacheHit")}
-                    aria-label={`${t("cacheHit")}: ${cacheHitRatio(displayStats) == null ? "—" : `${Math.round(cacheHitRatio(displayStats)! * 100)}%`}`}
-                  >
-                    <Database size={12} aria-hidden="true" />
-                    <strong>
-                      {cacheHitRatio(displayStats) == null
-                        ? "—"
-                        : `${Math.round(cacheHitRatio(displayStats)! * 100)}%`}
-                    </strong>
-                  </span>
-                  <span
-                    className="composer-metric"
-                    title={`${t("context")}: ${runtime?.context ? `${formatTokens(runtime.context.tokens)} / ${formatTokens(runtime.context.window)} (${runtime.context.percent}%)` : "—"}`}
-                    aria-label={`${t("context")}: ${runtime?.context ? `${formatTokens(runtime.context.tokens)} / ${formatTokens(runtime.context.window)}` : "—"}`}
-                  >
-                    <Gauge size={12} aria-hidden="true" />
-                    <strong>
-                      {runtime?.context
-                        ? `${formatTokens(runtime.context.tokens)} / ${formatTokens(runtime.context.window)}`
-                        : "—"}
-                    </strong>
-                  </span>
-                  <SessionWork
-                    key={runClockBinding}
-                    completedMs={sessionWorkMs}
-                    running={runActive && !loadingSession && !connectionFailed}
-                    startedAt={
-                      nativeRunStart?.binding === runClockBinding
-                        ? nativeRunStart.timestamp
-                        : undefined
-                    }
-                    language={language}
-                  />
+                  {footerMetrics.includes("cache") && (
+                    <span
+                      className="composer-metric"
+                      title={t("cacheHit")}
+                      aria-label={`${t("cacheHit")}: ${cacheHitRatio(displayStats) == null ? "—" : `${Math.round(cacheHitRatio(displayStats)! * 100)}%`}`}
+                    >
+                      <Database size={12} aria-hidden="true" />
+                      <strong>
+                        {cacheHitRatio(displayStats) == null
+                          ? "—"
+                          : `${Math.round(cacheHitRatio(displayStats)! * 100)}%`}
+                      </strong>
+                    </span>
+                  )}
+                  {footerMetrics.includes("context") && (
+                    <span
+                      className="composer-metric"
+                      title={`${t("context")}: ${runtime?.context ? `${formatTokens(runtime.context.tokens)} / ${formatTokens(runtime.context.window)} (${runtime.context.percent}%)` : "—"}`}
+                      aria-label={`${t("context")}: ${runtime?.context ? `${formatTokens(runtime.context.tokens)} / ${formatTokens(runtime.context.window)}` : "—"}`}
+                    >
+                      <Gauge size={12} aria-hidden="true" />
+                      <strong>
+                        {runtime?.context
+                          ? `${formatTokens(runtime.context.tokens)} / ${formatTokens(runtime.context.window)}`
+                          : "—"}
+                      </strong>
+                    </span>
+                  )}
+                  {footerMetrics.includes("work") && (
+                    <SessionWork
+                      key={runClockBinding}
+                      completedMs={sessionWorkMs}
+                      running={
+                        runActive && !loadingSession && !connectionFailed
+                      }
+                      startedAt={
+                        nativeRunStart?.binding === runClockBinding
+                          ? nativeRunStart.timestamp
+                          : undefined
+                      }
+                      language={language}
+                    />
+                  )}
                   <button
                     type="button"
                     className="slim-metrics-more"

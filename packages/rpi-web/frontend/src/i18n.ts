@@ -114,6 +114,9 @@ const messages = {
     cost: "Cost",
     cacheHit: "Cache hit",
     sessionWork: "Session work",
+    footerMetrics: "Footer readouts",
+    footerMetricsHint:
+      "Choose which readouts the composer footer shows. The details jump always stays.",
     sessionWorkTotal:
       "Total agent work time in this session (sum of all recorded rounds)",
     sessionWorkLive: "Recorded work time plus the current run",
@@ -549,6 +552,8 @@ const messages = {
     cost: "费用",
     cacheHit: "缓存命中率",
     sessionWork: "会话工作时长",
+    footerMetrics: "底部指标显示",
+    footerMetricsHint: "选择输入框底部显示哪些指标。明细入口始终保留。",
     sessionWorkTotal: "本会话 agent 各轮工作时长之和",
     sessionWorkLive: "已记录的工作时长加上当前轮次用时",
     sessionWorkObserved: "已记录的工作时长加上本页面检测到当前轮次后的用时",
