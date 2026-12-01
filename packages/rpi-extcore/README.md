@@ -85,8 +85,9 @@ See [native resource ownership and limits](../../docs/architecture/native-resour
 for project/external-owner scope, settings-capture limits, request/response budgets,
 recovery semantics, and native-owned current/historical fork and clone initialization.
 Configured destinations start at revision 1 without source retry authority; source
-history and binding remain untouched. Fork/clone completion is bounded and
-Service-owned across caller cancellation. Configured live sources are fenced for
+history and binding remain untouched. Cancelling a queued fork or clone
+releases its reserved capacity. After lifecycle admission, the service owns
+bounded completion across caller cancellation. Configured live sources are fenced for
 current settings capture through destination completion; storage-uncertain sources
 refuse before native launch. Exact destination metadata/configuration publish in
 one Registry transaction only after verification, settings restoration. Ordinary reopen consumes owned-stop settings at that same final

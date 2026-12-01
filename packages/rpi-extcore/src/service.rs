@@ -1059,10 +1059,14 @@ async fn fork_session_impl(
                 .into_reply()
         }
     };
+    // A queued caller owns this wait and its reserved permit. Once admitted,
+    // transfer both guards to the owner for preparation and cleanup.
+    let lifecycle = Arc::clone(&state.session_lifecycle).lock_owned().await;
     let owner = state.clone();
     let source_id = source_id.to_owned();
     tokio::spawn(async move {
         let _permit = permit;
+        let _lifecycle = lifecycle;
         fork_session_owned(&owner, &source_id, entry_id, requested_title).await
     })
     .await
@@ -1074,7 +1078,6 @@ async fn fork_session_owned(
     entry_id: Option<String>,
     requested_title: Option<String>,
 ) -> ServiceReply {
-    let _lifecycle = state.session_lifecycle.lock().await;
     if state.is_closing() {
         return session_start_unavailable().into_reply();
     }

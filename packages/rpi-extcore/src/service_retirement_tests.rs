@@ -109,6 +109,38 @@ async fn idle_reaper_releases_a_dropped_service_and_exits() {
 }
 
 #[tokio::test]
+async fn cancelled_forks_and_clones_release_capacity_while_waiting_for_lifecycle() {
+    let f = Fixture::new().await;
+    let lifecycle = f.service.session_lifecycle.lock().await;
+    let capacity = f.service.resource_workers.available_permits();
+    let mut fork = Box::pin(fork_session(
+        &f.service,
+        f.id.clone(),
+        ForkRequest {
+            entry_id: Some("saved-entry".into()),
+            ..Default::default()
+        },
+    ));
+    let mut clone = Box::pin(clone_session(
+        &f.service,
+        f.id.clone(),
+        ForkRequest::default(),
+    ));
+    assert!(futures_util::poll!(&mut fork).is_pending());
+    assert!(futures_util::poll!(&mut clone).is_pending());
+    assert_eq!(f.service.resource_workers.available_permits(), 0);
+    drop(fork);
+    drop(clone);
+    let recovered = f.service.resource_workers.available_permits();
+    drop(lifecycle);
+    f.finish().await;
+    assert_eq!(
+        recovered, capacity,
+        "cancelled requests still reserved capacity"
+    );
+}
+
+#[tokio::test]
 async fn late_activity_cannot_restore_a_retired_sessions_timestamp() {
     let fixture = Fixture::new().await;
     let (_host, _events, _peer) = fixture.connect().await;
