@@ -1,0 +1,635 @@
+//! Smart session names: the material each naming anchor supplies, the bounded
+//! native child that turns it into a short title, and the transcript read that
+//! recovers the latest compaction summary.
+//!
+//! A "naming anchor" is a point where the session's subject changes enough that
+//! its name should be refreshed:
+//!
+//! - the first user prompt of a session (prompt only);
+//! - a manual `/compact` or an automatic threshold compaction (prompt plus the
+//!   summary the compaction produced);
+//! - the first user prompt after a fork or clone (prompt plus the inherited
+//!   context, i.e. the inherited compaction summary when the source had already
+//!   been compacted, otherwise the recent user prompts).
+//!
+//! Naming never blocks a prompt. The caller stores a cheap placeholder first and
+//! schedules this work separately; every call here is bounded (input bytes,
+//! output characters, wall clock) and every failure is silent, so a placeholder
+//! title simply stays. The native transcript remains the only owner of the
+//! conversation: this module reads a bounded tail and never writes it.
+
+use crate::reply::ServiceError;
+use serde_json::{json, Value};
+use std::{
+    future::Future,
+    io::{Read, Seek, SeekFrom},
+    path::{Path, PathBuf},
+    pin::Pin,
+    time::Duration,
+};
+
+/// Bytes of transcript tail inspected for the latest compaction entry.
+pub const SUMMARY_TAIL_BYTES: u64 = 256 * 1024;
+/// Lines inspected in that tail. A line longer than the budget is ignored.
+pub const SUMMARY_TAIL_LINES: usize = 1024;
+/// Characters of one compaction summary kept for the naming prompt.
+pub const SUMMARY_CHARS: usize = 4_000;
+/// Characters of the user prompt kept for the naming prompt.
+pub const PROMPT_CHARS: usize = 2_000;
+/// Characters of inherited context kept for the naming prompt.
+pub const CONTEXT_CHARS: usize = 4_000;
+/// Hard ceiling on a generated title, in characters.
+pub const TITLE_CHARS: usize = 48;
+/// Longest model reply considered before cleanup.
+const MAX_REPLY: usize = 2_000;
+/// Default wall clock for one naming call.
+pub const TITLE_TIMEOUT: Duration = Duration::from_secs(20);
+
+/// Title provenance recorded in the session registry.
+///
+/// A user rename is final; everything else is a placeholder the naming anchors
+/// may replace.
+pub const TITLE_SOURCE_USER: &str = "user";
+/// Written by this module from a model reply.
+pub const TITLE_SOURCE_AUTO: &str = "auto";
+/// First-prompt fallback (the prompt's own first line), before/without a model name.
+pub const TITLE_SOURCE_PROMPT: &str = "prompt";
+/// Fork/clone default name, e.g. `Fork of <title>`.
+pub const TITLE_SOURCE_PLACEHOLDER: &str = "placeholder";
+
+/// Whether a stored title may be replaced by an automatic name.
+pub fn replaceable(source: Option<&str>) -> bool {
+    !matches!(source, Some(TITLE_SOURCE_USER))
+}
+
+/// The material one naming call answers.
+#[derive(Debug, Clone)]
+pub struct TitleRequest {
+    /// Workspace the native child starts in.
+    pub project: PathBuf,
+    /// Native host binary used for the bounded child.
+    pub executable: PathBuf,
+    /// Provider/model of the session being named, when known.
+    pub provider: Option<String>,
+    pub model: Option<String>,
+    /// The user's prompt at the anchor.
+    pub prompt: String,
+    /// Compaction summary and/or inherited fork context.
+    pub context: Option<String>,
+}
+
+/// Model-backed title source, injectable so service tests never spawn a host.
+pub trait TitleGenerator: Send + Sync {
+    fn suggest<'a>(
+        &'a self,
+        request: TitleRequest,
+    ) -> Pin<Box<dyn Future<Output = Option<String>> + Send + 'a>>;
+}
+
+/// Ask a one-shot `rpi --print` child, the same shape the optional OptChat
+/// compactor uses: no session, no extensions, no tools, nothing to resume.
+#[derive(Debug, Clone)]
+pub struct NativeTitleGenerator {
+    pub timeout: Duration,
+}
+
+impl Default for NativeTitleGenerator {
+    fn default() -> Self {
+        Self {
+            timeout: TITLE_TIMEOUT,
+        }
+    }
+}
+
+impl TitleGenerator for NativeTitleGenerator {
+    fn suggest<'a>(
+        &'a self,
+        request: TitleRequest,
+    ) -> Pin<Box<dyn Future<Output = Option<String>> + Send + 'a>> {
+        Box::pin(async move { run_script(request, self.timeout).await })
+    }
+}
+
+/// A deterministic child script would be a second protocol; keep the native
+/// argv shape in one place so tests can assert it without spawning.
+pub fn native_args(request: &TitleRequest) -> Vec<String> {
+    let mut args: Vec<String> = [
+        "--print",
+        "--no-session",
+        "--no-extensions",
+        "--no-tools",
+        "--no-context-files",
+        "--no-skills",
+        "--no-prompt-templates",
+        "--system-prompt",
+        SYSTEM_PROMPT,
+    ]
+    .iter()
+    .map(|value| value.to_string())
+    .collect();
+    if let Some(provider) = request.provider.as_deref().filter(|v| !v.is_empty()) {
+        args.push("--provider".into());
+        args.push(provider.to_string());
+    }
+    if let Some(model) = request.model.as_deref().filter(|v| !v.is_empty()) {
+        args.push("--model".into());
+        args.push(model.to_string());
+    }
+    args
+}
+
+/// The naming instruction. It is intentionally short: the child has no tools,
+/// no session and no project context, so the prompt is the only input.
+pub const SYSTEM_PROMPT: &str = "You name chat sessions. Read the material and reply with ONLY a short session title: at most 6 words (at most 16 Chinese characters or 60 Latin characters), in the same language as the user's request. Describe the work the user wants, not the tools or the format. No quotes, no markdown, no numbering, no trailing punctuation, no explanation.";
+
+/// The child's stdin: the prompt, then whatever the anchor could add.
+pub fn material(request: &TitleRequest) -> String {
+    let mut out = String::new();
+    out.push_str("<user_prompt>\n");
+    out.push_str(&clamp(&request.prompt, PROMPT_CHARS));
+    out.push_str("\n</user_prompt>");
+    if let Some(context) = request
+        .context
+        .as_deref()
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+    {
+        out.push_str("\n<context>\n");
+        out.push_str(&clamp(context, CONTEXT_CHARS));
+        out.push_str("\n</context>");
+    }
+    out
+}
+
+async fn run_script(request: TitleRequest, timeout: Duration) -> Option<String> {
+    use tokio::io::AsyncWriteExt;
+    let mut command = crate::process::background_command(&request.executable);
+    command
+        .args(native_args(&request))
+        .current_dir(&request.project)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
+    let mut child = command.spawn().ok()?;
+    let stdin = child.stdin.take();
+    let input = material(&request);
+    // Write before waiting: a child that reads to EOF must not deadlock on a
+    // full pipe while we wait for its output.
+    let writer = tokio::spawn(async move {
+        if let Some(mut stdin) = stdin {
+            let _ = stdin.write_all(input.as_bytes()).await;
+            let _ = stdin.shutdown().await;
+        }
+    });
+    let output = tokio::time::timeout(timeout, child.wait_with_output())
+        .await
+        .ok()?
+        .ok()?;
+    let _ = writer.await;
+    if !output.status.success() {
+        return None;
+    }
+    let reply = String::from_utf8_lossy(&output.stdout);
+    clean_title(&reply)
+}
+
+/// Reduce one model reply to a title, or `None` when nothing usable is left.
+pub fn clean_title(reply: &str) -> Option<String> {
+    if reply.len() > MAX_REPLY {
+        return None;
+    }
+    // A model told to reply with one line still occasionally adds a label or a
+    // fence; take the first line that survives cleanup.
+    for raw in reply.lines() {
+        let mut line = raw.trim();
+        if line.is_empty() || line.starts_with("```") || line.starts_with('#') {
+            continue;
+        }
+        for prefix in [
+            "Title:",
+            "title:",
+            "Session:",
+            "session:",
+            "名称：",
+            "标题：",
+        ] {
+            if let Some(rest) = line.strip_prefix(prefix) {
+                line = rest.trim();
+            }
+        }
+        line = line.trim_matches(|c: char| {
+            c.is_whitespace()
+                || matches!(
+                    c,
+                    '"' | '\''
+                        | '`'
+                        | '*'
+                        | '_'
+                        | '“'
+                        | '”'
+                        | '‘'
+                        | '’'
+                        | '「'
+                        | '」'
+                        | '《'
+                        | '》'
+                        | '：'
+                        | ':'
+                )
+        });
+        line = line.trim_end_matches(['.', '。', '!', '！', '?', '？', ',', '，', ';', '；']);
+        let collapsed = line.split_whitespace().collect::<Vec<_>>().join(" ");
+        if collapsed.chars().any(|c| c.is_control()) {
+            continue;
+        }
+        let title = clamp(&collapsed, TITLE_CHARS);
+        let title = title.trim_end_matches(['.', '。', ' ', '…']);
+        if !title.is_empty() {
+            return Some(title.to_string());
+        }
+    }
+    None
+}
+
+/// The no-model fallback: the prompt's first non-empty line, cut at 60
+/// characters. Mirrors the placeholder the bridge has always written.
+pub fn fallback_title(prompt: &str) -> String {
+    let line = prompt.lines().find(|line| !line.trim().is_empty());
+    let text = line.unwrap_or(prompt).trim();
+    let mut title: String = text.chars().take(60).collect();
+    if text.chars().count() > 60 {
+        title.push('…');
+    }
+    title
+}
+
+fn clamp(text: &str, limit: usize) -> String {
+    let text = text.trim();
+    if text.chars().count() <= limit {
+        return text.to_string();
+    }
+    let mut out: String = text.chars().take(limit).collect();
+    out.push('…');
+    out
+}
+
+/// One compaction entry found in the transcript tail.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CompactionSummary {
+    pub entry_id: String,
+    pub summary: String,
+    pub timestamp: i64,
+}
+
+/// Locate a session's `.jsonl` lazily, then read a bounded tail for its latest
+/// compaction entry. The handle is cheap to keep per session and re-locates when
+/// the transcript was moved or replaced.
+#[derive(Debug)]
+pub struct CompactionProbe {
+    root: PathBuf,
+    session_id: String,
+    path: Option<PathBuf>,
+}
+
+impl CompactionProbe {
+    /// Resolve the native session root without touching the transcript.
+    pub fn new(
+        project: &Path,
+        configured: Option<PathBuf>,
+        session_id: &str,
+    ) -> Result<Self, ServiceError> {
+        let root = crate::run_timing::session_root(project, configured)?;
+        Ok(Self {
+            root,
+            session_id: session_id.to_owned(),
+            path: None,
+        })
+    }
+
+    /// Latest compaction entry, or `None` when this branch has none.
+    pub fn latest(&mut self) -> Option<CompactionSummary> {
+        let path = match self.path.as_ref().filter(|path| path.is_file()) {
+            Some(path) => path.clone(),
+            None => {
+                let path = crate::history::find_saved_session(&self.root, &self.session_id).ok()?;
+                self.path = Some(path);
+                self.path.clone()?
+            }
+        };
+        read_tail(&path)
+    }
+}
+
+/// Read the last [`SUMMARY_TAIL_BYTES`] of `path` and return its final
+/// `compaction` entry.
+fn read_tail(path: &Path) -> Option<CompactionSummary> {
+    let mut file = std::fs::File::open(path).ok()?;
+    let len = file.metadata().ok()?.len();
+    let start = len.saturating_sub(SUMMARY_TAIL_BYTES);
+    file.seek(SeekFrom::Start(start)).ok()?;
+    let mut bytes = Vec::new();
+    file.take(SUMMARY_TAIL_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    let text = String::from_utf8_lossy(&bytes);
+    // The first line of a partial tail is not a whole record.
+    let body = if start == 0 {
+        text.as_ref()
+    } else {
+        // A partial tail always starts mid-line, so a record boundary follows.
+        let index = text.find('\n')?;
+        &text[index + 1..]
+    };
+    for line in body.lines().rev().take(SUMMARY_TAIL_LINES) {
+        if !line.contains("\"compaction\"") {
+            continue;
+        }
+        let Ok(value) = serde_json::from_str::<Value>(line) else {
+            continue;
+        };
+        if value["kind"] != "entry" || value["type"] != "compaction" {
+            continue;
+        }
+        let Some(entry_id) = value["id"].as_str().filter(|id| !id.is_empty()) else {
+            continue;
+        };
+        let Some(summary) = value["summary"]
+            .as_str()
+            .filter(|text| !text.trim().is_empty())
+        else {
+            continue;
+        };
+        return Some(CompactionSummary {
+            entry_id: entry_id.to_owned(),
+            summary: clamp(summary, SUMMARY_CHARS),
+            timestamp: value["timestamp"].as_i64().unwrap_or_default(),
+        });
+    }
+    None
+}
+
+/// Provider/model the naming child should run on, read from the live host's
+/// `get_state`. Any failure simply leaves the child on native defaults.
+pub async fn session_binding(
+    session: &crate::host::HostSession,
+) -> (Option<String>, Option<String>) {
+    let state = session
+        .command("get_state", json!({}), Duration::from_secs(10))
+        .await;
+    let Ok(state) = state else {
+        return (None, None);
+    };
+    let text = |key: &str| {
+        state
+            .get(key)
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(str::to_owned)
+    };
+    (text("provider"), text("modelId").or_else(|| text("model")))
+}
+
+/// Recent user prompts of a branch, newest last, excluding `exclude`. Bounded by
+/// `limit` and by the native summary preview (140 characters each).
+pub async fn recent_user_prompts(
+    session: &crate::host::HostSession,
+    exclude: &str,
+    limit: usize,
+) -> Vec<String> {
+    let data = session
+        .command(
+            "get_message_summaries",
+            json!({"limit": limit.clamp(1, 10), "role": "user"}),
+            Duration::from_secs(10),
+        )
+        .await;
+    let Ok(data) = data else { return Vec::new() };
+    let Some(messages) = data.get("messages").and_then(Value::as_array) else {
+        return Vec::new();
+    };
+    let exclude = exclude.trim();
+    let mut prompts: Vec<String> = messages
+        .iter()
+        .filter_map(|message| message.get("preview").and_then(Value::as_str))
+        .map(str::trim)
+        .filter(|preview| !preview.is_empty() && *preview != exclude)
+        .map(str::to_owned)
+        .collect();
+    // `get_message_summaries` returns oldest first; keep the closest prompts.
+    if prompts.len() > limit {
+        prompts.drain(..prompts.len() - limit);
+    }
+    prompts
+}
+
+/// Wrap one compaction summary for the naming prompt.
+pub fn compaction_context(summary: &str) -> String {
+    let mut out = String::from("Compaction summary of this conversation:\n");
+    out.push_str(&clamp(summary, CONTEXT_CHARS));
+    out
+}
+
+/// Join inherited user prompts into one context block.
+pub fn inherited_context(prompts: &[String]) -> Option<String> {
+    if prompts.is_empty() {
+        return None;
+    }
+    let mut out = String::from("Earlier user prompts in this session:\n");
+    for prompt in prompts {
+        out.push_str("- ");
+        out.push_str(&clamp(prompt, 200));
+        out.push('\n');
+    }
+    Some(out)
+}
+
+/// Which anchor asked for the name. It selects the material the generator sees;
+/// it is not persisted, so a later anchor answers from the transcript again.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Anchor {
+    /// The first user prompt of the session, including a fork/clone's first one.
+    FirstPrompt,
+    /// A manual `/compact` or an automatic threshold compaction.
+    Compaction,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn request(prompt: &str, context: Option<&str>) -> TitleRequest {
+        TitleRequest {
+            project: PathBuf::from("/tmp"),
+            executable: PathBuf::from("rpi"),
+            provider: None,
+            model: None,
+            prompt: prompt.into(),
+            context: context.map(str::to_owned),
+        }
+    }
+
+    #[test]
+    fn replies_are_reduced_to_one_short_title() {
+        assert_eq!(
+            clean_title("Fix the parser\n"),
+            Some("Fix the parser".into())
+        );
+        assert_eq!(
+            clean_title("```\n**\"OAuth 登录修复。\"**\n```"),
+            Some("OAuth 登录修复".into())
+        );
+        assert_eq!(
+            clean_title("Title: `session names`"),
+            Some("session names".into())
+        );
+        // A title longer than the ceiling is cut, never rejected.
+        let long = clean_title(&"word ".repeat(40)).unwrap();
+        assert!(long.chars().count() <= TITLE_CHARS + 1, "{long}");
+        assert_eq!(clean_title("   \n\n"), None);
+        assert_eq!(clean_title("```"), None);
+        assert_eq!(clean_title(&"x".repeat(MAX_REPLY + 1)), None);
+    }
+
+    #[test]
+    fn fallback_title_keeps_the_existing_placeholder_shape() {
+        assert_eq!(
+            fallback_title("\n\n  Fix the parser  \nmore"),
+            "Fix the parser"
+        );
+        let title = fallback_title(&"x".repeat(120));
+        assert_eq!(title.chars().count(), 61);
+        assert!(title.ends_with('…'));
+    }
+
+    #[test]
+    fn material_bounds_prompt_and_context_and_omits_empty_context() {
+        let only_prompt = material(&request("  hello  ", None));
+        assert_eq!(only_prompt, "<user_prompt>\nhello\n</user_prompt>");
+        assert!(!only_prompt.contains("<context>"));
+        let with_context = material(&request("hello", Some("  summary  ")));
+        assert!(with_context.contains("<context>\nsummary\n</context>"));
+
+        let long = material(&request(
+            &"𝄞".repeat(PROMPT_CHARS + 50),
+            Some(&"𝄢".repeat(CONTEXT_CHARS + 50)),
+        ));
+        assert_eq!(long.chars().filter(|c| *c == '𝄞').count(), PROMPT_CHARS);
+        assert_eq!(long.chars().filter(|c| *c == '𝄢').count(), CONTEXT_CHARS);
+    }
+
+    #[test]
+    fn native_argv_stays_one_shot_and_tool_free() {
+        let args = native_args(&request("hello", None));
+        for required in [
+            "--print",
+            "--no-session",
+            "--no-extensions",
+            "--no-tools",
+            "--no-context-files",
+            "--no-skills",
+            "--no-prompt-templates",
+            "--system-prompt",
+        ] {
+            assert!(args.iter().any(|value| value == required), "{required}");
+        }
+        // No binding: the child keeps native defaults instead of inventing one.
+        assert!(!args.iter().any(|value| value == "--provider"));
+        assert!(!args.iter().any(|value| value == "--model"));
+
+        let bound = native_args(&TitleRequest {
+            provider: Some("proxy".into()),
+            model: Some("cn:free".into()),
+            ..request("hello", None)
+        });
+        assert!(bound.windows(2).any(|pair| pair == ["--provider", "proxy"]));
+        assert!(bound.windows(2).any(|pair| pair == ["--model", "cn:free"]));
+    }
+
+    #[test]
+    fn only_a_user_title_is_final() {
+        assert!(!replaceable(Some(TITLE_SOURCE_USER)));
+        for source in [
+            None,
+            Some(TITLE_SOURCE_AUTO),
+            Some(TITLE_SOURCE_PROMPT),
+            Some(TITLE_SOURCE_PLACEHOLDER),
+        ] {
+            assert!(replaceable(source), "{source:?}");
+        }
+    }
+
+    #[test]
+    fn compaction_context_is_labelled_and_bounded() {
+        let context = compaction_context(&"𝄞".repeat(CONTEXT_CHARS + 10));
+        assert!(context.starts_with("Compaction summary"));
+        assert_eq!(context.chars().filter(|c| *c == '𝄞').count(), CONTEXT_CHARS);
+    }
+
+    #[test]
+    fn inherited_prompts_render_as_a_bounded_context_block() {
+        assert_eq!(inherited_context(&[]), None);
+        let context = inherited_context(&["first".into(), "second".into()]).unwrap();
+        assert!(context.starts_with("Earlier user prompts"));
+        assert!(context.contains("- first\n- second\n"));
+    }
+
+    fn fixture(lines: &[Value]) -> PathBuf {
+        let path = std::env::temp_dir().join(format!("rpi-naming-{}.jsonl", uuid::Uuid::new_v4()));
+        let mut text = String::from(
+            "{\"kind\":\"header\",\"version\":4,\"id\":\"x\",\"createdAt\":0,\"cwd\":\".\"}\n",
+        );
+        for line in lines {
+            text.push_str(&line.to_string());
+            text.push('\n');
+        }
+        std::fs::write(&path, text).unwrap();
+        path
+    }
+
+    #[test]
+    fn latest_compaction_comes_from_the_transcript_tail() {
+        let path = fixture(&[
+            json!({"kind":"entry","type":"compaction","id":"c1","seq":1,"timestamp":10,"summary":"old","retainedTail":[],"tokensBefore":5}),
+            json!({"kind":"entry","type":"message","id":"m1","seq":2,"timestamp":11,"message":{"role":"user","content":"hi"}}),
+            json!({"kind":"entry","type":"compaction","id":"c2","seq":3,"timestamp":12,"summary":"  new summary  ","retainedTail":[],"tokensBefore":9}),
+            json!({"kind":"record","type":"operation_finished","id":"r","seq":4,"timestamp":13,"outcome":"completed"}),
+        ]);
+        let found = read_tail(&path).unwrap();
+        assert_eq!(found.entry_id, "c2");
+        assert_eq!(found.summary, "new summary");
+        assert_eq!(found.timestamp, 12);
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn tail_without_compaction_or_with_garbage_is_empty() {
+        let path = fixture(&[
+            json!({"kind":"entry","type":"message","id":"m1","seq":1,"timestamp":1,"message":{"role":"user","content":"hi"}}),
+            json!({"kind":"entry","type":"compaction","id":"c1","seq":2,"timestamp":2,"summary":"1","retainedTail":[],"tokensBefore":1}),
+            json!({"kind":"entry","type":"compaction","id":"c2","seq":3,"timestamp":3,"summary":"","retainedTail":[],"tokensBefore":1}),
+        ]);
+        // An unusable newest entry is skipped: the previous summary is still the
+        // latest material this branch produced.
+        assert_eq!(read_tail(&path).unwrap().entry_id, "c1");
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn probe_relocates_a_replaced_transcript() {
+        let root = std::env::temp_dir().join(format!("rpi-naming-root-{}", uuid::Uuid::new_v4()));
+        let id = uuid::Uuid::new_v4().to_string();
+        std::fs::create_dir_all(root.join("cwd")).unwrap();
+        let path = root.join("cwd").join(format!("2026_{id}.jsonl"));
+        std::fs::write(
+            &path,
+            "{\"kind\":\"header\",\"version\":4,\"id\":\"x\",\"createdAt\":0,\"cwd\":\".\"}\n",
+        )
+        .unwrap();
+        let mut probe = CompactionProbe::new(&root, Some(root.clone()), &id).unwrap();
+        assert_eq!(probe.latest(), None);
+        std::fs::write(&path, format!("{{\"kind\":\"header\",\"version\":4,\"id\":\"{id}\",\"createdAt\":0,\"cwd\":\".\"}}\n{{\"kind\":\"entry\",\"type\":\"compaction\",\"id\":\"c1\",\"seq\":1,\"timestamp\":1,\"summary\":\"s\",\"retainedTail\":[],\"tokensBefore\":1}}\n")).unwrap();
+        assert_eq!(probe.latest().unwrap().entry_id, "c1");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+}

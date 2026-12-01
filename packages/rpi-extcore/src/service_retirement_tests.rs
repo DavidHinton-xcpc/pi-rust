@@ -9,19 +9,34 @@ struct Fixture {
 }
 impl Fixture {
     async fn new() -> Self {
+        Self::build(None).await
+    }
+
+    /// Retirement cases that need a local Host pick their socket path first:
+    /// the service holds a `Weak` to itself, so the field cannot be rewritten
+    /// through `Arc::get_mut` afterwards. Local Host sockets are Unix-only.
+    #[cfg(unix)]
+    async fn with_local_host_socket(socket: PathBuf) -> Self {
+        Self::build(Some(socket)).await
+    }
+
+    async fn build(local_host_socket: Option<PathBuf>) -> Self {
         // macOS temp_dir can be under /var -> /private/var. Start fixtures at
         // the real directory; production deletion must still reject symlinks.
         let base = std::fs::canonicalize(std::env::temp_dir()).unwrap();
         let root = base.join(format!("rpi-retirement-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(root.join("sessions")).unwrap();
-        let service = Service::new(BackendConfig {
+        let config = BackendConfig {
             project: root.clone(),
             registry: root.join("registry.json"),
             session_dir: Some(root.join("sessions")),
             rpi_bin: root.join("never-spawn.exe"),
             ..BackendConfig::default()
-        })
-        .unwrap();
+        };
+        let service = match local_host_socket {
+            Some(socket) => Service::new_with_local_host_socket_for_test(config, socket).unwrap(),
+            None => Service::new(config).unwrap(),
+        };
         let id = uuid::Uuid::new_v4().to_string();
         service
             .registry
@@ -31,6 +46,7 @@ impl Fixture {
                 session_id: id.clone(),
                 project_id: Some(service.default_project_id.clone()),
                 title: None,
+                title_source: None,
                 parent_session_id: None,
                 fork_entry_id: None,
                 relation: None,
@@ -415,12 +431,11 @@ async fn reopen_disconnected_local_host_requires_saved_history_and_native_writer
             .unwrap();
     }
 
-    let mut f = Fixture::new().await;
     let socket_dir = tempfile::Builder::new().prefix("rh").tempdir().unwrap();
     std::fs::set_permissions(socket_dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
     let socket_path = socket_dir.path().join("rpc.sock");
     let listener = UnixListener::bind(&socket_path).unwrap();
-    Arc::get_mut(&mut f.service).unwrap().local_host_socket = Some(socket_path);
+    let f = Fixture::with_local_host_socket(socket_path).await;
     let id = f.id.clone();
     let history = f.history();
     let lock_path = history.with_extension("jsonl.lock");
@@ -516,12 +531,11 @@ async fn local_host_shutdown_persists_correlated_settlement_received_after_write
     use std::os::unix::fs::PermissionsExt;
     use tokio::{io::AsyncWriteExt, net::UnixListener};
 
-    let mut f = Fixture::new().await;
     let socket_dir = tempfile::Builder::new().prefix("rh").tempdir().unwrap();
     std::fs::set_permissions(socket_dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
     let socket_path = socket_dir.path().join("rpc.sock");
     let listener = UnixListener::bind(&socket_path).unwrap();
-    Arc::get_mut(&mut f.service).unwrap().local_host_socket = Some(socket_path);
+    let f = Fixture::with_local_host_socket(socket_path).await;
     let id = f.id.clone();
     let native = tokio::spawn(async move {
         let mut socket = BufReader::new(listener.accept().await.unwrap().0);
@@ -620,6 +634,7 @@ async fn bulk_archive_updates_many_sessions_and_skips_unknown() {
             session_id: second_id.clone(),
             project_id: Some(f.service.default_project_id.clone()),
             title: None,
+            title_source: None,
             parent_session_id: None,
             fork_entry_id: None,
             relation: None,

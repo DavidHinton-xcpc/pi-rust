@@ -51,6 +51,12 @@ export interface Capabilities {
    * requests that target the session, so browser-local typing does not count.
    */
   sessionIdleTimeoutSeconds?: number | null;
+  /**
+   * Whether the service asks a model for session names. It is a service
+   * setting (`autoName` / `--no-auto-name`), not a browser preference, so the
+   * page can describe it but never toggle it. Absent on older services.
+   */
+  autoName?: boolean;
   parityComplete: boolean;
 }
 

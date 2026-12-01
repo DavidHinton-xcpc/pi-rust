@@ -327,6 +327,10 @@ const messages = {
     signingIn: "Signing in…",
     signOut: "Sign out",
     language: "Language",
+    smartNamesHint:
+      "The model names a chat after its first prompt, a compaction, or a fork's first prompt. Every name is one extra model call, so this is off unless enabled.",
+    smartNamesDisabled:
+      "Smart chat names are off for this service. Chats keep the first line of their prompt as the name; enable them with autoName: true in .rpi/web.json or --auto-name.",
     conversationTimeline: "Conversation timeline",
     timelineExpand: "Expand conversation timeline",
     timelineCollapse: "Collapse conversation timeline",
@@ -745,6 +749,10 @@ const messages = {
     signingIn: "登录中…",
     signOut: "退出登录",
     language: "语言",
+    smartNamesHint:
+      "模型会在首条提示词、压缩或分叉后的首条提示词后为会话命名。每次命名都是一次额外的模型调用，因此默认关闭。",
+    smartNamesDisabled:
+      "该服务未开启智能命名，会话沿用首条提示词的第一行作为名称；可在 .rpi/web.json 设置 autoName: true 或使用 --auto-name 开启。",
     conversationTimeline: "对话时间线",
     timelineExpand: "展开对话时间线",
     timelineCollapse: "收起对话时间线",

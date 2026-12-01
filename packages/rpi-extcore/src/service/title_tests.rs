@@ -1,0 +1,431 @@
+// Anchor behaviour: which material names a session, and what a user rename does
+// to later anchors. Uses an injected generator, so no model or child process
+// takes part.
+use super::super::*;
+use crate::naming::{TitleGenerator, TitleRequest};
+use crate::registry::RegistryEntry;
+use std::sync::Mutex;
+use tokio::io::{AsyncBufReadExt, BufReader};
+
+/// Records every naming request and answers with one fixed reply.
+struct FakeTitles {
+    reply: Option<String>,
+    requests: Mutex<Vec<TitleRequest>>,
+    notify: tokio::sync::Notify,
+}
+
+impl FakeTitles {
+    fn new(reply: Option<&str>) -> Arc<Self> {
+        Arc::new(Self {
+            reply: reply.map(str::to_owned),
+            requests: Mutex::new(Vec::new()),
+            notify: tokio::sync::Notify::new(),
+        })
+    }
+    fn requests(&self) -> Vec<TitleRequest> {
+        self.requests.lock().unwrap().clone()
+    }
+    async fn wait_for_requests(&self, count: usize) {
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            loop {
+                let notified = self.notify.notified();
+                if self.requests().len() >= count {
+                    return;
+                }
+                notified.await;
+            }
+        })
+        .await;
+    }
+}
+
+impl TitleGenerator for FakeTitles {
+    fn suggest<'a>(
+        &'a self,
+        request: TitleRequest,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Option<String>> + Send + 'a>> {
+        Box::pin(async move {
+            self.requests.lock().unwrap().push(request);
+            self.notify.notify_waiters();
+            self.reply.clone()
+        })
+    }
+}
+
+const SESSION: &str = "11111111-1111-4111-8111-111111111111";
+
+struct Fixture {
+    root: PathBuf,
+    service: Arc<Service>,
+    titles: Arc<FakeTitles>,
+    host: Arc<HostSession>,
+    native: Arc<Mutex<Vec<Value>>>,
+    responder: tokio::task::JoinHandle<()>,
+}
+
+impl Fixture {
+    async fn new(reply: Option<&str>, auto_names: bool, summaries: Value) -> Self {
+        let root = std::env::temp_dir().join(format!("rpi-naming-svc-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(root.join("sessions")).unwrap();
+        let titles = FakeTitles::new(reply);
+        let service = Service::new(BackendConfig {
+            project: root.clone(),
+            registry: root.join("sessions.json"),
+            session_dir: Some(root.join("sessions")),
+            rpi_bin: root.join("must-not-launch"),
+            auto_names,
+            title_generator: Some(titles.clone()),
+            ..Default::default()
+        })
+        .unwrap();
+        let (host_side, peer) = tokio::io::duplex(64 * 1024);
+        let (session, replies) = HostSession::test_connection_with_ready(
+            host_side,
+            32,
+            json!({
+                "type":"ready",
+                "supportedCommands":["prompt","get_state","get_message_summaries"],
+                "semantics":{"executionLifecycle":"correlated-v1"}
+            }),
+        );
+        service.test_register_host(SESSION, session.clone()).await;
+        service
+            .registry
+            .write()
+            .await
+            .upsert(RegistryEntry {
+                session_id: SESSION.into(),
+                project_id: None,
+                title: None,
+                title_source: None,
+                parent_session_id: None,
+                fork_entry_id: None,
+                relation: None,
+                created_at: 0,
+                updated_at: 0,
+                last_turn_ended_at: None,
+            })
+            .unwrap();
+        // The host writes commands into the duplex; this fixture answers them in
+        // memory through the test event channel, exactly like a native peer.
+        let native = Arc::new(Mutex::new(Vec::new()));
+        let record = native.clone();
+        let responder = tokio::spawn(async move {
+            let mut lines = BufReader::new(peer).lines();
+            while let Ok(Some(line)) = lines.next_line().await {
+                let Ok(request) = serde_json::from_str::<Value>(&line) else {
+                    continue;
+                };
+                record.lock().unwrap().push(request.clone());
+                let data = match request["type"].as_str() {
+                    Some("prompt") => json!({"accepted": true}),
+                    Some("get_message_summaries") => summaries.clone(),
+                    _ => json!({}),
+                };
+                let _ = replies.send(json!({
+                    "type":"response",
+                    "id":request["id"],
+                    "success":true,
+                    "data":data
+                }));
+            }
+        });
+        Self {
+            root,
+            service,
+            titles,
+            host: session,
+            native,
+            responder,
+        }
+    }
+
+    async fn title(&self) -> (Option<String>, Option<String>) {
+        let registry = self.service.registry.read().await;
+        let entry = registry.get(SESSION).unwrap();
+        (entry.title.clone(), entry.title_source.clone())
+    }
+
+    async fn prompt(&self, message: &str) {
+        let request = ApiCommand {
+            kind: "prompt".into(),
+            id: None,
+            payload: serde_json::Map::from_iter([("message".to_string(), json!(message))]),
+        };
+        let (kind, value) = super::command(&self.service, SESSION.into(), request).await;
+        assert_eq!(kind, ReplyKind::Success, "{value}");
+        // A real native host streams a correlated execution lifecycle. The
+        // fixture must settle it before the next prompt is admitted. The host
+        // rewrites the outbound id to its own request id, so use the id present
+        // on the command the native peer received.
+        let native_request = {
+            let requests = self.native.lock().unwrap();
+            requests
+                .iter()
+                .rev()
+                .find(|request| request["type"] == "prompt")
+                .map(|request| request["id"].clone())
+                .expect("native prompt request")
+        };
+        let events = self.host.test_events();
+        events
+            .send_projected(json!({
+                "type":"execution_started",
+                "executionId":"execution",
+                "requestId":native_request,
+                "lane":"main"
+            }))
+            .await;
+        events
+            .send_projected(json!({
+                "type":"agent_settled",
+                "executionId":"execution",
+                "requestId":native_request,
+                "lane":"main",
+                "outcome":"completed"
+            }))
+            .await;
+    }
+
+    /// Wait until the naming worker stored a generated title.
+    async fn wait_for_auto_title(&self) {
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            loop {
+                if self.title().await.1.as_deref() == Some(crate::naming::TITLE_SOURCE_AUTO) {
+                    return;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("generated title was stored");
+    }
+
+    async fn cleanup(self) {
+        self.responder.abort();
+        self.host.shutdown().await;
+        self.service.shutdown().await;
+        drop(self.service);
+        std::fs::remove_dir_all(self.root).unwrap();
+    }
+}
+
+#[tokio::test]
+async fn first_prompt_names_the_session_from_that_prompt() {
+    let fixture = Fixture::new(Some("OAuth login fix"), true, json!({"messages":[]})).await;
+    fixture.prompt("Fix the OAuth login redirect loop").await;
+
+    fixture.titles.wait_for_requests(1).await;
+    let requests = fixture.titles.requests();
+    assert_eq!(requests.len(), 1);
+    assert_eq!(requests[0].prompt, "Fix the OAuth login redirect loop");
+    // A fresh session inherits nothing.
+    assert!(requests[0].context.is_none());
+    fixture.wait_for_auto_title().await;
+    assert_eq!(
+        fixture.title().await,
+        (Some("OAuth login fix".into()), Some("auto".into()))
+    );
+    fixture.cleanup().await;
+}
+
+#[tokio::test]
+async fn a_later_prompt_never_renames_and_a_failed_generation_keeps_the_placeholder() {
+    let fixture = Fixture::new(None, true, json!({"messages":[]})).await;
+    fixture
+        .prompt("Fix the OAuth login redirect loop")
+        .await;
+    fixture.titles.wait_for_requests(1).await;
+    assert_eq!(fixture.title().await.0.as_deref(), Some("Fix the OAuth login redirect loop"));
+
+    fixture.prompt("Now add a regression test").await;
+    // Only the first prompt is an anchor.
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    assert_eq!(fixture.titles.requests().len(), 1);
+    assert_eq!(
+        fixture.title().await,
+        (
+            Some("Fix the OAuth login redirect loop".into()),
+            Some("prompt".into())
+        )
+    );
+    fixture.cleanup().await;
+}
+
+#[tokio::test]
+async fn a_user_rename_is_never_replaced_by_a_later_anchor() {
+    let fixture = Fixture::new(Some("Generated"), true, json!({"messages":[]})).await;
+    fixture.prompt("Fix the OAuth login redirect loop").await;
+    fixture.titles.wait_for_requests(1).await;
+    fixture.wait_for_auto_title().await;
+
+    rename_session(
+        &fixture.service,
+        SESSION.into(),
+        RenameRequest {
+            title: "My own name".into(),
+        },
+    )
+    .await;
+    assert_eq!(
+        fixture.title().await,
+        (Some("My own name".into()), Some("user".into()))
+    );
+
+    // A compaction settlement is another anchor; the user title must survive.
+    fixture
+        .service
+        .note_compaction_anchor(SESSION, i64::MIN)
+        .await;
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    assert_eq!(fixture.title().await.0.as_deref(), Some("My own name"));
+    fixture.cleanup().await;
+}
+
+#[tokio::test]
+async fn naming_can_be_disabled_for_the_service() {
+    let fixture = Fixture::new(Some("Generated"), false, json!({"messages":[]})).await;
+    fixture.prompt("Fix the OAuth login redirect loop").await;
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    assert!(fixture.titles.requests().is_empty());
+    // The prompt placeholder is written either way.
+    assert_eq!(
+        fixture.title().await,
+        (
+            Some("Fix the OAuth login redirect loop".into()),
+            Some("prompt".into())
+        )
+    );
+    fixture.cleanup().await;
+}
+
+#[tokio::test]
+async fn fork_prompts_inherit_the_previous_requests_as_context() {
+    let fixture = Fixture::new(
+        Some("Inherited work"),
+        true,
+        json!({"messages":[
+            {"entryId":"u1","role":"user","preview":"Design the schema","timestamp":1,"hasImages":false},
+            {"entryId":"u2","role":"user","preview":"Fix the OAuth login redirect loop","timestamp":2,"hasImages":false}
+        ]}),
+    )
+    .await;
+    {
+        // A fork created by the Web UI still carries its provisional name.
+        let mut registry = fixture.service.registry.write().await;
+        let mut entry = registry.get(SESSION).unwrap().clone();
+        entry.title = Some(format!("Fork of {SESSION}"));
+        entry.title_source = Some(crate::naming::TITLE_SOURCE_PLACEHOLDER.into());
+        entry.relation = Some("fork".into());
+        entry.parent_session_id = Some("source".into());
+        registry.upsert(entry).unwrap();
+    }
+    fixture.prompt("Fix the OAuth login redirect loop").await;
+
+    fixture.titles.wait_for_requests(1).await;
+    let requests = fixture.titles.requests();
+    assert_eq!(requests.len(), 1);
+    assert_eq!(requests[0].prompt, "Fix the OAuth login redirect loop");
+    let context = requests[0].context.as_deref().expect("inherited context");
+    // The fork's own prompt is not repeated as inherited material.
+    assert!(context.contains("Design the schema"), "{context}");
+    assert!(!context.contains("Fix the OAuth login redirect loop"), "{context}");
+    fixture.wait_for_auto_title().await;
+    assert_eq!(
+        fixture.title().await,
+        (Some("Inherited work".into()), Some("auto".into()))
+    );
+    fixture.cleanup().await;
+}
+
+#[tokio::test]
+async fn a_compacted_fork_names_itself_from_the_inherited_summary() {
+    let fixture = Fixture::new(
+        Some("Compacted plan"),
+        true,
+        json!({"messages":[
+            {"entryId":"u1","role":"user","preview":"Design the schema","timestamp":1,"hasImages":false}
+        ]}),
+    )
+    .await;
+    // The fork inherits a transcript that already carries a compaction.
+    let root = fixture.root.join("sessions");
+    std::fs::create_dir_all(root.join("cwd")).unwrap();
+    std::fs::write(
+        root.join("cwd").join(format!("2026_{SESSION}.jsonl")),
+        format!(
+            "{}\n{}\n",
+            json!({"kind":"header","version":4,"id":SESSION,"createdAt":0,"cwd":"."}),
+            json!({"kind":"entry","type":"compaction","id":"c1","seq":1,"timestamp":1,"summary":"GOAL: ship the schema", "retainedTail":[],"tokensBefore":3})
+        ),
+    )
+    .unwrap();
+    {
+        let mut registry = fixture.service.registry.write().await;
+        let mut entry = registry.get(SESSION).unwrap().clone();
+        entry.title = Some(format!("Clone of {SESSION}"));
+        entry.title_source = Some(crate::naming::TITLE_SOURCE_PLACEHOLDER.into());
+        entry.relation = Some("clone".into());
+        registry.upsert(entry).unwrap();
+    }
+    fixture.prompt("Fix the OAuth login redirect loop").await;
+
+    fixture.titles.wait_for_requests(1).await;
+    let requests = fixture.titles.requests();
+    let context = requests[0].context.as_deref().expect("inherited summary");
+    assert!(context.contains("GOAL: ship the schema"), "{context}");
+    // The summary outranks the older prompts: that is the inherited state.
+    assert!(!context.contains("Design the schema"), "{context}");
+    fixture.cleanup().await;
+}
+
+#[tokio::test]
+async fn compaction_names_from_the_last_user_request_and_the_summary() {
+    let fixture = Fixture::new(
+        Some("Compacted name"),
+        true,
+        json!({"messages":[
+            {"entryId":"u1","role":"user","preview":"Design the schema","timestamp":1,"hasImages":false},
+            {"entryId":"u2","role":"user","preview":"Fix the OAuth login redirect loop","timestamp":2,"hasImages":false}
+        ]}),
+    )
+    .await;
+    // The compaction entry was written just now, so its settlement is a naming
+    // anchor. The registry already has a prompt placeholder from the first turn.
+    {
+        let mut registry = fixture.service.registry.write().await;
+        let mut entry = registry.get(SESSION).unwrap().clone();
+        entry.title = Some("Fix the OAuth login redirect loop".into());
+        entry.title_source = Some(crate::naming::TITLE_SOURCE_PROMPT.into());
+        registry.upsert(entry).unwrap();
+    }
+    let root = fixture.root.join("sessions");
+    std::fs::create_dir_all(root.join("cwd")).unwrap();
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as i64;
+    std::fs::write(
+        root.join("cwd").join(format!("2026_{SESSION}.jsonl")),
+        format!(
+            "{}\n{}\n",
+            json!({"kind":"header","version":4,"id":SESSION,"createdAt":0,"cwd":"."}),
+            json!({"kind":"entry","type":"compaction","id":"c1","seq":1,"timestamp":now,"summary":"GOAL: ship the schema","retainedTail":[],"tokensBefore":3})
+        ),
+    )
+    .unwrap();
+    fixture.service.note_compaction_anchor(SESSION, now - 1).await;
+
+    fixture.titles.wait_for_requests(1).await;
+    let requests = fixture.titles.requests();
+    assert_eq!(requests.len(), 1);
+    assert_eq!(requests[0].prompt, "Fix the OAuth login redirect loop");
+    let context = requests[0].context.as_deref().expect("compaction summary");
+    assert!(context.contains("GOAL: ship the schema"), "{context}");
+    fixture.wait_for_auto_title().await;
+    assert_eq!(
+        fixture.title().await,
+        (Some("Compacted name".into()), Some("auto".into()))
+    );
+    fixture.cleanup().await;
+}

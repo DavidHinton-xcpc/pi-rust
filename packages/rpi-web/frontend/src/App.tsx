@@ -6725,6 +6725,13 @@ export default function App() {
                 />
               </div>
             </div>
+            {capabilities?.autoName !== undefined && (
+              <p className="form-hint">
+                {capabilities.autoName
+                  ? t("smartNamesHint")
+                  : t("smartNamesDisabled")}
+              </p>
+            )}
             {authRequired && (
               <button
                 type="button"

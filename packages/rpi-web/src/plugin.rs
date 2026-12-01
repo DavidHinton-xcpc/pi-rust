@@ -72,6 +72,17 @@ fn append_service_flags(host: Host, args: &mut Vec<String>) {
         flag_value(host, "port"),
         flag_value(host, "session-timeout"),
     ));
+    // Naming is opt-in, so both directions must be forwarded: `--auto-name`
+    // turns it on for this run and `--no-auto-name` overrides an enabled
+    // `web.json`. An unregistered host flag is boolean true, never invented.
+    for (flag, forwarded) in [
+        ("auto-name", "--auto-name"),
+        ("no-auto-name", "--no-auto-name"),
+    ] {
+        if host.flag(flag).is_some_and(|value| enabled(Some(&value))) {
+            args.push(forwarded.into());
+        }
+    }
     if let Some(area) = host.flag("host-area").filter(|value| enabled(Some(value))) {
         args.push("--host-area".into());
         if let Some(name) = flag_text(area) {
@@ -322,6 +333,18 @@ fn register(api: &PluginApi) -> i32 {
                 "Idle Web session timeout in seconds (overrides web.json), used with --webserver",
             ),
         );
+        let _ = register_flag(
+            StbStringRef::from_str("auto-name"),
+            StbStringRef::from_str(
+                "Let a model name chats (overrides web.json), used with --webserver",
+            ),
+        );
+        let _ = register_flag(
+            StbStringRef::from_str("no-auto-name"),
+            StbStringRef::from_str(
+                "Keep prompt placeholders instead of model names (overrides web.json), used with --webserver",
+            ),
+        );
     }
     // RPC children do not receive --webserver, but a loaded Web extension can
     // still format file references. This hook never starts or owns a server.
@@ -401,6 +424,7 @@ rpi_plugin_sdk::export_shared_plugin!(register);
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config::Launch;
     #[test]
     fn service_entry_points_preserve_modes_and_reject_ambiguous_configuration() {
         for value in [
@@ -485,5 +509,30 @@ mod tests {
         assert_eq!(port, 3031);
         assert_eq!(session_timeout, Some(120));
         assert!(service_options(None, None, None).is_empty());
+    }
+
+    #[test]
+    fn smart_names_stay_opt_in_from_the_host_flag() {
+        for value in [json!(true), json!("true")] {
+            assert!(enabled(Some(&value)), "{value}");
+        }
+        for value in [json!(false), json!("false"), json!(""), json!(null)] {
+            assert!(!enabled(Some(&value)), "{value}");
+        }
+        // Both flags parse, and the default stays off.
+        let Launch::Run(config) = crate::config::from_args(["--auto-name".to_string()]).unwrap()
+        else {
+            panic!("expected a run launch")
+        };
+        assert!(config.auto_name);
+        let Launch::Run(config) = crate::config::from_args(["--no-auto-name".to_string()]).unwrap()
+        else {
+            panic!("expected a run launch")
+        };
+        assert!(!config.auto_name);
+        let Launch::Run(config) = crate::config::from_args(Vec::<String>::new()).unwrap() else {
+            panic!("expected a run launch")
+        };
+        assert!(!config.auto_name);
     }
 }

@@ -51,6 +51,7 @@ fn entry(id: &str, project: &Project) -> RegistryEntry {
         session_id: id.into(),
         project_id: Some(project.id.clone()),
         title: None,
+        title_source: None,
         parent_session_id: None,
         fork_entry_id: None,
         relation: None,

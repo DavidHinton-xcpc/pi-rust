@@ -428,6 +428,7 @@ async fn delete_owned(state: &Service, id: String) -> ServiceReply {
                     session_id: id.clone(),
                     project_id: Some(state.default_project_id.clone()),
                     title: snapshot.title,
+                    title_source: None,
                     parent_session_id: None,
                     fork_entry_id: None,
                     relation: None,

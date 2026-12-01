@@ -175,6 +175,7 @@ mod unix {
                     session_id: "startup-test".into(),
                     project_id: None,
                     title: None,
+                    title_source: None,
                     parent_session_id: None,
                     fork_entry_id: None,
                     relation: None,

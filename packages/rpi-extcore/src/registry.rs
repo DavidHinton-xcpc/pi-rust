@@ -25,6 +25,15 @@ pub struct RegistryEntry {
     pub project_id: Option<String>,
     #[serde(default)]
     pub title: Option<String>,
+    /// Where `title` came from. `None` on older registries means the title was
+    /// written before provenance existed, so it is treated like an automatic
+    /// placeholder: only a user rename is final.
+    #[serde(
+        rename = "titleSource",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub title_source: Option<String>,
     #[serde(rename = "parentSessionId", default)]
     pub parent_session_id: Option<String>,
     #[serde(rename = "forkEntryId", default)]
@@ -306,6 +315,7 @@ impl Registry {
                 }
                 if entry.title.is_some() {
                     existing.title = entry.title;
+                    existing.title_source = entry.title_source.or(existing.title_source.take());
                 }
                 if entry.parent_session_id.is_some() {
                     existing.parent_session_id = entry.parent_session_id;
@@ -445,7 +455,37 @@ impl Registry {
         }
     }
 
+    /// An explicit user rename. It is final: naming anchors never replace it.
     pub fn rename(&mut self, session_id: &str, title: String) -> Result<bool, String> {
+        self.set_title(session_id, title, crate::naming::TITLE_SOURCE_USER)
+    }
+
+    /// Replace a non-user title with a generated one.
+    pub fn auto_title(&mut self, session_id: &str, title: String) -> Result<bool, String> {
+        let previous = self.entries.clone();
+        let Some(entry) = self
+            .entries
+            .iter_mut()
+            .find(|entry| entry.session_id == session_id)
+        else {
+            return Ok(false);
+        };
+        // A user rename is final. An untitled entry, a prompt placeholder and an
+        // earlier generated name are all replaceable by a newer anchor.
+        if !crate::naming::replaceable(entry.title_source.as_deref()) {
+            return Ok(false);
+        }
+        entry.title = Some(title);
+        entry.title_source = Some(crate::naming::TITLE_SOURCE_AUTO.into());
+        entry.updated_at = unix_ms();
+        if let Err(error) = self.save_result() {
+            self.entries = previous;
+            return Err(error);
+        }
+        Ok(true)
+    }
+
+    fn set_title(&mut self, session_id: &str, title: String, source: &str) -> Result<bool, String> {
         let previous = self.entries.clone();
         let Some(entry) = self
             .entries
@@ -455,6 +495,7 @@ impl Registry {
             return Ok(false);
         };
         entry.title = Some(title);
+        entry.title_source = Some(source.to_string());
         entry.updated_at = unix_ms();
         if let Err(error) = self.save_result() {
             self.entries = previous;
@@ -718,6 +759,7 @@ mod tests {
                 session_id: "legacy".into(),
                 project_id: None,
                 title: None,
+                title_source: None,
                 parent_session_id: None,
                 fork_entry_id: None,
                 relation: None,
@@ -774,6 +816,7 @@ mod tests {
                 session_id: "a".into(),
                 project_id: Some("project-a".into()),
                 title: None,
+                title_source: None,
                 parent_session_id: None,
                 fork_entry_id: None,
                 relation: None,
@@ -787,6 +830,7 @@ mod tests {
                 session_id: "a".into(),
                 project_id: None,
                 title: Some("first prompt".into()),
+                title_source: None,
                 parent_session_id: None,
                 fork_entry_id: None,
                 relation: None,
@@ -831,6 +875,7 @@ mod tests {
                 session_id: "b".into(),
                 project_id: Some("project-b".into()),
                 title: Some("kept".into()),
+                title_source: None,
                 parent_session_id: None,
                 fork_entry_id: None,
                 relation: None,
@@ -869,6 +914,7 @@ mod tests {
                 session_id: "tags".into(),
                 project_id: None,
                 title: None,
+                title_source: None,
                 parent_session_id: None,
                 fork_entry_id: None,
                 relation: None,
@@ -924,6 +970,7 @@ mod tests {
             session_id: "kept".into(),
             project_id: None,
             title: Some("Original".into()),
+            title_source: None,
             parent_session_id: None,
             fork_entry_id: None,
             relation: None,

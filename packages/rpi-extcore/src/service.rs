@@ -23,6 +23,7 @@ mod retirement;
 #[cfg(test)]
 #[path = "service_retirement_tests.rs"]
 mod service_retirement_tests;
+mod title;
 use crate::{
     host::{ExitConfirmation, HostSession, TurnEndObservation},
     projects::Projects,
@@ -121,7 +122,7 @@ pub async fn run_timings(state: &Service, id: String, query: RunTimingsQuery) ->
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct BackendConfig {
     pub project: PathBuf,
     /// Additional workspace roots explicitly made available to clients.
@@ -132,6 +133,31 @@ pub struct BackendConfig {
     pub session_dir: Option<PathBuf>,
     /// Where the bridge remembers session ids across restarts.
     pub registry: PathBuf,
+    /// Ask a bounded native child for a short session name at each naming
+    /// anchor. The prompt-derived placeholder is written either way, and this
+    /// stays off unless a caller opts in: every name is one extra model call.
+    pub auto_names: bool,
+    /// Test/adapter seam for the naming call. `None` uses one `rpi --print`
+    /// child per anchor. Retained even when `auto_names` is false so a caller
+    /// can build the config uniformly and decide once.
+    pub title_generator: Option<Arc<dyn crate::naming::TitleGenerator>>,
+}
+
+impl std::fmt::Debug for BackendConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // The naming generator is a trait object; its presence is the only
+        // useful part of it in a diagnostic.
+        f.debug_struct("BackendConfig")
+            .field("project", &self.project)
+            .field("projects", &self.projects)
+            .field("projects_root", &self.projects_root)
+            .field("rpi_bin", &self.rpi_bin)
+            .field("session_dir", &self.session_dir)
+            .field("registry", &self.registry)
+            .field("auto_names", &self.auto_names)
+            .field("custom_title_generator", &self.title_generator.is_some())
+            .finish()
+    }
 }
 
 impl Default for BackendConfig {
@@ -143,6 +169,8 @@ impl Default for BackendConfig {
             rpi_bin: PathBuf::from("rpi"),
             session_dir: None,
             registry: crate::registry::default_path(),
+            auto_names: false,
+            title_generator: None,
         }
     }
 }
@@ -169,6 +197,9 @@ pub struct Service {
     /// Live host instances with a settlement watcher already attached. A
     /// reopened session uses a new host and must get its own watcher.
     turn_end_watchers: Arc<std::sync::Mutex<HashMap<usize, TurnEndWatcher>>>,
+    /// Weak handle to this service so watcher tasks can reach it without
+    /// keeping the session map alive. Set once, right after construction.
+    owner: std::sync::OnceLock<std::sync::Weak<Service>>,
     run_timing_cache: Arc<std::sync::Mutex<crate::run_timing::RunTimingCache>>,
     run_timing_workers: Arc<tokio::sync::Semaphore>,
     resource_workers: Arc<tokio::sync::Semaphore>,
@@ -178,6 +209,15 @@ pub struct Service {
     resource_storage_failed: Arc<std::sync::Mutex<std::collections::HashSet<String>>>,
     /// Native host version, probed once from `<rpi_bin> --version`.
     host_version: Arc<OnceLock<tokio::sync::watch::Receiver<Option<String>>>>,
+    /// Model-backed name source, or `None` when automatic names are off.
+    title_generator: Option<Arc<dyn crate::naming::TitleGenerator>>,
+    /// At most two naming children at once.
+    title_workers: Arc<tokio::sync::Semaphore>,
+    /// Session ids with a naming call in flight, so a burst of anchors cannot
+    /// queue several children whose answers would replace each other.
+    title_in_flight: Arc<std::sync::Mutex<std::collections::HashSet<String>>>,
+    /// Compaction entry ids already used as a naming anchor.
+    title_named_compactions: Arc<std::sync::Mutex<std::collections::HashSet<String>>>,
 }
 impl Service {
     pub fn new(
@@ -211,6 +251,19 @@ impl Service {
         }
     }
 
+    /// Build a service that already owns a local Host socket.
+    ///
+    /// Retirement fixtures pick their socket path after construction, and
+    /// `Arc::get_mut` cannot rewrite it once the service holds a `Weak` to
+    /// itself, so they build the final shape directly instead.
+    #[cfg(test)]
+    pub(crate) fn new_with_local_host_socket_for_test(
+        config: BackendConfig,
+        socket: PathBuf,
+    ) -> Result<Arc<Self>, Box<dyn std::error::Error + Send + Sync>> {
+        Self::build(config, Some(socket))
+    }
+
     fn build(
         config: BackendConfig,
         local_host_socket: Option<PathBuf>,
@@ -236,7 +289,8 @@ impl Service {
             config.registry.with_file_name("projects.json"),
         )?;
         let registry = Registry::load(config.registry.clone())?;
-        Ok(Arc::new(Self {
+        let title_generator = title::generator_for(&config);
+        let service = Arc::new(Self {
             config,
             local_host_socket,
             projects: Arc::new(RwLock::new(projects)),
@@ -250,6 +304,7 @@ impl Service {
             session_lifecycle: Arc::new(Mutex::new(())),
             registry: Arc::new(RwLock::new(registry)),
             turn_end_watchers: Arc::new(std::sync::Mutex::new(HashMap::new())),
+            owner: std::sync::OnceLock::new(),
             run_timing_cache: Arc::new(std::sync::Mutex::new(Default::default())),
             run_timing_workers: Arc::new(tokio::sync::Semaphore::new(2)),
             resource_workers: Arc::new(tokio::sync::Semaphore::new(2)),
@@ -260,7 +315,15 @@ impl Service {
                 std::collections::HashSet::new(),
             )),
             host_version: Arc::new(OnceLock::new()),
-        }))
+            title_generator,
+            title_workers: Arc::new(tokio::sync::Semaphore::new(2)),
+            title_in_flight: Arc::new(std::sync::Mutex::new(std::collections::HashSet::new())),
+            title_named_compactions: Arc::new(std::sync::Mutex::new(
+                std::collections::HashSet::new(),
+            )),
+        });
+        let _ = service.owner.set(Arc::downgrade(&service));
+        Ok(service)
     }
     async fn start_native_session(
         &self,
@@ -369,6 +432,7 @@ impl Service {
             session_id: id.clone(),
             project_id: Some(self.default_project_id.clone()),
             title: None,
+            title_source: None,
             parent_session_id: None,
             fork_entry_id: None,
             relation: None,
@@ -416,6 +480,14 @@ impl Service {
                 observations: observations.clone(),
             });
         }
+        // A compaction entry that already existed when this host was opened is
+        // history, not a new anchor. Only entries written after this instant
+        // can request a name.
+        let attached_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis() as i64;
+        let owner = self.owner.get().cloned();
         let registry = Arc::clone(&self.registry);
         let watchers = Arc::clone(&self.turn_end_watchers);
         tokio::spawn(async move {
@@ -432,6 +504,13 @@ impl Service {
                                 "rpi-extcore: cannot persist turn end for {session_id}: {error}"
                             );
                         }
+                    }
+                    drop(registry);
+                    // Manual `/compact` and threshold compaction both append a
+                    // compaction entry before settlement, so one probe covers
+                    // both anchors and never invents a third trigger.
+                    if let Some(state) = owner.as_ref().and_then(|owner| owner.upgrade()) {
+                        state.note_compaction_anchor(&session_id, attached_ms).await;
                     }
                 }
                 if observation.closed || observations.changed().await.is_err() {
@@ -888,6 +967,7 @@ async fn create_session_owned(
                     session_id: id.clone(),
                     project_id: Some(project.id.clone()),
                     title: None,
+                    title_source: None,
                     parent_session_id: None,
                     fork_entry_id: None,
                     relation: None,
@@ -1097,16 +1177,18 @@ async fn fork_session_owned(
             .into_reply();
     }
     let title = match validated_title(requested_title) {
-        Ok(Some(title)) => title,
-        Ok(None) => {
-            if entry_id.is_some() {
-                format!("Fork of {source_id}")
-            } else {
-                format!("Clone of {source_id}")
-            }
-        }
+        Ok(Some(title)) => (title, crate::naming::TITLE_SOURCE_USER),
+        Ok(None) => (
+            match entry_id {
+                Some(_) => format!("Fork of {source_id}"),
+                None => format!("Clone of {source_id}"),
+            },
+            // Provisional: the first prompt of the fork names it.
+            crate::naming::TITLE_SOURCE_PLACEHOLDER,
+        ),
         Err((status, body)) => return (status, body).into_reply(),
     };
+    let (title, title_source) = title;
     let requested_id = uuid::Uuid::new_v4().to_string();
     let project = match session_project(state, source_id).await {
         Ok(project) => project,
@@ -1247,6 +1329,7 @@ async fn fork_session_owned(
             session_id: actual_id.clone(),
             project_id: Some(project.id.clone()),
             title: Some(title.clone()),
+            title_source: Some(title_source.to_string()),
             parent_session_id: Some(source_id.to_string()),
             fork_entry_id: entry_id.clone(),
             relation: Some(if entry_id.is_some() { "fork" } else { "clone" }.into()),
@@ -1402,6 +1485,9 @@ async fn open_session_owned(state: &Service, id: String) -> (ReplyKind, Value) {
                     session_id: id.clone(),
                     project_id: Some(project.id.clone()),
                     title: entry.title.clone(),
+                    // `publish_record` merges into the existing entry, so the
+                    // stored provenance survives this configuration write.
+                    title_source: None,
                     parent_session_id: entry.parent_session_id.clone(),
                     fork_entry_id: entry.fork_entry_id.clone(),
                     relation: entry.relation.clone(),
@@ -1722,26 +1808,17 @@ pub async fn command(state: &Service, id: String, command: ApiCommand) -> (Reply
     let Some(session) = session else {
         return (ReplyKind::NotFound, json!({"error":"session not found"}));
     };
+    let mut anchor = None;
     if command.kind == "prompt" {
         if let Some(message) = command.payload.get("message").and_then(Value::as_str) {
-            let title = summarize(message);
-            let mut registry = state.registry.write().await;
-            if let Some(mut entry) = registry
-                .get(&id)
-                .filter(|entry| entry.title.is_none())
-                .cloned()
-            {
-                entry.title = Some(title.clone());
-                entry.updated_at = session.snapshot().await.updated_at;
-                // Persist before accepting a prompt. An I/O failure must not return a
-                // failed request after the provider has already begun spending tokens.
-                if let Err(error) = registry.upsert(entry) {
-                    return (ReplyKind::Internal, json!({"error":error}));
-                }
-                session.set_title_if_empty(&title).await;
+            match state.note_prompt_anchor(&id, &session, message).await {
+                Ok(named) => anchor = named.map(|anchor| (anchor, message.to_owned())),
+                Err(error) => return (ReplyKind::Internal, json!({"error":error})),
             }
         }
     }
+    // A compaction names itself from the summary it produces, so it is scheduled
+    // by the settlement watcher rather than here.
     let request_id = protocol::command_id(&command);
     let mut value = serde_json::to_value(&command).unwrap_or_else(|_| json!({}));
     value["id"] = request_id.clone();
@@ -1750,7 +1827,13 @@ pub async fn command(state: &Service, id: String, command: ApiCommand) -> (Reply
     // abort/dialog replies, so command admission takes no service-wide mutex.
     let result = session.send(value).await;
     match result {
-        Ok(response) => (ReplyKind::Success, response),
+        Ok(response) => {
+            if let Some((anchor, prompt)) = anchor {
+                // Only a host that accepted the prompt starts a naming call.
+                state.spawn_title_name(&id, anchor, prompt);
+            }
+            (ReplyKind::Success, response)
+        }
         Err(error) => (
             ReplyKind::HostUnavailable,
             protocol::response(Some(request_id), &command.kind, Err(error)),
@@ -1960,17 +2043,6 @@ fn snapshot_payload(
     Value::Object(snapshot)
 }
 
-/// Compact a prompt into a sidebar title.
-fn summarize(message: &str) -> String {
-    let line = message.lines().find(|line| !line.trim().is_empty());
-    let text = line.unwrap_or(message).trim();
-    let mut title: String = text.chars().take(60).collect();
-    if text.chars().count() > 60 {
-        title.push('…');
-    }
-    title
-}
-
 pub fn replay_gap(after: Option<u64>, first: Option<u64>, latest: u64) -> bool {
     after.is_some_and(|after| {
         after > latest
@@ -2176,6 +2248,7 @@ mod tests {
                         session_id: id.clone(),
                         project_id: Some(service.default_project_id.clone()),
                         title: None,
+                        title_source: None,
                         parent_session_id: None,
                         fork_entry_id: None,
                         relation: None,
@@ -2542,12 +2615,12 @@ mod tests {
         assert!(!replay_gap(None, None, 200));
     }
     #[test]
-    fn title_uses_first_non_empty_line() {
-        assert_eq!(summarize("\n\n  Fix the parser  \nmore"), "Fix the parser");
-    }
-    #[test]
-    fn title_is_truncated() {
-        let title = summarize(&"x".repeat(120));
+    fn prompt_placeholders_keep_the_previous_sidebar_shape() {
+        assert_eq!(
+            crate::naming::fallback_title("\n\n  Fix the parser  \nmore"),
+            "Fix the parser"
+        );
+        let title = crate::naming::fallback_title(&"x".repeat(120));
         assert_eq!(title.chars().count(), 61);
         assert!(title.ends_with('…'));
     }
@@ -2592,6 +2665,7 @@ mod run_timing_service_tests {
                 session_id: id.clone(),
                 project_id: Some(state.default_project_id.clone()),
                 title: None,
+                title_source: None,
                 parent_session_id: None,
                 fork_entry_id: None,
                 relation: None,

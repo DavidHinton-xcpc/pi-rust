@@ -10,7 +10,7 @@ pub const HELP: &str = "rpi-web [--config PATH] [--init]
        [--project PATH] [--rpi-bin PATH] [--bind IP] [--port N]
        [--add-project PATH]... [--projects-root PATH] [--assets PATH]
        [--session-dir PATH] [--registry PATH] [--session-timeout SECONDS]
-       [--host-area [NAME]] [--version]
+       [--auto-name | --no-auto-name] [--host-area [NAME]] [--version]
 
 Reads ~/.rpi/agent/web.json ($RPI_CODING_AGENT_DIR/web.json), then
 <startup-project>/.rpi/web.json. A legacy ~/.rpi/web.json is read first and
@@ -20,7 +20,10 @@ overridden by the agent-dir file.
 Paths in JSON are relative to the config file; a bare rpiBin uses PATH.
 --host-area joins the native default area, or NAME if specified (macOS).
 Use hostArea: true or hostArea: \"NAME\" in web.json. Use false for ordinary sessions.
-Set localHostSocket and sessionDir in web.json to use a local Host for every session.";
+Set localHostSocket and sessionDir in web.json to use a local Host for every session.
+--auto-name lets a model name each chat at its first prompt, a compaction, or a
+fork's first prompt; it is off by default because every name is one model call.
+--no-auto-name states the default explicitly.";
 
 pub const AGENT_DIR_ENV: &str = "RPI_CODING_AGENT_DIR";
 
@@ -89,6 +92,7 @@ struct FileConfig {
     host_area: Option<HostArea>,
     #[serde(skip_serializing_if = "Option::is_none")]
     local_host_socket: Option<PathBuf>,
+    auto_name: Option<bool>,
 }
 
 impl FileConfig {
@@ -148,6 +152,9 @@ impl FileConfig {
         }
         if let Some(seconds) = self.session_timeout_seconds {
             config.session_timeout_seconds = (seconds > 0).then_some(seconds);
+        }
+        if let Some(auto_name) = self.auto_name {
+            config.auto_name = auto_name;
         }
         if let Some(hosts) = self.allowed_hosts {
             let hosts: Vec<_> = hosts.into_iter().map(|s| s.trim().to_string()).collect();
@@ -258,6 +265,8 @@ fn configure_with_agent(
                     HostArea::Default(true)
                 });
             }
+            "--auto-name" => cli.auto_name = Some(true),
+            "--no-auto-name" => cli.auto_name = Some(false),
             _ => {
                 if ![
                     "--config",
@@ -345,6 +354,8 @@ fn configure_with_agent(
             }),
             session_timeout_seconds: (config.session_timeout_seconds != Some(30 * 60))
                 .then_some(config.session_timeout_seconds.unwrap_or_default()),
+            // Off is the default, so only an explicit opt-in needs recording.
+            auto_name: config.auto_name.then_some(true),
         };
         std::fs::create_dir_all(file.parent().ok_or("config requires a parent directory")?)
             .map_err(|e| format!("{}: {e}", file.display()))?;
@@ -492,6 +503,19 @@ mod tests {
             Some(f.0.join("work/.rpi/run/rpc.sock")),
         );
         assert_eq!(config.session_dir, Some(f.0.join("work/.rpi/history")));
+    }
+
+    #[test]
+    fn smart_names_are_off_by_default_and_opt_in_from_json_or_the_flag() {
+        let f = Fixture::new();
+        // Naming spends a model call, so the service must not do it by default.
+        assert!(!f.run(&[]).auto_name);
+        f.write("work/.rpi/web.json", r#"{"autoName":true}"#);
+        assert!(f.run(&[]).auto_name);
+        // The flag wins over JSON in both directions.
+        assert!(!f.run(&["--no-auto-name"]).auto_name);
+        f.write("work/.rpi/web.json", r#"{"autoName":false}"#);
+        assert!(f.run(&["--auto-name"]).auto_name);
     }
 
     #[test]

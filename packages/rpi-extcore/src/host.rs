@@ -2251,6 +2251,14 @@ impl Drop for HostSession {
 }
 
 #[cfg(any(test, feature = "test-support"))]
+impl HostSession {
+    /// Test-only handle for publishing native frames without a transport.
+    pub fn test_events(self: &Arc<Self>) -> TestEvents {
+        TestEvents(self.clone())
+    }
+}
+
+#[cfg(any(test, feature = "test-support"))]
 #[derive(Clone)]
 pub struct TestEvents(Arc<HostSession>);
 #[cfg(any(test, feature = "test-support"))]

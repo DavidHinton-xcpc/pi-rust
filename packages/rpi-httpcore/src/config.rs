@@ -47,6 +47,11 @@ pub struct AppConfig {
     pub session_timeout_seconds: Option<u64>,
     /// Positive maximum number of concurrent API owner operations.
     pub admission_limit: u32,
+    /// Ask a bounded native child for smart session names.
+    ///
+    /// Off by default: each name is one extra model call, so enabling it is an
+    /// explicit choice through `autoName: true` or `--auto-name`.
+    pub auto_name: bool,
 }
 
 impl Default for AppConfig {
@@ -65,6 +70,7 @@ impl Default for AppConfig {
             registry: default_registry_path(),
             session_timeout_seconds: None,
             admission_limit: 64,
+            auto_name: false,
         }
     }
 }
@@ -85,6 +91,7 @@ pub fn from_args(args: impl IntoIterator<Item = String>) -> Result<Launch, Strin
 fn from_args_at(args: impl IntoIterator<Item = String>, cwd: &Path) -> Result<Launch, String> {
     let args = args.into_iter().collect::<Vec<_>>();
     let mut config_file = None;
+    let mut config_auto_name = None;
     let mut options = Vec::new();
     let mut index = 0;
     while index < args.len() {
@@ -97,6 +104,8 @@ fn from_args_at(args: impl IntoIterator<Item = String>, cwd: &Path) -> Result<La
         match name {
             "--help" | "-h" => return Ok(Launch::Help),
             "--version" | "-V" => return Ok(Launch::Version),
+            "--auto-name" => config_auto_name = Some(true),
+            "--no-auto-name" => config_auto_name = Some(false),
             "--config" | "--project" | "--rpi-bin" | "--bind" | "--port" | "--registry"
             | "--session-dir" | "--session-timeout" | "--admission-limit" | "--add-project"
             | "--projects-root" => {
@@ -148,6 +157,9 @@ fn from_args_at(args: impl IntoIterator<Item = String>, cwd: &Path) -> Result<La
             ..AppConfig::default()
         }
     };
+    if let Some(auto_name) = config_auto_name {
+        config.auto_name = auto_name;
+    }
     for (name, value) in options {
         match name.as_str() {
             "--project" => config.project = resolve(cwd, Path::new(&value)),
@@ -233,6 +245,51 @@ fn resolve(base: &Path, path: &Path) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn smart_names_are_off_unless_explicitly_enabled() {
+        // Each name is one extra model call, so the default must not spend
+        // without an explicit opt-in.
+        let Launch::Run(config) = from_args(Vec::<String>::new()).unwrap() else {
+            panic!("expected server config")
+        };
+        assert!(!config.auto_name);
+        let Launch::Run(config) = from_args(["--auto-name".into()]).unwrap() else {
+            panic!("expected server config")
+        };
+        assert!(config.auto_name);
+        let Launch::Run(config) =
+            from_args(["--auto-name".into(), "--no-auto-name".into()]).unwrap()
+        else {
+            panic!("expected server config")
+        };
+        assert!(!config.auto_name);
+    }
+
+    #[test]
+    fn a_json_config_can_enable_smart_names_and_the_flag_still_wins() {
+        let directory =
+            std::env::temp_dir().join(format!("rpi-httpcore-auto-name-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&directory).unwrap();
+        let file = directory.join("http.json");
+        std::fs::write(&file, r#"{"autoName": true}"#).unwrap();
+        let Launch::Run(config) =
+            from_args(["--config".into(), file.display().to_string()]).unwrap()
+        else {
+            panic!("expected server config")
+        };
+        assert!(config.auto_name);
+        let Launch::Run(config) = from_args([
+            "--config".into(),
+            file.display().to_string(),
+            "--no-auto-name".into(),
+        ])
+        .unwrap() else {
+            panic!("expected server config")
+        };
+        assert!(!config.auto_name);
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
     #[test]
     fn json_paths_and_cli_precedence_are_independent_of_argument_order() {
         let directory =

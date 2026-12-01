@@ -70,6 +70,7 @@ const capabilities = {
     "files",
     "git_diff",
   ],
+  autoName: false,
   parityComplete: false,
 };
 
@@ -19124,6 +19125,9 @@ test("settings replace shortcut hints with session auto-archive controls", async
     );
   });
   await mockHost(page);
+  await page.route("**/api/v1/capabilities", (route) =>
+    route.fulfill({ json: { ...capabilities, autoName: true } }),
+  );
   await page.goto("/");
   await expect(
     page.getByRole("button", { name: "新建会话", exact: false }).first(),
@@ -19145,6 +19149,15 @@ test("settings replace shortcut hints with session auto-archive controls", async
   // the sweep will act on, not the next preset above it.
   await expect(trigger).toHaveText("15 天");
   await expect(settings.getByText("Ctrl / ⌘ N")).toHaveCount(0);
+  // The page describes the service's naming setting; it has no toggle.
+  await expect(
+    settings.getByText(
+      /模型会在首条提示词、压缩或分叉后的首条提示词后为会话命名/,
+    ),
+  ).toBeVisible();
+  await expect(
+    settings.getByRole("button", { name: "智能会话命名", exact: true }),
+  ).toHaveCount(0);
   // The visible label must name the control: clicking it opens the menu.
   await settings.getByText("自动归档不活跃的聊天", { exact: true }).click();
   const options = page.getByRole("listbox", {
@@ -19232,4 +19245,33 @@ test("changing auto-archive settings never re-runs startup or moves the chat", a
   ).resolves.toEqual({ enabled: true, days: 1 });
   await expect(heading).toHaveText("Mock session");
   expect(sessionMutations).toEqual(afterStartup);
+});
+
+test("settings describe the default service with smart names off", async ({
+  page,
+}) => {
+  await page.addInitScript(() => {
+    localStorage.setItem("rpi-web-language", "en");
+  });
+  await mockHost(page);
+  // Naming is a server-side opt-in (`autoName` / `--auto-name`); the page
+  // describes the running service and never implies it can switch it on.
+  await page.route("**/api/v1/capabilities", (route) =>
+    route.fulfill({ json: { ...capabilities, autoName: false } }),
+  );
+  await page.goto("/");
+  // The page boots before Settings opens; assert the served capabilities took
+  // effect rather than racing the first render.
+  await expect(
+    page.getByRole("button", { name: "New session", exact: false }).first(),
+  ).toBeVisible();
+  await page.keyboard.press("Control+,");
+  const settings = page.getByRole("dialog");
+  await expect(settings).toBeVisible();
+  await expect(
+    settings.getByText(/Smart chat names are off for this service/),
+  ).toBeVisible();
+  await expect(
+    settings.getByText(/The model names a chat after its first prompt/),
+  ).toHaveCount(0);
 });

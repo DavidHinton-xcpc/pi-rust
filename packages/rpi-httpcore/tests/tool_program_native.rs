@@ -271,6 +271,7 @@ async fn actual_native_readonly_http_child_recovery() {
                 session_id: id.clone(),
                 project_id: None,
                 title: None,
+                title_source: None,
                 parent_session_id: None,
                 fork_entry_id: None,
                 relation: None,

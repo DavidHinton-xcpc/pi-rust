@@ -31,6 +31,7 @@ pub mod file_io;
 pub mod history;
 pub mod host;
 pub mod message;
+pub mod naming;
 pub mod process;
 pub mod projects;
 pub mod prompt;
