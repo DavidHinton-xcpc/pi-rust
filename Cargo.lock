@@ -2996,6 +2996,7 @@ version = "0.1.13"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
+ "dirs",
  "encoding_rs",
  "getrandom 0.2.17",
  "indexmap 2.14.2",
@@ -3011,6 +3012,7 @@ dependencies = [
  "tokio",
  "tokio-util",
  "url",
+ "uuid",
 ]
 
 [[package]]

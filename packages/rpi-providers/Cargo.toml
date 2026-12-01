@@ -6,7 +6,7 @@ rust-version.workspace = true
 license.workspace = true
 authors.workspace = true
 repository.workspace = true
-description = "Unified DeepSeek, OpenRouter, llama.cpp, proxy, Antigravity and OpenAI Codex provider extension for rpi"
+description = "Provider and browser sign-in integrations for rpi"
 readme = "README.md"
 
 # Publish native archives alongside the crates.io package.
@@ -44,11 +44,14 @@ regex = "1"
 sha2 = "0.10"
 tokio-util = "0.7"
 url = "2"
+# Persist the ChatGPT installation UUID atomically alongside the agent settings.
+dirs = "5"
+tempfile = "3"
+uuid = { version = "1", features = ["v4"] }
 
 [dev-dependencies]
 rpi-extensions.workspace = true
 tokio = { workspace = true, features = ["macros", "net", "io-util"] }
-tempfile = "3"
 
 [lints]
 workspace = true

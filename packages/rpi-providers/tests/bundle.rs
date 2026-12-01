@@ -43,12 +43,28 @@ fn load() -> (rpi_extensions::ExtensionSession, Vec<Arc<dyn Provider>>) {
 async fn one_library_declares_all_provider_catalogs_and_auth_policies() {
     let (session, providers) = load();
     let snapshot = session.snapshot().expect("bundle loaded");
-    assert_eq!(providers.len(), 6);
-    assert_eq!(snapshot.providers().len(), 6);
+    assert_eq!(providers.len(), 7);
+    assert_eq!(snapshot.providers().len(), 7);
+    let oauth = rpi_extensions::list_oauth_providers(snapshot);
+    let mut oauth_ids: Vec<_> = oauth.iter().map(|provider| provider.id.as_str()).collect();
+    oauth_ids.sort_unstable();
+    assert_eq!(
+        oauth_ids,
+        [
+            "antigravity",
+            "openai",
+            "openai-codex",
+            "opencode-go",
+            "openrouter"
+        ]
+    );
+    // Native OpenAI Responses supplies its own provider and catalog.
+    assert!(snapshot.provider_manifest("openai").is_none());
     // Antigravity authenticates through its OAuth flow only; it declares no API-key variable.
     for (id, env, auth) in [
         ("deepseek", Some("DEEPSEEK_API_KEY"), true),
         ("openrouter", Some("OPENROUTER_API_KEY"), true),
+        ("opencode-go", Some("OPENCODE_API_KEY"), true),
         ("llama-cpp", Some("LLAMA_CPP_API_KEY"), false),
         ("proxy", Some("PROXY_API_KEY"), false),
         ("antigravity", None, true),
@@ -70,6 +86,44 @@ async fn one_library_declares_all_provider_catalogs_and_auth_policies() {
             .any(|provider| provider.provider_id == id && provider.stream_fn.is_some()));
         assert!(providers.iter().any(|provider| provider.id() == id));
     }
+    let go = snapshot.provider_manifest("opencode-go").unwrap();
+    assert_eq!(go.models.len(), 33);
+    assert_eq!(go.models[0].id, "kimi-k3");
+    assert!(go.models.iter().all(|model| {
+        model.api == rpi_ai::Api::OpenaiCompletions
+            && model.base_url == "https://opencode.ai/inference/go/openai/v1"
+    }));
+}
+
+#[tokio::test]
+async fn oauth_attempt_is_bound_to_its_library_registration() {
+    use rpi_extensions::request_oauth;
+    use serde_json::json;
+
+    let (first, _) = load();
+    let (second, _) = load();
+    let first = first.snapshot_arc().expect("first bundle loaded");
+    let second = second.snapshot_arc().expect("second bundle loaded");
+    let agent = tempfile::tempdir().unwrap();
+    let previous = std::env::var_os("RPI_CODING_AGENT_DIR");
+    std::env::set_var("RPI_CODING_AGENT_DIR", agent.path());
+    let begin = request_oauth(&first, "openai", "begin", json!({}));
+    if let Some(previous) = previous {
+        std::env::set_var("RPI_CODING_AGENT_DIR", previous);
+    } else {
+        std::env::remove_var("RPI_CODING_AGENT_DIR");
+    }
+    assert_eq!(begin.unwrap()["kind"], "interaction");
+
+    // A fabricated state guarantees exchange uses no network, even if state is shared.
+    let error = request_oauth(
+        &second,
+        "openai",
+        "exchange",
+        json!({"value": "http://127.0.0.1:1455/auth/callback?code=fixture&state=invalid&client_id=fixture"}),
+    )
+    .unwrap_err();
+    assert!(error.to_string().contains("Start a new OAuth login first"));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -79,7 +133,7 @@ async fn simultaneous_requests_use_each_providers_own_factory_and_credentials() 
     let base = format!("http://{}/v1", listener.local_addr().unwrap());
     let server = tokio::spawn(async move {
         let mut seen = vec![];
-        for _ in 0..4 {
+        for _ in 0..5 {
             let (mut socket, _) = listener.accept().await.unwrap();
             let mut request = vec![];
             let end = loop {
@@ -106,6 +160,7 @@ async fn simultaneous_requests_use_each_providers_own_factory_and_credentials() 
             let id = match body["model"].as_str().unwrap() {
                 "deepseek-v4-pro" => "deepseek",
                 "openrouter/auto" => "openrouter",
+                "kimi-k3" => "opencode-go",
                 "local" => "llama-cpp",
                 "default" => "proxy",
                 other => panic!("unexpected model {other}"),
@@ -138,6 +193,14 @@ async fn simultaneous_requests_use_each_providers_own_factory_and_credentials() 
             if id == "deepseek" {
                 assert_eq!(body["thinking"]["type"], "disabled");
             }
+            if id == "opencode-go" {
+                assert!(headers.contains("x-opencode-session: bundle-session"));
+                assert!(headers.contains("user-agent: rpi-providers/"));
+                assert_eq!(body["max_tokens"], 128);
+                assert!(body.get("store").is_none());
+            } else {
+                assert!(!headers.contains("x-opencode-session:"));
+            }
             assert!(!seen.contains(&id));
             seen.push(id);
             let chunk = serde_json::json!({"choices":[{"index":0,"delta":{"content":id},"finish_reason":"stop"}]});
@@ -146,9 +209,7 @@ async fn simultaneous_requests_use_each_providers_own_factory_and_credentials() 
         }
     });
     let mut requests = vec![];
-    // Antigravity speaks Cloud Code's Gemini SSE and openai-codex speaks the Responses
-    // SSE; both are covered by their own loopback files, so the four chat providers keep
-    // this shared exchange unchanged.
+    // Antigravity and Codex have separate fixtures for their streaming protocols.
     for provider in providers.into_iter().filter(|provider| {
         !matches!(
             provider.id(),
@@ -177,6 +238,8 @@ async fn simultaneous_requests_use_each_providers_own_factory_and_credentials() 
             let options = SimpleStreamOptions {
                 api_key: Some(format!("fixture-{}", provider.id())),
                 headers: Some(headers),
+                session_id: Some("bundle-session".into()),
+                max_tokens: Some(128),
                 max_retries: Some(0),
                 timeout: Some(Duration::from_secs(5)),
                 ..Default::default()

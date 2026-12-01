@@ -42,7 +42,7 @@ fn providers() -> (rpi_extensions::ExtensionSession, Vec<Arc<dyn Provider>>) {
         &session,
         tokio::runtime::Handle::current(),
     );
-    assert_eq!(providers.len(), 6);
+    assert_eq!(providers.len(), 7);
     (session, providers)
 }
 

@@ -240,9 +240,9 @@ fn text_of(content: &[Content]) -> String {
 #[tokio::test]
 async fn catalog_and_registrations_load_beside_the_other_providers() {
     let (session, providers) = load();
-    assert_eq!(providers.len(), 6);
+    assert_eq!(providers.len(), 7);
     let snapshot = session.snapshot().expect("bundle loaded");
-    assert_eq!(snapshot.providers().len(), 6);
+    assert_eq!(snapshot.providers().len(), 7);
 
     let manifest = snapshot
         .provider_manifest(PROVIDER_ID)

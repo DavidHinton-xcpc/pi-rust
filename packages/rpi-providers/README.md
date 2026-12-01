@@ -1,29 +1,32 @@
 # rpi-providers
 
-一个可安装的原生扩展包，统一维护 DeepSeek、OpenRouter、llama.cpp、Proxy、Antigravity 和 OpenAI Codex。
+一个可安装的原生扩展包，统一维护 DeepSeek、OpenRouter、OpenCode Go、llama.cpp、Proxy、Antigravity 和 OpenAI Codex。
 只有一个 Cargo package、一个动态库和一个插件入口；供应商实现分别放在模块中。
 核心继续保留 OpenAI / Anthropic 通用协议，CLI 不依赖供应商包。
 
 | provider ID | 默认模型 | 认证声明 |
 | --- | --- | --- |
 | `deepseek` | `deepseek-v4-pro`、`deepseek-flash` | 必须认证，`DEEPSEEK_API_KEY` |
-| `openrouter` | `openrouter/auto` | 必须认证，`OPENROUTER_API_KEY` |
+| `openrouter` | `openrouter/auto` | 浏览器授权或 `OPENROUTER_API_KEY` |
+| `opencode-go` | `kimi-k3` 等 33 个目录模型 | OpenCode Console 浏览器授权或 `OPENCODE_API_KEY` |
 | `llama-cpp` | `local` | 可匿名，可选 `LLAMA_CPP_API_KEY` |
 | `proxy` | `default` | 可匿名，可选 `PROXY_API_KEY` |
 | `antigravity` | `antigravity-gemini-3.8-flash` 等 6 个目录模型 | 必须认证，仅 OAuth 登录，无 API key 环境变量 |
 | `openai-codex` | `gpt-6.1-sol`、`gpt-6.1-terra`、`gpt-5.6-luna` | 必须认证，仅 OAuth 登录，无 API key 环境变量 |
 
-包名 `rpi-providers` 与 provider ID 不同。一次安装注册六份目录，认证仍按 provider ID
+包名 `rpi-providers` 与 provider ID 不同。一次安装注册七份目录，认证仍按 provider ID
 隔离，不能借用 `OPENAI_API_KEY` 或其他供应商的 key。已有 models.json、auth.json 的
 provider ID 不变，无需合并凭据。匿名目录就绪不代表本地服务已经启动，使用时指定 provider。
 
+与上游 `@earendil-works/pi-ai` 1.6.0 的 provider 覆盖差距（纯目录缺口、待移植协议、
+认证与宿主 ABI 限制、建议搬运顺序）记录在
+[docs/provider-gap.md](../../docs/provider-gap.md)；该文只做分析，不改变运行时行为。
+
 ## 安装、升级与迁移
 
-本包将 `rpi-ai`、`rpi-plugin-sdk` 和测试使用的 `rpi-extensions` 精确固定到
-已发布的 **0.8.3**，避免 SDK 源码接口变化影响未迁移的扩展。其他扩展继续使用
-工作区固定的 SDK 0.3.20，不需要随本包一起升级。
+本包使用工作区精确固定的 `rpi-ai`、`rpi-plugin-sdk` 和 `rpi-extensions` **0.31.0**。
 
-宿主 0.8.3 支持插件生命周期时，每个 provider 注册独立复用一个惰性 runtime 和
+宿主支持插件生命周期时，每个 provider 注册独立复用一个惰性 runtime 和
 最多 16 个 HTTP 客户端；不同请求的 key、请求头和 provider 实例仍然独立。
 重载先取消请求并拒绝新请求，最后一个调用和字符串释放完成后再清理线程、卸载 DLL。
 宿主 0.8.2 缺少这项可选能力时自动退回每请求资源，原有认证和推理功能继续可用。
@@ -65,8 +68,36 @@ rpi --provider proxy --model default --base-url http://localhost:8080/v1
 
 也可以直接设置相应环境变量。`auth check` 只检查本地就绪状态，不发网络请求。
 默认凭据优先级仍由宿主管理：显式 `--api-key` → auth.json → models.json → 专属 env。
-仅 `antigravity` 与 `openai-codex` 注册 OAuth 登录流程（见下文）；其他供应商不注册 OAuth，宿主已有的
-有效 OAuth access token 仍可作为 Bearer 凭据使用。
+扩展为 `openai`、`openrouter`、`opencode-go`、`antigravity` 和 `openai-codex` 注册 OAuth 登录。
+
+## ChatGPT 订阅与 OpenRouter 登录
+
+```sh
+rpi auth login --provider openai
+rpi auth check --provider openai --json
+rpi auth refresh --provider openai
+rpi auth login --provider openrouter
+rpi auth check --provider openrouter --json
+```
+
+- `openai` 使用宿主已有的 OpenAI Responses 模型目录。浏览器完成授权后，将地址栏里的完整回调 URL 粘贴回终端。即使回调页无法打开，也可以复制地址栏。扩展在 agent 目录保存安装级 UUID，并将 OpenAI 签发的客户端 ID 与 refresh token 一起保存在宿主凭据中。`rpi 0.31.0` 会在请求前自动续期。
+- `openrouter` 使用浏览器显示的授权码换取账号下的 API key。可在 OpenRouter 授权页选择 key 的有效期和额度。key 到期或被撤销后可重新登录。 [OpenRouter OAuth 文档](https://openrouter.ai/docs/guides/overview/auth/oauth)
+- 每次登录会替换同一 provider ID 已保存的凭据。用 `rpi auth login --provider <id> --no-extensions` 可手动保存 API key。也可以通过 `--api-key` 显式指定，或退出后用环境变量或 `models.json` 提供。`rpi auth logout --provider <id>` 移除本地凭据，账号侧的授权或 key 可在各服务的设置中管理。
+
+## OpenCode Go 登录
+
+```sh
+rpi auth login --provider opencode-go
+rpi auth check --provider opencode-go --json
+rpi --list-models opencode-go
+rpi --provider opencode-go --model kimi-k3
+```
+
+打开登录命令给出的地址，在 OpenCode Console 确认设备码，选择已订阅 Go 的工作区，然后将同一个设备码粘贴回终端。也可设置该工作区的 `OPENCODE_API_KEY`，或使用 `rpi auth login --provider opencode-go --no-extensions` 保存 API key。
+
+33 个目录模型来自 pi-ai 1.6.0 的聊天模型清单，统一通过 OpenCode Go 的 `/openai/v1/chat/completions` 路由。扩展使用 `rpi-providers` User-Agent，并把宿主会话 ID 作为 `x-opencode-session` 发送。模型可用性取决于工作区权限、地区和 OpenCode 当前的目录。 [OpenCode Go 文档](https://opencode.ai/docs/console/go/)
+
+支持请求前 OAuth 续期的宿主会自动刷新。OpenCode Console 的 refresh token 每次刷新后都会轮换。并行运行多个共享同一凭据目录的进程时，可以使用工作区 API key。 [OpenCode OAuth 行为](https://docs.openclaw.ai/providers/opencode)
 
 ## Antigravity 行为与登录
 
@@ -108,7 +139,7 @@ Cloud Code 项目，发往 Google 的只有 token。流式请求直接使用绑�
 `OpenAI-Beta: responses=experimental`。模型上的 `baseUrl` 登记为 `https://chatgpt.com/backend-api`；
 若被覆盖，支持 backend 根地址、以 `/codex` 或 `/codex/responses` 结尾的地址及尾斜线。
 目录有意只包含上游 7 个 Codex 模型中的这 3 个；其余模型可通过 `models.json` 添加。
-当前 SDK 0.8.3 目录未移植上游的 `compat` / `inputLimits` 元数据，不能据此宣称支持这些额外限制。
+当前 Codex 目录未移植上游的 `compat` / `inputLimits` 元数据，不能据此宣称支持这些额外限制。
 Pi 的 WebSocket 传输与 zstd 压缩未移植，SSE 路径
 使用相同线上协议。
 
@@ -243,7 +274,7 @@ cargo test -p rpi-providers
 中文 UTF-8 跨块、thinking 与 usage、响应未结束时取消、HTTP 401、唯一终态、思考开关，
 以及工具调用 → 工具结果 → 回答 → 新用户轮次的完整历史回传。
 
-宿主联调使用已发布的 0.8.3 CLI（也可检出 `v0.8.3` 构建），再设置路径显式执行：
+宿主联调使用已发布的 0.31.0 CLI（也可检出 `v0.31.0` 构建），再设置路径显式执行：
 
 ```powershell
 $env:RPI_TEST_CLI = 'C:\path\to\pi-rust\target\debug\rpi.exe'
