@@ -280,15 +280,20 @@ impl Service {
         }
     }
 
-    /// Latest compaction entry of the session's transcript, if the transcript is
-    /// locatable and was already written. Bounded tail read on a blocking thread.
+    /// Resolve the session directory and read a bounded transcript tail on a
+    /// blocking thread. Default directory resolution reads native settings.
     async fn compaction_summary(&self, project: &Project, id: &str) -> Option<CompactionSummary> {
-        let mut probe =
-            CompactionProbe::new(&project.root, self.config.session_dir.clone(), id).ok()?;
-        tokio::task::spawn_blocking(move || probe.latest())
-            .await
-            .ok()
-            .flatten()
+        let project = project.root.clone();
+        let configured = self.config.session_dir.clone();
+        let id = id.to_owned();
+        tokio::task::spawn_blocking(move || {
+            CompactionProbe::new(&project, configured, &id)
+                .ok()?
+                .latest()
+        })
+        .await
+        .ok()
+        .flatten()
     }
 }
 
