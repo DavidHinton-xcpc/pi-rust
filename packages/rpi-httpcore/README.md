@@ -80,6 +80,13 @@ Older Git uses line-based discovery for ordinary paths.
 Readers can access existing projects during Git initialization. A new project
 enters the catalog after initialization and persistence succeed.
 
+## Project uploads
+
+`POST /api/v1/projects/{id}/upload` treats the first multipart part as the
+file. The file limit is 20 MiB. The parser reads up to 20 MiB plus 64 KiB to
+allow for multipart framing and part headers. A size limit reached during the
+upload returns 413.
+
 ## Project images
 
 `GET /api/v1/projects/{id}/image?path=artifacts/example.png` returns raw image bytes

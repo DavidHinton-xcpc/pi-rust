@@ -1,19 +1,27 @@
 use super::{AppState, HttpReply};
 use crate::security::{self, RequestAuthorization};
 use axum::{
-    extract::{Extension, Json, Multipart, Path, Query, State},
+    extract::{
+        multipart::MultipartError, DefaultBodyLimit, Extension, Json, Multipart, Path, Query, State,
+    },
+    http::StatusCode,
     response::{IntoResponse, Response},
 };
 use rpi_extcore::{
-    reply::{IntoReply, ReplyKind},
+    reply::{failure, IntoReply, ReplyKind},
     resources::ResourceScope,
     service::{
         self, CreateProjectRequest, FileQuery, ProjectFoldersQuery, ProjectMetadataRequest,
         RenameProjectRequest,
     },
+    workspace::UPLOAD_LIMIT,
 };
 use serde::Deserialize;
 use serde_json::json;
+
+// The body includes the multipart delimiters and part headers in addition to
+// the file bytes. Core separately enforces its limit on the decoded payload.
+const UPLOAD_BODY_LIMIT: usize = UPLOAD_LIMIT + 64 * 1024;
 
 /// Read-only resource catalog. `scope` is mandatory so the UI cannot request an
 /// implicit (and possibly surprising) default scope.
@@ -69,43 +77,37 @@ pub(super) async fn upload_project_file(
     Path(id): Path<String>,
     mut multipart: Multipart,
 ) -> Response {
-    let Some(field) = (match multipart.next_field().await {
-        Ok(field) => field,
-        Err(_error) => {
-            return HttpReply(
-                (ReplyKind::InvalidInput, json!({"error":"invalid upload"})).into_reply(),
-            )
-            .into_response();
+    let field = match multipart.next_field().await {
+        Ok(Some(field)) => field,
+        Ok(None) => {
+            return HttpReply(failure(ReplyKind::InvalidInput, "file is required").into_reply())
+                .into_response();
         }
-    }) else {
-        return HttpReply(
-            (ReplyKind::InvalidInput, json!({"error":"file is required"})).into_reply(),
-        )
-        .into_response();
+        Err(error) => return multipart_error(error, "invalid upload"),
     };
     let filename = field.file_name().unwrap_or("upload").to_string();
     let bytes = match field.bytes().await {
-        Ok(bytes) => bytes.to_vec(),
-        Err(_error) => {
-            return HttpReply(
-                (
-                    ReplyKind::InvalidInput,
-                    json!({"error":"cannot read upload"}),
-                )
-                    .into_reply(),
-            )
-            .into_response();
-        }
+        Ok(bytes) => bytes,
+        Err(error) => return multipart_error(error, "cannot read upload"),
     };
     let Some(_commit_fence) = security::commit_fence(&state.security, &authorization).await else {
         return security::unauthorized_response();
     };
     HttpReply(
-        service::upload_project_file(&state.backend, id, filename, bytes)
+        service::upload_project_file(&state.backend, id, filename, bytes.into())
             .await
             .into_reply(),
     )
     .into_response()
+}
+
+fn multipart_error(error: MultipartError, invalid_message: &'static str) -> Response {
+    let (kind, message) = if error.status() == StatusCode::PAYLOAD_TOO_LARGE {
+        (ReplyKind::LimitExceeded, "upload request is too large")
+    } else {
+        (ReplyKind::InvalidInput, invalid_message)
+    };
+    HttpReply(failure(kind, message).into_reply()).into_response()
 }
 
 pub(super) async fn list_projects(State(state): State<AppState>) -> axum::response::Response {
@@ -296,7 +298,7 @@ pub(super) fn routes() -> axum::Router<AppState> {
         .route(
             "/api/v1/projects/{id}/upload",
             axum::routing::post(upload_project_file)
-                .layer(axum::extract::DefaultBodyLimit::max(20 * 1024 * 1024)),
+                .layer(DefaultBodyLimit::max(UPLOAD_BODY_LIMIT)),
         )
         .route(
             "/api/v1/projects/{id}/file",
@@ -326,4 +328,68 @@ pub(super) fn routes() -> axum::Router<AppState> {
             "/api/v1/projects/{id}/git/diff",
             axum::routing::get(project_diff),
         )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::{app_state, secured_routes};
+    use crate::{config::AppConfig, security::Security};
+    use axum::{body::Body, http::StatusCode};
+    use rpi_extcore::service::{list_projects, BackendConfig, Service};
+    use std::sync::Arc;
+    use tower::ServiceExt;
+
+    #[tokio::test]
+    async fn upload_distinguishes_the_file_limit_from_multipart_framing() {
+        const FILE_LIMIT: usize = 20 * 1024 * 1024;
+        let root = std::env::temp_dir().join(format!("rpi-upload-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        let config = AppConfig {
+            project: root.clone(),
+            registry: root.join("registry.json"),
+            ..AppConfig::default()
+        };
+        let core = Service::new(BackendConfig {
+            project: config.project.clone(),
+            registry: config.registry.clone(),
+            ..Default::default()
+        })
+        .unwrap();
+        let projects = list_projects(&core).await;
+        let id = projects["projects"][0]["id"].as_str().unwrap();
+        let (_shutdown, receiver) = tokio::sync::watch::channel(false);
+        let mut state = app_state(core, &config, receiver);
+        state.security = Arc::new(Security::new(vec!["localhost:3030".into()], None));
+        let router = secured_routes(state, None);
+
+        for (size, expected) in [
+            (FILE_LIMIT, StatusCode::OK),
+            (FILE_LIMIT + 1, StatusCode::PAYLOAD_TOO_LARGE),
+            (FILE_LIMIT + 128 * 1024, StatusCode::PAYLOAD_TOO_LARGE),
+        ] {
+            let mut body = b"--upload\r\nContent-Disposition: form-data; name=\"file\"; filename=\"sample.bin\"\r\n\r\n".to_vec();
+            body.resize(body.len() + size, b'a');
+            body.extend_from_slice(b"\r\n--upload--\r\n");
+            let request = axum::http::Request::post(format!("/api/v1/projects/{id}/upload"))
+                .header("Host", "localhost:3030")
+                .header("X-Rpi-Web", "1")
+                .header("Content-Type", "multipart/form-data; boundary=upload")
+                .body(Body::from(body))
+                .unwrap();
+            let response = router.clone().oneshot(request).await.unwrap();
+            let status = response.status();
+            let body = axum::body::to_bytes(response.into_body(), 4096)
+                .await
+                .unwrap();
+            assert_eq!(status, expected, "{size} file bytes: {body:?}");
+            if status == StatusCode::OK {
+                let reply: serde_json::Value = serde_json::from_slice(&body).unwrap();
+                let stored = root.join(reply["path"].as_str().unwrap());
+                assert_eq!(std::fs::metadata(stored).unwrap().len(), size as u64);
+            }
+        }
+        let uploads = std::fs::read_dir(root.join(".rpi/uploads")).unwrap();
+        assert_eq!(uploads.count(), 1);
+        std::fs::remove_dir_all(root).unwrap();
+    }
 }

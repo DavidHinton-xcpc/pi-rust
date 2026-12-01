@@ -14,7 +14,8 @@ use uuid::Uuid;
 const IMAGE_LIMIT: u64 = 20 * 1024 * 1024;
 const FILE_LIMIT: u64 = 1024 * 1024;
 const OUTPUT_LIMIT: u64 = 2 * 1024 * 1024;
-const UPLOAD_LIMIT: usize = 20 * 1024 * 1024;
+/// Maximum file payload accepted by `upload`, in bytes.
+pub const UPLOAD_LIMIT: usize = 20 * 1024 * 1024;
 pub type Reply = crate::reply::ServiceResult;
 
 #[derive(Clone, Debug, Serialize)]
