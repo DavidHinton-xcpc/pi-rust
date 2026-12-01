@@ -3,6 +3,8 @@ import {
   MAX_SESSION_AUTO_ARCHIVE_DAYS,
   MIN_SESSION_AUTO_ARCHIVE_DAYS,
   normalizeSessionAutoArchiveDays,
+  SESSION_AUTO_ARCHIVE_DAYS,
+  sessionAutoArchiveOptions,
   staleSessionIds,
   type StaleSessionCandidate,
 } from "../src/sessionAutoArchive";
@@ -60,4 +62,17 @@ test("only completed turns older than the configured threshold are archived", ()
   expect(
     staleSessionIds(sessions, { days: 1, now, protectedIds: ["protected"] }),
   ).toEqual(["fresh", "stale", "very-stale", "legacy-stale", "legacy-fresh"]);
+});
+
+test("the selector keeps a stored window that is not a preset", () => {
+  // The sweep archives by the stored day count. A selector that rounded 15 up
+  // to 30 would show a window the sweep never uses, and the other direction
+  // would silently shorten it.
+  expect(sessionAutoArchiveOptions(15)).toEqual([1, 7, 14, 15, 30, 90]);
+  expect(sessionAutoArchiveOptions(3)).toEqual([1, 3, 7, 14, 30, 90]);
+  expect(sessionAutoArchiveOptions(120)).toEqual([1, 7, 14, 30, 90]);
+  for (const preset of SESSION_AUTO_ARCHIVE_DAYS)
+    expect(sessionAutoArchiveOptions(preset)).toEqual([
+      ...SESSION_AUTO_ARCHIVE_DAYS,
+    ]);
 });

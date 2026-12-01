@@ -12,6 +12,27 @@ const DEFAULT_PREFERENCE: SessionAutoArchivePreference = {
 };
 export const MIN_SESSION_AUTO_ARCHIVE_DAYS = 1;
 export const MAX_SESSION_AUTO_ARCHIVE_DAYS = 90;
+/** Fixed choices exposed by the Settings selector. */
+export const SESSION_AUTO_ARCHIVE_DAYS = [
+  1, 7, 14, 30, 90,
+] as const satisfies readonly number[];
+
+/**
+ * Choices a selector should show for `days`.
+ *
+ * A stored value that is not one of the fixed choices (an older preference, or
+ * a value written before the selector existed) stays exactly as it is and is
+ * offered as an extra option. Rounding it to a fixed choice would either lie
+ * about the window that the sweep actually uses or silently change it.
+ */
+export function sessionAutoArchiveOptions(days: number): number[] {
+  const normalized = normalizeSessionAutoArchiveDays(days);
+  if (SESSION_AUTO_ARCHIVE_DAYS.some((option) => option === normalized))
+    return [...SESSION_AUTO_ARCHIVE_DAYS];
+  return [...SESSION_AUTO_ARCHIVE_DAYS, normalized].sort(
+    (left, right) => left - right,
+  );
+}
 export const SESSION_AUTO_ARCHIVE_STORAGE_KEY = STORAGE_KEY;
 
 let fallback: SessionAutoArchivePreference | null = null;

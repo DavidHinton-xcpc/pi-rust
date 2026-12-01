@@ -1295,8 +1295,8 @@ code {
   font-size: 11px;
   line-height: 1.6;
 }
-.settings-row-days input {
-  width: 76px;
+.settings-row-days .select-menu {
+  width: 96px;
   flex: none;
 }
 .settings-row-disabled {

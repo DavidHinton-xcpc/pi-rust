@@ -16,6 +16,8 @@ export type MenuSelectOption = {
 
 type Props = {
   label: string;
+  /** Optional trigger id, so a visible <label htmlFor> can name the control. */
+  id?: string;
   value: string;
   options: MenuSelectOption[];
   onChange: (value: string) => void;
@@ -27,6 +29,7 @@ type Props = {
 
 export function MenuSelect({
   label,
+  id,
   value,
   options,
   onChange,
@@ -125,6 +128,7 @@ export function MenuSelect({
     <div className={`select-menu ${className}`} data-menu-select ref={anchor}>
       <button
         type="button"
+        id={id}
         className="select-menu-trigger"
         aria-label={label}
         aria-haspopup="listbox"

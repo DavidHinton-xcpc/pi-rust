@@ -19118,6 +19118,10 @@ test("settings replace shortcut hints with session auto-archive controls", async
 }) => {
   await page.addInitScript(() => {
     localStorage.setItem("rpi-web-language", "zh");
+    localStorage.setItem(
+      "rpi-session-auto-archive",
+      JSON.stringify({ enabled: true, days: 15 }),
+    );
   });
   await mockHost(page);
   await page.goto("/");
@@ -19128,26 +19132,52 @@ test("settings replace shortcut hints with session auto-archive controls", async
   const settings = page.getByRole("dialog");
   await expect(settings).toBeVisible();
   await expect(
-    settings.getByText("自动归档闲置会话", { exact: true }),
+    settings.getByText("自动归档不活跃的聊天", { exact: true }),
   ).toBeVisible();
-  const enabled = settings.getByLabel("自动归档闲置会话");
-  await expect(enabled).toBeChecked();
-  const days = settings.getByLabel("闲置天数");
-  await expect(days).toHaveValue("15");
-  await expect(days).toHaveAttribute("min", "1");
-  await expect(days).toHaveAttribute("max", "90");
+  await expect(
+    settings.getByText("将一段时间未活动的本地聊天归档", { exact: true }),
+  ).toBeVisible();
+  const trigger = settings.getByRole("button", {
+    name: "自动归档不活跃的聊天",
+    exact: true,
+  });
+  // A stored 15-day window is not a preset. The selector must show the window
+  // the sweep will act on, not the next preset above it.
+  await expect(trigger).toHaveText("15 天");
   await expect(settings.getByText("Ctrl / ⌘ N")).toHaveCount(0);
-  await days.fill("120");
-  await days.blur();
-  await expect(days).toHaveValue("90");
-  await days.fill("0");
-  await days.blur();
-  await expect(days).toHaveValue("1");
+  // The visible label must name the control: clicking it opens the menu.
+  await settings.getByText("自动归档不活跃的聊天", { exact: true }).click();
+  const options = page.getByRole("listbox", {
+    name: "自动归档不活跃的聊天",
+    exact: true,
+  });
+  await expect(options).toBeVisible();
+
+  await expect(options.getByRole("option")).toHaveText([
+    "永不",
+    "1 天",
+    "7 天",
+    "14 天",
+    "15 天✓",
+    "30 天",
+    "90 天",
+  ]);
+  await options.getByRole("option", { name: "30 天", exact: true }).click();
   await expect(
     page.evaluate(() =>
       JSON.parse(localStorage.getItem("rpi-session-auto-archive") ?? "null"),
     ),
-  ).resolves.toEqual({ enabled: true, days: 1 });
+  ).resolves.toEqual({ enabled: true, days: 30 });
+  await expect(trigger).toHaveText("30 天");
+
+  await trigger.click();
+  await options.getByRole("option", { name: "永不", exact: true }).click();
+  await expect(trigger).toHaveText("永不");
+  await expect(
+    page.evaluate(() =>
+      JSON.parse(localStorage.getItem("rpi-session-auto-archive") ?? "null"),
+    ),
+  ).resolves.toEqual({ enabled: false, days: 30 });
 });
 
 test("changing auto-archive settings never re-runs startup or moves the chat", async ({
@@ -19189,9 +19219,7 @@ test("changing auto-archive settings never re-runs startup or moves the chat", a
 
   await page.keyboard.press("Control+,");
   const settings = page.getByRole("dialog");
-  const days = settings.getByLabel("Days without interaction");
-  await days.fill("3");
-  await days.blur();
+  await chooseMenuOption(page, "Auto-archive inactive chats", "1 day");
   await page.keyboard.press("Escape");
   await expect(page.getByRole("dialog")).toHaveCount(0);
 
@@ -19201,7 +19229,7 @@ test("changing auto-archive settings never re-runs startup or moves the chat", a
     page.evaluate(() =>
       JSON.parse(localStorage.getItem("rpi-session-auto-archive") ?? "null"),
     ),
-  ).resolves.toEqual({ enabled: true, days: 3 });
+  ).resolves.toEqual({ enabled: true, days: 1 });
   await expect(heading).toHaveText("Mock session");
   expect(sessionMutations).toEqual(afterStartup);
 });

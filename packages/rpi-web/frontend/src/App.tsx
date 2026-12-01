@@ -77,9 +77,8 @@ import {
   type SessionRuntimeChoice,
 } from "./sessionRuntimePreference";
 import {
-  MAX_SESSION_AUTO_ARCHIVE_DAYS,
-  MIN_SESSION_AUTO_ARCHIVE_DAYS,
   normalizeSessionAutoArchiveDays,
+  sessionAutoArchiveOptions,
   readSessionAutoArchivePreference,
   staleSessionIds,
   writeSessionAutoArchivePreference,
@@ -6692,68 +6691,58 @@ export default function App() {
               )}
             </div>
             <div className="auto-archive-settings">
-              <div className="settings-row">
-                <div className="settings-row-label">
-                  <label htmlFor="settings-auto-archive-enabled">
-                    {language === "zh"
-                      ? "自动归档闲置会话"
-                      : "Auto-archive idle sessions"}
-                  </label>
-                  <span className="settings-row-hint">
-                    {language === "zh"
-                      ? `无交互超过设定天数后，下次打开页面时归档（${MIN_SESSION_AUTO_ARCHIVE_DAYS}-${MAX_SESSION_AUTO_ARCHIVE_DAYS} 天）`
-                      : `Archives sessions idle for the set days on next page open (${MIN_SESSION_AUTO_ARCHIVE_DAYS}-${MAX_SESSION_AUTO_ARCHIVE_DAYS} days)`}
-                  </span>
-                </div>
-                <label className="settings-switch">
-                  <input
-                    id="settings-auto-archive-enabled"
-                    type="checkbox"
-                    checked={autoArchive.enabled}
-                    onChange={(event) =>
-                      setAutoArchive((previous) => ({
-                        ...previous,
-                        enabled: event.target.checked,
-                      }))
-                    }
-                  />
-                </label>
-              </div>
-              <div
-                className={
-                  "settings-row settings-row-days" +
-                  (autoArchive.enabled ? "" : " settings-row-disabled")
-                }
-              >
+              <div className="settings-row settings-row-days">
                 <div className="settings-row-label">
                   <label htmlFor="settings-auto-archive-days">
                     {language === "zh"
-                      ? "闲置天数"
-                      : "Days without interaction"}
+                      ? "自动归档不活跃的聊天"
+                      : "Auto-archive inactive chats"}
                   </label>
+                  <span className="settings-row-hint">
+                    {language === "zh"
+                      ? "将一段时间未活动的本地聊天归档"
+                      : "Archive local chats after a period of inactivity"}
+                  </span>
                 </div>
-                <input
+                <MenuSelect
                   id="settings-auto-archive-days"
-                  className="settings-number"
-                  type="number"
-                  min={MIN_SESSION_AUTO_ARCHIVE_DAYS}
-                  max={MAX_SESSION_AUTO_ARCHIVE_DAYS}
-                  step={1}
-                  value={autoArchive.days}
-                  disabled={!autoArchive.enabled}
-                  onChange={(event) =>
+                  label={
+                    language === "zh"
+                      ? "自动归档不活跃的聊天"
+                      : "Auto-archive inactive chats"
+                  }
+                  value={
+                    autoArchive.enabled && autoArchive.days > 0
+                      ? String(
+                          normalizeSessionAutoArchiveDays(autoArchive.days),
+                        )
+                      : "never"
+                  }
+                  onChange={(value) =>
                     setAutoArchive((previous) => ({
                       ...previous,
-                      days: Number(event.target.value),
+                      enabled: value !== "never",
+                      days:
+                        value === "never"
+                          ? previous.days
+                          : normalizeSessionAutoArchiveDays(value),
                     }))
                   }
-                  onBlur={(event) => {
-                    const days = normalizeSessionAutoArchiveDays(
-                      event.target.value,
-                    );
-                    event.target.value = String(days);
-                    setAutoArchive((previous) => ({ ...previous, days }));
-                  }}
+                  options={[
+                    {
+                      value: "never",
+                      label: language === "zh" ? "永不" : "Never",
+                    },
+                    ...sessionAutoArchiveOptions(autoArchive.days).map(
+                      (days) => ({
+                        value: String(days),
+                        label:
+                          language === "zh"
+                            ? `${days} 天`
+                            : `${days} day${days === 1 ? "" : "s"}`,
+                      }),
+                    ),
+                  ]}
                 />
               </div>
             </div>

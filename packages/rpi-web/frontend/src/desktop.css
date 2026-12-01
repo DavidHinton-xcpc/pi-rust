@@ -1537,18 +1537,8 @@
   font-size: 12px;
   color: var(--text);
 }
-.settings-number {
-  width: 76px;
-  flex: none;
-  padding: 7px 10px;
-  border: 1px solid var(--line);
-  border-radius: 7px;
-  background: var(--bg);
-  color: var(--text);
-  font-size: 13px;
-}
-.settings-number:disabled {
-  opacity: 0.5;
+.settings-row-days .select-menu {
+  width: 96px;
 }
 :root[data-theme="dark"] .hljs {
   color: var(--text);
