@@ -2,11 +2,24 @@ name: Office extension
 
 on:
   pull_request:
+    paths: &office_paths
+      - 'packages/rpi-office/**'
+      - 'tools/rpi-abi-test-support/**'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - '.cargo/**'
+      - '.github/workflows/office-checks.yml'
   push:
     branches: [main]
+    paths: *office_paths
+  workflow_dispatch:
 
 permissions:
   contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   office:

@@ -914,12 +914,19 @@ fn extra_origins() -> Vec<String> {
     crate::config::extra_allowed_origins(&|name| std::env::var(name).ok())
 }
 
+// A lifecycle test releases a port and rebinds it to check shutdown. Keep
+// other socket fixtures from allocating that port in between, including as
+// an ephemeral client port for the health request.
+#[cfg(test)]
+pub(crate) static SOCKET_TEST_LOCK: Mutex<()> = Mutex::new(());
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
     fn bind_reports_actionable_port_conflicts() {
+        let _socket_guard = SOCKET_TEST_LOCK.lock().unwrap();
         let first = bind(0).expect("ephemeral bind");
         let port = first.local_addr().unwrap().port();
         let error = bind(port).unwrap_err();
@@ -929,6 +936,7 @@ mod tests {
 
     #[test]
     fn server_starts_serves_health_and_stops() {
+        let _socket_guard = SOCKET_TEST_LOCK.lock().unwrap();
         let listener = bind(0).expect("bind");
         let port = listener.local_addr().unwrap().port();
         let meta = HealthMeta {

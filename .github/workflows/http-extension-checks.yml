@@ -2,11 +2,28 @@ name: HTTP extension
 
 on:
   pull_request:
+    paths: &http_paths
+      - 'packages/rpi-http/**'
+      - 'packages/rpi-httpcore/**'
+      - 'packages/rpi-extcore/**'
+      - 'packages/rpi-mcp-core/**'
+      - 'packages/rpi-node-core/**'
+      - 'packages/rpi-tts/**'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - '.cargo/**'
+      - '.github/workflows/http-extension-checks.yml'
   push:
     branches: [main]
+    paths: *http_paths
+  workflow_dispatch:
 
 permissions:
   contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   http:

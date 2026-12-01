@@ -245,6 +245,7 @@ mod tests {
 
     #[test]
     fn connect_binds_reports_and_stops() {
+        let _socket_guard = server::SOCKET_TEST_LOCK.lock().unwrap();
         // Pick a free port first.
         let probe = server::bind(0).expect("ephemeral bind");
         let port = probe.local_addr().unwrap().port();
@@ -277,6 +278,7 @@ mod tests {
 
     #[test]
     fn a_busy_port_reports_the_owner_hint_and_leaves_the_bridge_off() {
+        let _socket_guard = server::SOCKET_TEST_LOCK.lock().unwrap();
         let occupied = server::bind(0).expect("ephemeral bind");
         let port = occupied.local_addr().unwrap().port();
         let mut controller = Controller::new(port);
@@ -295,6 +297,7 @@ mod tests {
 
     #[test]
     fn begin_and_finish_shutdown_release_the_port_without_blocking_begin() {
+        let _socket_guard = server::SOCKET_TEST_LOCK.lock().unwrap();
         let probe = server::bind(0).expect("ephemeral bind");
         let port = probe.local_addr().unwrap().port();
         drop(probe);
@@ -317,17 +320,18 @@ mod tests {
 
     #[test]
     fn restart_moves_the_listener() {
+        let _socket_guard = server::SOCKET_TEST_LOCK.lock().unwrap();
         let first = server::bind(0).expect("bind");
         let first_port = first.local_addr().unwrap().port();
         drop(first);
-        let second = server::bind(0).expect("bind");
-        let second_port = second.local_addr().unwrap().port();
-        drop(second);
 
         let mut controller = Controller::new(first_port);
         controller
             .connect(None, &meta, Arc::new(NoHooks))
             .expect("connect");
+        let second = server::bind(0).expect("bind");
+        let second_port = second.local_addr().unwrap().port();
+        drop(second);
         let snapshot = controller
             .restart(Some(second_port), &meta, Arc::new(NoHooks))
             .expect("restart");
