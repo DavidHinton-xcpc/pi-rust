@@ -11,6 +11,7 @@ import {
   useState,
   type FormEvent,
   type CSSProperties,
+  type DragEvent as ReactDragEvent,
   type ReactNode,
 } from "react";
 import {
@@ -1281,6 +1282,11 @@ export default function App() {
   );
   const [attachments, setAttachments] = useState<Attachment[]>([]);
   const [uploading, setUploading] = useState(false);
+  // Bytes accepted so far for the file currently on the wire. `null` while no
+  // batch is in flight, so the composer shows no progress bar at rest.
+  const [uploadProgress, setUploadProgress] = useState<number | null>(null);
+  const [dropping, setDropping] = useState(false);
+  const dropDepth = useRef(0);
   const uploadQueue = useRef<Promise<void>>(Promise.resolve());
   const uploadScope = useRef<{
     sessionId: string;
@@ -2113,6 +2119,7 @@ export default function App() {
     uploadScope.current = scope;
     uploadQueue.current = Promise.resolve();
     setUploading(false);
+    setUploadProgress(null);
     setAttachments([]);
     return () => {
       scope.controller.abort();
@@ -4411,6 +4418,53 @@ export default function App() {
     return /^file(?:[\\/]|$)/i.test(name);
   }
 
+  /**
+   * Whether this drag carries files rather than text or a selected row.
+   *
+   * `dragover` only exposes types, and an empty list appears while the pointer
+   * is over some browsers' drop targets, so only an explicit "Files" entry
+   * opens the drop zone. Text drags keep the textarea's native behaviour.
+   */
+  function dragHasFiles(event: ReactDragEvent): boolean {
+    const types = event.dataTransfer?.types;
+    if (!types) return false;
+    return Array.from(types).includes("Files");
+  }
+
+  function onComposerDragEnter(event: ReactDragEvent) {
+    if (!dragHasFiles(event) || visiblePreview) return;
+    event.preventDefault();
+    dropDepth.current++;
+    setDropping(true);
+  }
+
+  function onComposerDragOver(event: ReactDragEvent) {
+    if (!dragHasFiles(event) || visiblePreview) return;
+    // Preventing the default is what makes this element a valid drop target.
+    event.preventDefault();
+    if (event.dataTransfer) event.dataTransfer.dropEffect = "copy";
+  }
+
+  function onComposerDragLeave(event: ReactDragEvent) {
+    // A real `dragleave` often reports no types at all, so it cannot be gated
+    // on `dragHasFiles`: only `dragenter` decides whether a drag is ours, and
+    // this only unwinds the depth that enter/leave pairs maintain.
+    if (dropDepth.current === 0) return;
+    event.preventDefault();
+    dropDepth.current = Math.max(0, dropDepth.current - 1);
+    if (dropDepth.current === 0) setDropping(false);
+  }
+
+  function onComposerDrop(event: ReactDragEvent) {
+    if (!dragHasFiles(event)) return;
+    event.preventDefault();
+    dropDepth.current = 0;
+    setDropping(false);
+    if (visiblePreview) return;
+    const files = Array.from(event.dataTransfer?.files ?? []);
+    if (files.length) void uploadFiles(files);
+  }
+
   async function uploadFiles(files: FileList | File[] | null) {
     const batch = Array.from(files ?? []);
     const scope = uploadScope.current;
@@ -4435,12 +4489,18 @@ export default function App() {
       try {
         if (!current()) return;
         for (const file of batch) {
+          // Progress is per file: a batch reports the file now on the wire.
+          if (current()) setUploadProgress(0);
           const result = await api.upload(
             projectId,
             file,
             scope.controller.signal,
+            (sent, total) => {
+              if (current()) setUploadProgress(total > 0 ? sent / total : null);
+            },
           );
           if (!current()) return;
+          setUploadProgress(null);
           const previewUrl =
             isImageAttachment(file.name, file.type) ||
             isImageAttachment(result.name)
@@ -4457,6 +4517,7 @@ export default function App() {
         if (current()) setError(`${t("uploadFailed")}: ${errorText(cause)}`);
       } finally {
         if (current()) {
+          setUploadProgress(null);
           scope.pending--;
           setUploading(scope.pending > 0);
         }
@@ -7755,7 +7816,13 @@ export default function App() {
                   </div>
                 </div>
               )}
-              <div className="composer">
+              <div
+                className={`composer${dropping ? " composer-dropping" : ""}`}
+                onDragEnter={onComposerDragEnter}
+                onDragOver={onComposerDragOver}
+                onDragLeave={onComposerDragLeave}
+                onDrop={onComposerDrop}
+              >
                 <ProjectContext
                   project={project}
                   tick={settleTick}
@@ -7785,6 +7852,27 @@ export default function App() {
                     void uploadFiles(files);
                   }}
                 />
+                {uploadProgress !== null && (
+                  <div
+                    className="composer-upload"
+                    role="progressbar"
+                    aria-label={t("uploading")}
+                    aria-valuemin={0}
+                    aria-valuemax={100}
+                    aria-valuenow={Math.round(uploadProgress * 100)}
+                  >
+                    <span
+                      className="composer-upload-fill"
+                      style={{ width: `${Math.round(uploadProgress * 100)}%` }}
+                    />
+                  </div>
+                )}
+                {dropping && (
+                  <div className="composer-drop-hint" aria-hidden="true">
+                    <Paperclip size={14} />
+                    <span>{t("dropFilesHere")}</span>
+                  </div>
+                )}
                 {attachments.length > 0 && (
                   <div
                     className="composer-attachments"

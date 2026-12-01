@@ -545,6 +545,8 @@ export class ApiError extends Error {
 const READ_TIMEOUT_MS = 30_000;
 const READ_RETRY_ATTEMPTS = 3;
 const READ_RETRY_BASE_DELAY_MS = 300;
+/** A 20 MiB attachment over a slow phone link must not hang the composer. */
+const UPLOAD_TIMEOUT_MS = 120_000;
 
 async function fetchOnce(
   path: string,
@@ -736,6 +738,78 @@ export async function commandData<T>(
   }
   if (!response.success) throw new Error(response.error ?? `${type} failed`);
   return (response.data ?? {}) as T;
+}
+
+/**
+ * Upload one file with real byte progress and a bounded send.
+ *
+ * `fetch` reports no upload progress, so this is the one XHR call in the
+ * client: a large attachment otherwise looks frozen until the server answers.
+ * The host rejects bodies over 20 MiB; a stalled proxy must fail the same way
+ * a stalled read does instead of leaving the composer busy forever.
+ */
+function uploadFile(
+  projectId: string,
+  file: File,
+  signal?: AbortSignal,
+  onProgress?: (sent: number, total: number) => void,
+): Promise<{ name: string; path: string; size: number }> {
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted)
+      return reject(new DOMException("Aborted", "AbortError"));
+    const request = new XMLHttpRequest();
+    const cleanup = () => {
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", onAbort);
+    };
+    const fail = (cause: unknown) => {
+      cleanup();
+      reject(cause);
+    };
+    const onAbort = () => {
+      request.abort();
+      fail(new DOMException("Aborted", "AbortError"));
+    };
+    const timer = setTimeout(() => {
+      request.abort();
+      fail(new ApiError("upload timed out", 0, "upload_timeout"));
+    }, UPLOAD_TIMEOUT_MS);
+    signal?.addEventListener("abort", onAbort, { once: true });
+    request.open(
+      "POST",
+      `/api/v1/projects/${encodeURIComponent(projectId)}/upload`,
+    );
+    request.setRequestHeader("x-rpi-web", "1");
+    request.upload.onprogress = (event) => {
+      if (event.lengthComputable) onProgress?.(event.loaded, event.total);
+    };
+    request.onerror = () => fail(new ApiError("upload failed", 0));
+    request.onload = () => {
+      let value: unknown = null;
+      try {
+        value = JSON.parse(request.responseText || "null");
+      } catch {
+        value = null;
+      }
+      if (request.status < 200 || request.status >= 300) {
+        const error = value as { error?: unknown; code?: unknown } | null;
+        return fail(
+          new ApiError(
+            typeof error?.error === "string"
+              ? error.error
+              : `HTTP ${request.status}`,
+            request.status,
+            typeof error?.code === "string" ? error.code : undefined,
+          ),
+        );
+      }
+      cleanup();
+      resolve(value as { name: string; path: string; size: number });
+    };
+    const body = new FormData();
+    body.append("file", file, file.name);
+    request.send(body);
+  });
 }
 
 const gitRequests = new Map<string, Promise<GitStatus>>();
@@ -948,14 +1022,12 @@ export const api = {
       `/projects/${projectId}/resources?${new URLSearchParams({ scope })}`,
       { signal },
     ),
-  upload: (projectId: string, file: File, signal?: AbortSignal) => {
-    const body = new FormData();
-    body.append("file", file, file.name);
-    return request<{ name: string; path: string; size: number }>(
-      `/projects/${projectId}/upload`,
-      { method: "POST", body, signal },
-    );
-  },
+  upload: (
+    projectId: string,
+    file: File,
+    signal?: AbortSignal,
+    onProgress?: (sent: number, total: number) => void,
+  ) => uploadFile(projectId, file, signal, onProgress),
   gitStatus: (projectId: string) => gitStatus(projectId),
   diff: (projectId: string, path: string, staged: boolean) =>
     request<{ path: string; patch: string }>(
@@ -1334,10 +1406,9 @@ export const api = {
       body: JSON.stringify({ title }),
     }),
   sessionPreview: (id: string, signal?: AbortSignal) =>
-    request<{ sessionId: string; messages: unknown[]; hasMore: boolean } | undefined>(
-      `/sessions/${id}/preview`,
-      { signal },
-    ),
+    request<
+      { sessionId: string; messages: unknown[]; hasMore: boolean } | undefined
+    >(`/sessions/${id}/preview`, { signal }),
   openSession: (id: string, signal?: AbortSignal) =>
     request<SessionSummary>(`/sessions/${id}/open`, { method: "POST", signal }),
   runtimeState: (id: string, signal?: AbortSignal) =>

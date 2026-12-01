@@ -872,6 +872,7 @@ code {
   flex-shrink: 0;
 }
 .composer {
+  position: relative;
   border: 1px solid var(--line);
   background: var(--bg);
   border-radius: 15px;
@@ -881,6 +882,38 @@ code {
   transition:
     border-color 0.15s,
     box-shadow 0.15s;
+}
+/* A drag carrying files turns the whole composer into the drop target, so the
+   highlight and the accepted area are the same box the user aims at. */
+.composer-dropping {
+  border-color: var(--blue);
+  box-shadow: 0 0 0 2px var(--blue-soft);
+}
+.composer-drop-hint {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 10px;
+  padding: 8px 10px;
+  border: 1px dashed var(--blue);
+  border-radius: 8px;
+  color: var(--blue-text);
+  font-size: 12px;
+}
+/* Byte progress for the file on the wire; 0% is still a visible rail. */
+.composer-upload {
+  height: 3px;
+  margin-bottom: 10px;
+  border-radius: 999px;
+  background: var(--line);
+  overflow: hidden;
+}
+.composer-upload-fill {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--blue);
+  transition: width 0.12s linear;
 }
 .composer-attachments {
   display: flex;

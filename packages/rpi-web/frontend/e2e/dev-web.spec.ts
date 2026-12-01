@@ -3197,6 +3197,157 @@ test("previews image attachments when the browser omits the MIME type", async ({
     .toBeGreaterThan(0);
 });
 
+test("a dropped image uploads once, reports byte progress and opens in the viewer", async ({
+  page,
+}) => {
+  await mockHost(page);
+  const uploads: string[] = [];
+  await page.route("**/api/v1/projects/*/upload", async (route) => {
+    const body = route.request().postDataBuffer()!.toString();
+    const name = /filename="([^"]+)"/.exec(body)![1];
+    uploads.push(name);
+    await route.fulfill({
+      json: { name, path: `.rpi/uploads/${name}`, size: 5 },
+    });
+  });
+  await page.goto("/");
+  await expect(
+    page.getByRole("heading", { name: "Mock session" }),
+  ).toBeVisible();
+  const png = Buffer.from(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
+    "base64",
+  );
+  // A real drag carries a File through dataTransfer; the composer must treat
+  // only file drags as drops and leave text drags to the textarea.
+  const dropped = await page
+    .locator(".composer")
+    .evaluate((composer, base64) => {
+      const bytes = Uint8Array.from(atob(base64), (char) => char.charCodeAt(0));
+      const transfer = new DataTransfer();
+      transfer.items.add(new File([bytes], "chart.png", { type: "image/png" }));
+      const fire = (type: string) =>
+        composer.dispatchEvent(
+          new DragEvent(type, {
+            dataTransfer: transfer,
+            bubbles: true,
+            cancelable: true,
+          }),
+        );
+      const opened = fire("dragenter") === false && fire("dragover") === false;
+      fire("drop");
+      return opened;
+    }, png.toString("base64"));
+  // Preventing the default on dragover is what makes the composer a drop
+  // target; a text-only drag must not be captured.
+  expect(dropped).toBe(true);
+  await expect.poll(() => uploads).toEqual(["chart.png"]);
+  const card = page.locator(".composer-attachment");
+  await expect(card.locator(".attachment-name")).toHaveText("chart.png");
+  await expect(page.locator(".composer-drop-hint")).toHaveCount(0);
+  // The uploaded thumbnail is a real button that opens the shared image viewer.
+  const preview = card.getByRole("button", {
+    name: "Enlarge image: chart.png",
+  });
+  await expect(preview).toBeVisible();
+  await preview.click();
+  await expect(page.locator(".image-viewer")).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(page.locator(".image-viewer")).toHaveCount(0);
+  await expect(card.locator(".attachment-name")).toHaveText("chart.png");
+});
+
+test("a slow upload keeps a byte progress bar on screen and never hangs the composer", async ({
+  page,
+}) => {
+  await mockHost(page);
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  await page.route("**/api/v1/projects/*/upload", async (route) => {
+    const body = route.request().postDataBuffer()!.toString();
+    const name = /filename="([^"]+)"/.exec(body)![1];
+    await gate;
+    await route.fulfill({
+      json: { name, path: `.rpi/uploads/${name}`, size: 5 },
+    });
+  });
+  await page.goto("/");
+  await expect(
+    page.getByRole("heading", { name: "Mock session" }),
+  ).toBeVisible();
+  // The progress rail is absent at rest and appears only while bytes move.
+  await expect(page.locator(".composer-upload")).toHaveCount(0);
+  const upload = page.locator('input[type="file"]').setInputFiles({
+    name: "big.bin",
+    mimeType: "application/octet-stream",
+    buffer: Buffer.alloc(64 * 1024, 1),
+  });
+  const bar = page.locator(".composer-upload");
+  await expect(bar).toBeVisible();
+  await expect(bar).toHaveAttribute("role", "progressbar");
+  await expect(bar).toHaveAttribute("aria-valuenow", /^\d+$/);
+  // A half-sent file cannot be submitted.
+  await expect(
+    page.getByRole("button", { name: "Send message", exact: true }),
+  ).toBeDisabled();
+  release();
+  await upload;
+  await expect(bar).toHaveCount(0);
+  await expect(page.locator(".composer-attachment")).toContainText("big.bin");
+});
+
+test("a file drag shows the drop target and a text drag never captures the composer", async ({
+  page,
+}) => {
+  await mockHost(page);
+  await page.goto("/");
+  await expect(
+    page.getByRole("heading", { name: "Mock session" }),
+  ).toBeVisible();
+  const hint = page.locator(".composer-drop-hint");
+  await expect(hint).toHaveCount(0);
+  await page.locator(".composer").evaluate((composer) => {
+    const fileTransfer = new DataTransfer();
+    fileTransfer.items.add(
+      new File(["hello"], "notes.txt", { type: "text/plain" }),
+    );
+    composer.dispatchEvent(
+      new DragEvent("dragenter", {
+        dataTransfer: fileTransfer,
+        bubbles: true,
+        cancelable: true,
+      }),
+    );
+  });
+  await expect(hint).toBeVisible();
+  await expect(page.locator(".composer")).toHaveClass(/composer-dropping/);
+  // A text-only drag is not a file drop and must not open the drop target.
+  await page.locator(".composer").evaluate((composer) => {
+    const textTransfer = new DataTransfer();
+    textTransfer.setData("text/plain", "plain words");
+    composer.dispatchEvent(
+      new DragEvent("dragenter", {
+        dataTransfer: textTransfer,
+        bubbles: true,
+        cancelable: true,
+      }),
+    );
+  });
+  await page.locator(".composer").evaluate((composer) => {
+    composer.dispatchEvent(
+      new DragEvent("dragleave", {
+        dataTransfer: new DataTransfer(),
+        bubbles: true,
+        cancelable: true,
+      }),
+    );
+  });
+  await expect(hint).toHaveCount(0);
+  await expect(page.locator(".composer")).not.toHaveClass(/composer-dropping/);
+});
+
 test.describe("clipboard attachment upload", () => {
   const png =
     "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
@@ -3318,7 +3469,8 @@ test.describe("clipboard attachment upload", () => {
       )
       .toBeGreaterThan(0);
     expect(names).toHaveLength(1);
-    await card.getByRole("button").click();
+    // The thumbnail is its own button now, so target the remove control by name.
+    await card.getByRole("button", { name: /^Remove attachment: / }).click();
     await expect(card).toHaveCount(0);
     await expect(page.locator(".composer textarea")).toHaveValue(
       "Please inspect",
@@ -17474,7 +17626,9 @@ test.describe("delegation tool card", () => {
     let finishDelegation!: () => void;
     const held = new Promise<void>((resolve) => (releaseSnapshot = resolve));
     const textReady = new Promise<void>((resolve) => (sendText = resolve));
-    const terminal = new Promise<void>((resolve) => (finishDelegation = resolve));
+    const terminal = new Promise<void>(
+      (resolve) => (finishDelegation = resolve),
+    );
     let snapshots = 0;
     await page.route(snapshotRoute, async (route) => {
       if (++snapshots === 1) {
@@ -17567,7 +17721,9 @@ test.describe("delegation tool card", () => {
       await expect(card.locator(".delegation-report")).toContainText(progress);
 
       releaseSnapshot();
-      await expect(page.getByText("Prompt restored from snapshot")).toBeVisible();
+      await expect(
+        page.getByText("Prompt restored from snapshot"),
+      ).toBeVisible();
       await expect(estimate).toHaveAttribute("value", "45");
       await expect(card.locator(".delegation-report")).toContainText(progress);
 

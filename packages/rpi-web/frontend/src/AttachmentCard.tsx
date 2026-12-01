@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { Check, ChevronDown, Copy, FileText, X } from "lucide-react";
 import { translate, type Language } from "./i18n";
 import { userMessageParts } from "./attachments";
+import { ZoomableImage } from "./ZoomableImage";
 
 function fileSize(size: number, language: Language) {
   const units = ["B", "KB", "MB", "GB"];
@@ -38,7 +39,9 @@ export function AttachmentCard({
   const header = (
     <>
       {previewUrl ? (
-        <img src={previewUrl} alt="" />
+        // A just-uploaded image opens in the same viewer Markdown images use,
+        // so the thumbnail is proof of what was sent, not only a filename.
+        <ZoomableImage src={previewUrl} alt={name} language={language} />
       ) : (
         <span className="attachment-icon" aria-hidden="true">
           <FileText size={20} />
