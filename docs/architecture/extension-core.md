@@ -253,6 +253,9 @@ installed-extension qualification, Unix native execution or deployment.
 - Automatic naming keeps up to 16 jobs, including at most two active workers.
   A queued prompt retains up to 2,000 characters and a truncation marker.
   When capacity is reached, the session keeps its existing or fallback title.
+- The turn-end watcher remembers its live session's transcript location for
+  compaction naming. It checks the native header of the opened file before
+  reading the bounded tail and resolves the location again when validation fails.
 - Acceptance acknowledges a command; `agent_end` does not complete a run. `agent_settled` determines the outcome. Reconcile cumulative/final text snapshots before responding to clients.
 - Prompt-based naming anchors use a successful native acknowledgement. A
   rejected prompt leaves the first naming opportunity available. A registry

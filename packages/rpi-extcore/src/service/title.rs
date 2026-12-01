@@ -72,7 +72,12 @@ impl Service {
     /// Detect a compaction that this live host just committed and schedule the
     /// compaction anchor. `attached_ms` is when the host watcher started: an
     /// older entry belongs to the restored transcript, not to a new anchor.
-    pub(crate) async fn note_compaction_anchor(&self, id: &str, attached_ms: i64) {
+    pub(crate) async fn note_compaction_anchor(
+        &self,
+        id: &str,
+        attached_ms: i64,
+        probe: &mut Option<CompactionProbe>,
+    ) {
         if self.title_generator.is_none() || self.closing.load(std::sync::atomic::Ordering::Acquire)
         {
             return;
@@ -80,7 +85,7 @@ impl Service {
         let Ok(project) = session_project(self, id).await else {
             return;
         };
-        let Some(summary) = self.compaction_summary(&project, id).await else {
+        let Some(summary) = self.compaction_summary(&project, id, probe).await else {
             return;
         };
         if summary.timestamp < attached_ms {
@@ -219,7 +224,7 @@ impl Service {
         };
         let summary = match summary {
             Some(summary) => Some(summary),
-            None => self.compaction_summary(&project, id).await,
+            None => self.compaction_summary(&project, id, &mut None).await,
         };
         let prompt_text = match anchor {
             Anchor::Compaction => {
@@ -287,20 +292,33 @@ impl Service {
         }
     }
 
-    /// Resolve the session directory and read a bounded transcript tail on a
-    /// blocking thread. Default directory resolution reads native settings.
-    async fn compaction_summary(&self, project: &Project, id: &str) -> Option<CompactionSummary> {
+    /// A live watcher can reuse a validated location. Resolve native settings
+    /// and search again if the cached transcript can no longer be followed.
+    async fn compaction_summary(
+        &self,
+        project: &Project,
+        id: &str,
+        probe: &mut Option<CompactionProbe>,
+    ) -> Option<CompactionSummary> {
         let project = project.root.clone();
         let configured = self.config.session_dir.clone();
         let id = id.to_owned();
-        tokio::task::spawn_blocking(move || {
-            CompactionProbe::new(&project, configured, &id)
-                .ok()?
-                .latest()
+        let cached = probe.take();
+        let (next, summary) = tokio::task::spawn_blocking(move || {
+            if let Some(cached) = cached {
+                if let Ok(summary) = cached.latest_at_cached_path() {
+                    return Some((cached, summary));
+                }
+            }
+            let mut next = CompactionProbe::new(&project, configured, &id).ok()?;
+            let summary = next.latest();
+            Some((next, summary))
         })
         .await
         .ok()
-        .flatten()
+        .flatten()?;
+        *probe = Some(next);
+        summary
     }
 }
 

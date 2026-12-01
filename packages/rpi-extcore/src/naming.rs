@@ -363,22 +363,49 @@ impl CompactionProbe {
 
     /// Latest compaction entry, or `None` when this branch has none.
     pub fn latest(&mut self) -> Option<CompactionSummary> {
-        let path = match self.path.as_ref().filter(|path| path.is_file()) {
-            Some(path) => path.clone(),
-            None => {
-                let path = crate::history::find_saved_session(&self.root, &self.session_id).ok()?;
-                self.path = Some(path);
-                self.path.clone()?
+        if self.path.is_some() {
+            if let Ok(summary) = self.latest_at_cached_path() {
+                return summary;
             }
-        };
-        read_tail(&path)
+        }
+        self.path = crate::history::find_saved_session(&self.root, &self.session_id).ok();
+        self.latest_at_cached_path().ok().flatten()
+    }
+
+    /// Read from the previously located transcript after checking its identity.
+    /// An error allows the caller to resolve the location again.
+    pub(crate) fn latest_at_cached_path(&self) -> std::io::Result<Option<CompactionSummary>> {
+        let path = self.path.as_deref().ok_or_else(|| {
+            std::io::Error::new(std::io::ErrorKind::NotFound, "no cached native transcript")
+        })?;
+        let parent = path.parent().ok_or_else(|| {
+            std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "missing transcript directory",
+            )
+        })?;
+        if !std::fs::symlink_metadata(parent)?.is_dir()
+            || !std::fs::symlink_metadata(path)?.is_file()
+        {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "the cached native transcript location changed",
+            ));
+        }
+        let mut file = std::fs::File::open(path)?;
+        crate::history::read_saved_header_from(
+            &mut file,
+            &self.session_id,
+            crate::history::page::MAX_PAGE_BYTES,
+        )
+        .map_err(std::io::Error::other)?;
+        Ok(read_tail(&mut file))
     }
 }
 
-/// Read the last [`SUMMARY_TAIL_BYTES`] of `path` and return its final
+/// Read the last [`SUMMARY_TAIL_BYTES`] of the open file and return its final
 /// `compaction` entry. Read one preceding byte to locate the first record.
-fn read_tail(path: &Path) -> Option<CompactionSummary> {
-    let mut file = std::fs::File::open(path).ok()?;
+fn read_tail(file: &mut std::fs::File) -> Option<CompactionSummary> {
     let len = file.metadata().ok()?.len();
     let start = len.saturating_sub(SUMMARY_TAIL_BYTES);
     let mut partial_line = false;
@@ -387,6 +414,8 @@ fn read_tail(path: &Path) -> Option<CompactionSummary> {
         let mut preceding = [0; 1];
         file.read_exact(&mut preceding).ok()?;
         partial_line = preceding[0] != b'\n';
+    } else {
+        file.rewind().ok()?;
     }
     let mut bytes = Vec::new();
     file.take(len - start).read_to_end(&mut bytes).ok()?;
@@ -663,6 +692,10 @@ mod tests {
         path
     }
 
+    fn read_tail(path: &Path) -> Option<CompactionSummary> {
+        super::read_tail(&mut std::fs::File::open(path).ok()?)
+    }
+
     #[test]
     fn latest_compaction_comes_from_the_transcript_tail() {
         let path = fixture(&[
@@ -710,6 +743,31 @@ mod tests {
         // latest material this branch produced.
         assert_eq!(read_tail(&path).unwrap().entry_id, "c1");
         std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn cached_probe_revalidates_replacements_before_reading_a_summary() {
+        let root = tempfile::tempdir().unwrap();
+        let project = root.path().join("project");
+        std::fs::create_dir(&project).unwrap();
+        let path = project.join("first_target.jsonl");
+        let write = |path: &Path, session_id: &str, entry_id: &str| {
+            let header = json!({"kind":"header","version":4,"id":session_id,"cwd":project});
+            let compaction = json!({"kind":"entry","type":"compaction","id":entry_id,"timestamp":1,"summary":"fixture"});
+            std::fs::write(path, format!("{header}\n{compaction}\n")).unwrap();
+        };
+        write(&path, "target", "original");
+        let mut probe =
+            CompactionProbe::new(root.path(), Some(root.path().to_owned()), "target").unwrap();
+        assert_eq!(probe.latest().unwrap().entry_id, "original");
+
+        write(&path, "other", "foreign");
+        assert_eq!(probe.latest(), None);
+
+        std::fs::remove_file(path).unwrap();
+        let moved = project.join("moved_target.jsonl");
+        write(&moved, "target", "relocated");
+        assert_eq!(probe.latest().unwrap().entry_id, "relocated");
     }
 
     #[test]

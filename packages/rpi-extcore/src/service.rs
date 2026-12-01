@@ -496,6 +496,7 @@ impl Service {
         let watchers = Arc::clone(&self.turn_end_watchers);
         tokio::spawn(async move {
             let mut persisted = None;
+            let mut compaction_probe = None;
             loop {
                 let observation = *observations.borrow_and_update();
                 if let Some(ended_at) = observation.ended_at.filter(|time| Some(*time) != persisted)
@@ -514,7 +515,9 @@ impl Service {
                     // compaction entry before settlement, so one probe covers
                     // both anchors and never invents a third trigger.
                     if let Some(state) = owner.as_ref().and_then(|owner| owner.upgrade()) {
-                        state.note_compaction_anchor(&session_id, attached_ms).await;
+                        state
+                            .note_compaction_anchor(&session_id, attached_ms, &mut compaction_probe)
+                            .await;
                     }
                 }
                 if observation.closed || observations.changed().await.is_err() {

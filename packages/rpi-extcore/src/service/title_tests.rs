@@ -487,7 +487,7 @@ async fn a_user_rename_is_never_replaced_by_a_later_anchor() {
     // A compaction settlement is another anchor; the user title must survive.
     fixture
         .service
-        .note_compaction_anchor(SESSION, i64::MIN)
+        .note_compaction_anchor(SESSION, i64::MIN, &mut None)
         .await;
     tokio::time::sleep(std::time::Duration::from_millis(50)).await;
     assert_eq!(fixture.title().await.0.as_deref(), Some("My own name"));
@@ -626,7 +626,7 @@ async fn compaction_names_from_the_last_user_request_and_the_summary() {
         ),
     )
     .unwrap();
-    fixture.service.note_compaction_anchor(SESSION, now - 1).await;
+    fixture.service.note_compaction_anchor(SESSION, now - 1, &mut None).await;
 
     fixture.titles.wait_for_requests(1).await;
     let requests = fixture.titles.requests();

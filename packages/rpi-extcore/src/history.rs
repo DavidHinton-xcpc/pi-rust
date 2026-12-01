@@ -28,8 +28,16 @@ pub fn saved_session_metadata(path: &Path, id: &str) -> Result<SavedSessionMetad
 }
 
 fn read_saved_header(path: &Path, id: &str, limit: usize) -> Result<Value, String> {
+    let mut file = std::fs::File::open(path).map_err(|e| e.to_string())?;
+    read_saved_header_from(&mut file, id, limit)
+}
+
+pub(crate) fn read_saved_header_from(
+    file: &mut std::fs::File,
+    id: &str,
+    limit: usize,
+) -> Result<Value, String> {
     // Put the limit below buffering so even read-ahead cannot exceed it.
-    let file = std::fs::File::open(path).map_err(|e| e.to_string())?;
     let mut reader = BufReader::new(file.take(limit as u64 + 1));
     let mut line = String::new();
     reader.read_line(&mut line).map_err(|e| e.to_string())?;
