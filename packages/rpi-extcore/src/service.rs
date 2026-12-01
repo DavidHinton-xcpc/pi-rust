@@ -1835,7 +1835,7 @@ pub async fn command(state: &Service, id: String, command: ApiCommand) -> (Reply
         });
     let anchor = if let Some(message) = accepted_prompt {
         match state.note_prompt_anchor(&id, &session, message).await {
-            Ok(anchor) => anchor.map(|anchor| (anchor, message.to_owned())),
+            Ok(anchor) => anchor.map(|anchor| (anchor, message)),
             Err(error) => {
                 // The native acknowledgement remains authoritative even when
                 // the supplemental registry cannot store the fallback title.

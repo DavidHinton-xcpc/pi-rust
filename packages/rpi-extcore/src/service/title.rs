@@ -20,6 +20,8 @@ use crate::naming::{
 };
 use std::sync::atomic::Ordering;
 
+const MAX_TITLE_JOBS: usize = 16;
+
 struct TitleFlight {
     sessions: Arc<std::sync::Mutex<std::collections::HashSet<String>>>,
     id: String,
@@ -84,32 +86,18 @@ impl Service {
         if summary.timestamp < attached_ms {
             return;
         }
-        {
-            // The same settlement can be observed more than once (a replayed
-            // event, a reopened watcher); one entry is named exactly once.
-            let mut seen = self
-                .title_named_compactions
-                .lock()
-                .unwrap_or_else(|error| error.into_inner());
-            if !seen.insert(summary.entry_id.clone()) {
-                return;
-            }
-            if seen.len() > 1024 {
-                seen.clear();
-                seen.insert(summary.entry_id.clone());
-            }
-        }
-        self.spawn_title_name_with(id, Anchor::Compaction, String::new(), Some(summary))
+        self.spawn_title_name_with(id, Anchor::Compaction, "", Some(summary))
             .await;
     }
 
     /// Schedule a generated name. Dropped silently when naming is off, the
-    /// service is closing, or the same session is already being named.
+    /// service is closing, the queue is full, or the same session is already
+    /// being named.
     async fn spawn_title_name_with(
         &self,
         id: &str,
         anchor: Anchor,
-        prompt: String,
+        prompt: &str,
         summary: Option<CompactionSummary>,
     ) {
         let (Some(generator), Some(owner)) = (self.title_generator.clone(), self.owner.get())
@@ -124,6 +112,9 @@ impl Service {
             return;
         }
         while tasks.try_join_next().is_some() {}
+        if tasks.len() >= MAX_TITLE_JOBS {
+            return;
+        }
         {
             let mut in_flight = self
                 .title_in_flight
@@ -138,6 +129,22 @@ impl Service {
             sessions: self.title_in_flight.clone(),
             id: id.to_owned(),
         };
+        if let Some(summary) = &summary {
+            // A replayed settlement may reach this path again. Record the
+            // entry only once its naming job has space.
+            let mut seen = self
+                .title_named_compactions
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            if !seen.insert(summary.entry_id.clone()) {
+                return;
+            }
+            if seen.len() > 1024 {
+                seen.clear();
+                seen.insert(summary.entry_id.clone());
+            }
+        }
+        let prompt = naming::clamp(prompt, naming::PROMPT_CHARS);
         let workers = self.title_workers.clone();
         let mut stop = self.title_stop.subscribe();
         tasks.spawn(async move {
@@ -167,7 +174,7 @@ impl Service {
     }
 
     /// Schedule a name from a user-prompt anchor.
-    pub(crate) async fn spawn_title_name(&self, id: &str, anchor: Anchor, prompt: String) {
+    pub(crate) async fn spawn_title_name(&self, id: &str, anchor: Anchor, prompt: &str) {
         self.spawn_title_name_with(id, anchor, prompt, None).await;
     }
 

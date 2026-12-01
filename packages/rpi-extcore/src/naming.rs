@@ -314,20 +314,16 @@ pub fn clean_title(reply: &str) -> Option<String> {
 /// characters. Mirrors the placeholder the bridge has always written.
 pub fn fallback_title(prompt: &str) -> String {
     let line = prompt.lines().find(|line| !line.trim().is_empty());
-    let text = line.unwrap_or(prompt).trim();
-    let mut title: String = text.chars().take(60).collect();
-    if text.chars().count() > 60 {
-        title.push('…');
-    }
-    title
+    clamp(line.unwrap_or(prompt), 60)
 }
 
-fn clamp(text: &str, limit: usize) -> String {
+pub(crate) fn clamp(text: &str, limit: usize) -> String {
     let text = text.trim();
-    if text.chars().count() <= limit {
+    let Some((end, _)) = text.char_indices().nth(limit) else {
         return text.to_string();
-    }
-    let mut out: String = text.chars().take(limit).collect();
+    };
+    let mut out = String::with_capacity(end + '…'.len_utf8());
+    out.push_str(&text[..end]);
     out.push('…');
     out
 }

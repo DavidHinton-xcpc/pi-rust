@@ -58,6 +58,61 @@ impl TitleGenerator for FakeTitles {
 const SESSION: &str = "11111111-1111-4111-8111-111111111111";
 
 #[tokio::test]
+async fn background_naming_bounds_waiting_jobs_and_prompt_material() {
+    let fixture = Fixture::new(None, true, json!({"messages":[]})).await;
+    let workers = fixture.service.title_workers.acquire_many(2).await.unwrap();
+    let prompt = "素材".repeat(16 * 1024);
+    for _ in 0..20 {
+        let id = uuid::Uuid::new_v4().to_string();
+        fixture
+            .service
+            .registry
+            .write()
+            .await
+            .upsert(RegistryEntry {
+                session_id: id.clone(),
+                project_id: None,
+                title: None,
+                title_source: None,
+                parent_session_id: None,
+                fork_entry_id: None,
+                relation: None,
+                created_at: 0,
+                updated_at: 0,
+                last_turn_ended_at: None,
+            })
+            .unwrap();
+        fixture
+            .service
+            .spawn_title_name(&id, super::Anchor::FirstPrompt, &prompt)
+            .await;
+    }
+    let queued = fixture.service.title_in_flight.lock().unwrap().len();
+    drop(workers);
+    fixture.titles.wait_for_requests(queued).await;
+    let requests = fixture.titles.requests();
+    fixture.service.drain_title_tasks().await;
+    fixture
+        .service
+        .spawn_title_name(SESSION, super::Anchor::FirstPrompt, "After the queue drained")
+        .await;
+    fixture.titles.wait_for_requests(queued + 1).await;
+    let last_prompt = fixture.titles.requests().pop().unwrap().prompt;
+    fixture.cleanup().await;
+
+    let longest_prompt = requests
+        .iter()
+        .map(|request| request.prompt.chars().count())
+        .max()
+        .unwrap();
+    assert_eq!(
+        (queued, requests.len(), longest_prompt),
+        (16, 16, crate::naming::PROMPT_CHARS + 1)
+    );
+    assert_eq!(last_prompt, "After the queue drained");
+}
+
+#[tokio::test]
 async fn shutdown_cancels_active_naming_and_prevents_queued_requests() {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -125,7 +180,7 @@ async fn shutdown_cancels_active_naming_and_prevents_queued_requests() {
             })
             .unwrap();
         service
-            .spawn_title_name(id, super::Anchor::FirstPrompt, "Path cleanup".into())
+            .spawn_title_name(id, super::Anchor::FirstPrompt, "Path cleanup")
             .await;
     }
     tokio::time::timeout(

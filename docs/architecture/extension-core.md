@@ -250,6 +250,9 @@ installed-extension qualification, Unix native execution or deployment.
   starts. Queued naming calls are discarded and the service waits for active
   naming work to finish cleanup before returning. The native naming worker
   owns its child and piped I/O through completion, timeout and cancellation.
+- Automatic naming keeps up to 16 jobs, including at most two active workers.
+  A queued prompt retains up to 2,000 characters and a truncation marker.
+  When capacity is reached, the session keeps its existing or fallback title.
 - Acceptance acknowledges a command; `agent_end` does not complete a run. `agent_settled` determines the outcome. Reconcile cumulative/final text snapshots before responding to clients.
 - Prompt-based naming anchors use a successful native acknowledgement. A
   rejected prompt leaves the first naming opportunity available. A registry
