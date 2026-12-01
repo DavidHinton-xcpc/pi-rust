@@ -37,6 +37,7 @@ members = [
     "packages/rpi-extcore",
     "packages/rpi-host",
     "packages/rpi-node-core",
+    "packages/rpi-node-discovery",
     "packages/rpi-node",
     "packages/rpi-httpcore",
     "packages/rpi-http",

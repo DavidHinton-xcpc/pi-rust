@@ -2867,8 +2867,8 @@ dependencies = [
  "futures-util",
  "reqwest 0.12.28",
  "rpi-extcore",
- "rpi-node",
  "rpi-node-core",
+ "rpi-node-discovery",
  "rpi-plugin-sdk",
  "rusqlite",
  "serde",
@@ -2883,14 +2883,18 @@ dependencies = [
 
 [[package]]
 name = "rpi-node"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "futures-core",
  "futures-util",
- "mdns-sd",
+ "libc",
  "rpi-node-core",
+ "rpi-node-discovery",
+ "rpi-plugin-sdk",
+ "rpi-stdio",
  "serde",
  "serde_json",
+ "tempfile",
  "tokio",
  "uuid",
 ]
@@ -2902,6 +2906,15 @@ dependencies = [
  "futures-core",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "rpi-node-discovery"
+version = "0.1.0"
+dependencies = [
+ "mdns-sd",
+ "rpi-node-core",
+ "tokio",
 ]
 
 [[package]]

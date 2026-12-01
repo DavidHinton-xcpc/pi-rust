@@ -304,6 +304,22 @@
     "prebuilt_manifest": "https://github.com/pi-rust/rpi-extension/releases/download/rpi-im-message-v0.1.19/rpi-extension.json"
   },
   {
+    "name": "rpi-node",
+    "nameZh": "rpi-node",
+    "nameEn": "rpi-node",
+    "descriptionZh": "通过 rpi --node 启动本地发现节点，并经由标准输入输出通道报告稳定的节点身份。",
+    "descriptionEn": "Start a local discovery node with rpi --node and report its stable identity over stdio.",
+    "description": "Start a local discovery node with rpi --node and report its stable identity over stdio.",
+    "version": "0.1.2",
+    "type": "extension",
+    "tool": "--node",
+    "inspiredBy": null,
+    "sourceDownloadsPerMonth": null,
+    "install": "rpi install rpi-node --github pi-rust/rpi-extension",
+    "repository": "https://github.com/pi-rust/rpi-extension",
+    "prebuilt_manifest": "https://github.com/pi-rust/rpi-extension/releases/download/rpi-node-v0.1.2/rpi-extension.json"
+  },
+  {
     "name": "rpi-mess",
     "nameZh": "rpi-mess",
     "nameEn": "rpi-mess",

@@ -1,25 +1,40 @@
 # rpi-node
 
-Native host-side lifecycle for the `rpi --node` mode.
+Native extension for `rpi --node` and Rust library for node lifecycle and discovery.
 
-This crate intentionally does not contain an HTTP server. It loads a node
-extension, owns the node identity and owner epoch, exposes a validated
-`node_ready` frame, and delegates transport encoding to adapters such as
-`rpi-httpcore`. `encode_ready_line` and `decode_ready_line` provide the bounded
-JSONL stdio framing used by a parent process. The protocol adapter registry is
-intentionally open-ended:
-A2A, MCP, ACP and future adapters can be registered without adding another
-`rpi --...` host command. Discovery mechanisms are registered separately
-through `DiscoveryProvider`; the host does not assume that HTTP, stdio, mDNS or
-an operator registry is the only source of observations.
+## Usage
 
-The native host should write `NodeHost::ready_line()` as the first stdio
-frame, route all protocol adapters through the same host instance, and call
-`NodeHost::shutdown()` after transport drain. A Work implementation belongs in
-a separate extension crate and should depend on `rpi-node-core`, not on this
-host crate's internal state.
+Install a plugin-enabled release with `rpi install rpi-node`. To run a local
+build, pass its shared library with `rpi --extension <library> --node`.
 
-## LAN discovery
+```sh
+rpi --node
+rpi --node=discovery
+rpi --node=help
+```
+
+The built-in discovery node emits one validated `node_ready` JSONL frame on
+stdout and runs until piped stdin closes or the host stops. In a terminal, use
+Ctrl+C to stop. Diagnostics go to stderr.
+Its manifest advertises stdio discovery with an empty capability list. The
+plugin opens no network listeners and exposes no Work, tool, or agent RPC.
+Each start generates a fresh owner epoch and reuses the node ID stored in
+`~/.rpi/agent/node/identity.json`. Set `RPI_CODING_AGENT_DIR` to an absolute
+path to choose another agent directory. The normal rpi model setup applies.
+Run other service modes such as `--http`, `--mcp`, and `--acp` in separate
+processes because the node claims exclusive stdio.
+
+## Rust API
+
+The Rust library exposes `NodeHost`, `NodeIdentityStore`, bounded ready-frame
+encoding and decoding, protocol adapter registration, and discovery providers.
+Implement `NodeExtension` and `NodeInstance` to supply domain behavior. Keep
+one `NodeHost` per node and pass its instance to the required protocol adapters.
+Use `default-features = false` for library-only builds. When building several
+plugins together, Cargo can unify the `plugin` feature across their dependencies.
+Other plugins that only need discovery can depend directly on `rpi-node-discovery`.
+
+## LAN discovery for Rust callers
 
 `MdnsDiscoveryProvider` browses `_rpi-node._tcp.local.` and returns bounded,
 normalized observations. It can also publish an HTTP endpoint using the same
@@ -44,8 +59,12 @@ payloads. The caller must keep the `MdnsAdvertisement` alive, fetch
 `/.well-known/rpi-node` from each observation, and then apply normal HTTP
 authentication and authorization. mDNS is a locator, not a trust decision.
 
-The native `rpi --node` integration still owns when to create the provider
-and which HTTP port to advertise; `publish_http` supplies a deterministic
-`.local.` hostname, while `publish` accepts an explicit hostname. If mDNS is
-unavailable, the node can continue to run with HTTP discovery or stdio
-discovery only.
+The caller chooses when to create the provider and which HTTP port to advertise.
+`publish_http` supplies a deterministic `.local.` hostname, and `publish` accepts
+an explicit hostname.
+
+## Verification
+
+Build the library with `cargo build --locked -p rpi-node --lib`. Run
+`python3 packages/rpi-node/tests/native_smoke.py <rpi> <library>` to verify the
+real host's flag handling, readiness, stable identity and EOF shutdown.

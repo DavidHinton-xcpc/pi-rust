@@ -5,10 +5,13 @@
 //! integrations; HTTP routing remains in `rpi-httpcore`.
 #![forbid(unsafe_code)]
 
-mod mdns;
+#[cfg(feature = "plugin")]
+#[allow(clippy::not_unsafe_ptr_arg_deref)]
+mod plugin;
 
-pub use mdns::{
-    MdnsAdvertisement, MdnsDiscoveryProvider, DEFAULT_MDNS_DISCOVERY_TIMEOUT, MDNS_SERVICE_TYPE,
+pub use rpi_node_discovery::{
+    DiscoveryProvider, MdnsAdvertisement, MdnsDiscoveryProvider, DEFAULT_MDNS_DISCOVERY_TIMEOUT,
+    MDNS_SERVICE_TYPE,
 };
 
 use std::{
@@ -110,14 +113,6 @@ impl ProtocolAdapterRegistry {
             .map(|adapter| adapter.protocol().to_owned())
             .collect()
     }
-}
-
-/// A discovery mechanism such as RFC 8615, stdio, mDNS or a registry. The
-/// provider returns normalized observations and never performs authorization.
-pub trait DiscoveryProvider: Send + Sync {
-    fn source(&self) -> DiscoverySource;
-
-    fn discover<'a>(&'a self, target: &'a str) -> NodeFuture<'a, Vec<DiscoveryObservation>>;
 }
 
 #[derive(Default)]
@@ -345,20 +340,9 @@ impl NodeIdentityStore {
     }
 
     pub fn load_or_create(&self) -> Result<NodeIdentity, NodeError> {
-        let node_id = match std::fs::read_to_string(&self.path) {
-            Ok(contents) => {
-                let stored: StoredNodeIdentity = serde_json::from_str(&contents).map_err(|_| {
-                    NodeError::new(NodeErrorCode::InvalidInput, "invalid stored node identity")
-                })?;
-                stored.node_id
-            }
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => self.create_node_id()?,
-            Err(error) => {
-                return Err(NodeError::new(
-                    NodeErrorCode::Unavailable,
-                    format!("cannot read node identity: {error}"),
-                ));
-            }
+        let node_id = match self.read_node_id()? {
+            Some(node_id) => node_id,
+            None => self.create_node_id()?,
         };
         let identity = NodeIdentity {
             node_id,
@@ -373,55 +357,58 @@ impl NodeIdentityStore {
         &self.path
     }
 
+    fn read_node_id(&self) -> Result<Option<String>, NodeError> {
+        let contents = match std::fs::read_to_string(&self.path) {
+            Ok(contents) => contents,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => {
+                return Err(NodeError::new(
+                    NodeErrorCode::Unavailable,
+                    format!("cannot read node identity: {error}"),
+                ));
+            }
+        };
+        let stored: StoredNodeIdentity = serde_json::from_str(&contents).map_err(|_| {
+            NodeError::new(NodeErrorCode::InvalidInput, "invalid stored node identity")
+        })?;
+        Ok(Some(stored.node_id))
+    }
+
     fn create_node_id(&self) -> Result<String, NodeError> {
-        if let Some(parent) = self
+        use std::io::Write;
+
+        let parent = self
             .path
             .parent()
             .filter(|path| !path.as_os_str().is_empty())
-        {
-            std::fs::create_dir_all(parent).map_err(|error| {
-                NodeError::new(
-                    NodeErrorCode::Unavailable,
-                    format!("cannot create node identity directory: {error}"),
-                )
-            })?;
-        }
+            .unwrap_or_else(|| Path::new("."));
+        let write_error = |error| {
+            NodeError::new(
+                NodeErrorCode::Unavailable,
+                format!("cannot write node identity: {error}"),
+            )
+        };
+        std::fs::create_dir_all(parent).map_err(write_error)?;
         let node_id = uuid::Uuid::new_v4().to_string();
         let contents = serde_json::to_vec(&StoredNodeIdentity {
             node_id: node_id.clone(),
         })
         .map_err(|_| NodeError::new(NodeErrorCode::Internal, "cannot encode node identity"))?;
-        match std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&self.path)
-        {
-            Ok(mut file) => {
-                use std::io::Write;
-                file.write_all(&contents).map_err(|error| {
+        // Publish a complete file without replacing a concurrent winner.
+        let mut file = tempfile::NamedTempFile::new_in(parent).map_err(write_error)?;
+        file.write_all(&contents).map_err(write_error)?;
+        file.as_file().sync_all().map_err(write_error)?;
+        match file.persist_noclobber(&self.path) {
+            Ok(_) => Ok(node_id),
+            Err(error) if error.error.kind() == std::io::ErrorKind::AlreadyExists => {
+                self.read_node_id()?.ok_or_else(|| {
                     NodeError::new(
                         NodeErrorCode::Unavailable,
-                        format!("cannot write node identity: {error}"),
+                        "node identity was removed during startup",
                     )
-                })?;
-                Ok(node_id)
+                })
             }
-            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
-                let stored = std::fs::read_to_string(&self.path).map_err(|read_error| {
-                    NodeError::new(
-                        NodeErrorCode::Unavailable,
-                        format!("cannot read concurrently-created node identity: {read_error}"),
-                    )
-                })?;
-                let stored: StoredNodeIdentity = serde_json::from_str(&stored).map_err(|_| {
-                    NodeError::new(NodeErrorCode::InvalidInput, "invalid stored node identity")
-                })?;
-                Ok(stored.node_id)
-            }
-            Err(error) => Err(NodeError::new(
-                NodeErrorCode::Unavailable,
-                format!("cannot create node identity: {error}"),
-            )),
+            Err(error) => Err(write_error(error.error)),
         }
     }
 }
@@ -776,6 +763,36 @@ mod tests {
             .discover(DiscoverySource::Mdns, "_rpi-node._tcp")
             .await;
         assert_eq!(result.unwrap_err().code, NodeErrorCode::LimitExceeded);
+    }
+
+    #[test]
+    fn concurrent_first_starts_use_the_same_persisted_node_id() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = NodeIdentityStore::new(dir.path().join("node").join("identity.json"));
+        let ready = std::sync::Barrier::new(8);
+        let identities = std::thread::scope(|scope| {
+            let starts: Vec<_> = (0..8)
+                .map(|_| {
+                    scope.spawn(|| {
+                        ready.wait();
+                        store.load_or_create().unwrap()
+                    })
+                })
+                .collect();
+            starts
+                .into_iter()
+                .map(|start| start.join().unwrap())
+                .collect::<Vec<_>>()
+        });
+        let persisted = store.load_or_create().unwrap();
+        assert!(identities
+            .iter()
+            .all(|identity| identity.node_id == persisted.node_id));
+        let epochs: std::collections::HashSet<_> = identities
+            .iter()
+            .map(|identity| &identity.owner_epoch)
+            .collect();
+        assert_eq!(epochs.len(), identities.len());
     }
 
     #[test]

@@ -1,14 +1,14 @@
 # rpi Node Core and protocol bindings
 
-`rpi --node` is a host mode, not a new Agent tool extension. The host owns
-node identity, owner generations, extension startup, discovery publication and
-shutdown. A concrete extension owns its domain, such as the Work workspace.
+The `rpi-node` native plugin registers `rpi --node` through the shared rpi
+plugin ABI. Its `NodeHost` library owns node identity, owner epochs, startup and
+shutdown. A `NodeExtension` implementation owns its domain behavior.
 
 ```text
-rpi --node
-├── rpi-node-core   contracts and neutral coordination semantics
-├── rpi-node        host lifecycle and protocol-adapter registry
-└── extension       Work, another workspace, or another node domain
+native rpi → rpi-node plugin (--node, stdio lifecycle)
+                  → NodeHost (identity, lifecycle, adapter registry)
+                      → rpi-node-core (node contracts)
+                      → selected NodeExtension (domain behavior)
 ```
 
 ## Discovery is layered
@@ -47,26 +47,21 @@ when they can prove the mapping; unknown capabilities remain unknown.
 `ExternalDescriptor` retains foreign descriptors for protocol-specific
 consumers without making their schemas part of Node Core.
 
-## Native `rpi --node` host integration
+## Native `rpi --node` plugin integration
 
-The native host remains the only owner of the `--node` command. Its integration
-with this package is intentionally small:
+The plugin claims stdio only for an active `--node` invocation. On
+`SessionStart`, its worker loads the stable `node_id`, creates a fresh
+`owner_epoch`, starts the selected `NodeExtension` with `NodeHost::start` and
+writes `NodeHost::ready_line()` as the first stdout frame. Stdin EOF or host
+shutdown closes the node. The plugin joins the worker before unload and reports
+its exit through the host's stdio lifecycle action.
 
-1. load/select a concrete node extension;
-2. load the stable `node_id` and create a fresh `owner_epoch`;
-3. call `NodeHost::start` (or `start_with_adapters`);
-4. write `NodeHost::ready_line()` as the first stdio JSONL frame when the parent
-   selected stdio transport;
-5. route protocol-specific requests through the registered adapter and the
-   host's validated query/mutate/subscribe methods;
-6. stop accepting new work, drain transports, and call `NodeHost::shutdown`.
-
-The native host must not create one Work owner per protocol. A2A, MCP, ACP and
-HTTP adapters all share the same extension instance and owner epoch. The
-`rpi-node` crate supplies these lifecycle primitives and the optional
-`MdnsDiscoveryProvider`/`MdnsAdvertisement`; it does not add a second plugin
-ABI or a second `rpi --...` command. The native host chooses the HTTP port and
-hostname, keeps the advertisement alive, and shuts it down with the node.
+The initial CLI selects the built-in discovery node and advertises its stdio
+readiness binding. Domain implementations can call `NodeHost::start_with_adapters`
+to route requests through the validated query/mutate/subscribe methods. When a
+node exposes A2A, MCP, ACP or HTTP, those adapters share its extension instance
+and owner epoch. An HTTP adapter that publishes mDNS discovery owns the listener,
+its advertisement and their cleanup.
 
 ## Identity and lifecycle
 

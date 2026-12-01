@@ -14,7 +14,7 @@ use rpi_mess::{
     client::{self, Client},
     wire::{ListTasks, MemberKind, Read, Send},
 };
-use rpi_node::MdnsDiscoveryProvider;
+use rpi_node_discovery::MdnsDiscoveryProvider;
 use serde::Serialize;
 use serde_json::json;
 use std::{

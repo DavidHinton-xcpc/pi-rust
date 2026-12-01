@@ -5,8 +5,8 @@ use crate::wire::{
 use eventsource_stream::Eventsource;
 use futures_util::{stream, StreamExt};
 use reqwest::{RequestBuilder, Response};
-use rpi_node::{DiscoveryProvider, MdnsDiscoveryProvider, MDNS_SERVICE_TYPE};
 use rpi_node_core::{NodeDiscoveryDocument, NodeTransportKind, DISCOVERY_PATH};
+use rpi_node_discovery::{DiscoveryProvider, MdnsDiscoveryProvider, MDNS_SERVICE_TYPE};
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, HashSet},

@@ -31,8 +31,8 @@ fs2 = "0.4"
 futures-util = "0.3"
 reqwest = { workspace = true, features = ["stream"] }
 rpi-extcore = { path = "../rpi-extcore", version = "0.2.21" }
-rpi-node = { path = "../rpi-node", version = "0.1.1" }
 rpi-node-core = { path = "../rpi-node-core", version = "0.1.1" }
+rpi-node-discovery = { path = "../rpi-node-discovery", version = "0.1.0" }
 rpi-plugin-sdk.workspace = true
 rusqlite = { version = "0.31", features = ["backup", "bundled"] }
 serde.workspace = true

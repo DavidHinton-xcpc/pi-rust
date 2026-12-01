@@ -4,6 +4,8 @@ on:
   pull_request:
     paths:
       - 'packages/rpi-node-core/**'
+      - 'packages/rpi-node-discovery/**'
+      - 'packages/rpi-stdio/**'
       - 'packages/rpi-node/**'
       - 'packages/rpi-mess/**'
       - 'packages/rpi-httpcore/**'
@@ -38,12 +40,14 @@ jobs:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
       - name: Check formatting
-        run: cargo fmt --check -p rpi-node-core -p rpi-node -p rpi-mess -p rpi-httpcore
+        run: cargo fmt --check -p rpi-node-core -p rpi-node-discovery -p rpi-node -p rpi-mess -p rpi-httpcore
       - name: Test node contracts and host
-        run: cargo test --locked -p rpi-node-core -p rpi-node -p rpi-mess
+        run: cargo test --locked -p rpi-node-core -p rpi-node-discovery -p rpi-node -p rpi-mess
+      - name: Check the library-only Node build
+        run: cargo check --locked -p rpi-node --no-default-features
       - name: Test HTTP discovery integration
         run: cargo test --locked -p rpi-httpcore --lib node
       - name: Check all affected packages
-        run: cargo check --locked -p rpi-node-core -p rpi-node -p rpi-mess -p rpi-httpcore
+        run: cargo check --locked -p rpi-node-core -p rpi-node-discovery -p rpi-node -p rpi-mess -p rpi-httpcore
       - name: Strict node Clippy
-        run: cargo clippy --locked -p rpi-node-core -p rpi-node -p rpi-mess -p rpi-httpcore --no-deps -- -D warnings
+        run: cargo clippy --locked -p rpi-node-core -p rpi-node-discovery -p rpi-node -p rpi-mess -p rpi-httpcore --no-deps -- -D warnings

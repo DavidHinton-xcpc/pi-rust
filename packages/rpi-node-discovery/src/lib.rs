@@ -4,7 +4,9 @@
 //! still be fetched through `/.well-known/rpi-node` and authenticated before
 //! any operation is attempted.
 
-use std::{collections::HashSet, time::Duration};
+#![forbid(unsafe_code)]
+
+use std::{collections::HashSet, future::Future, pin::Pin, time::Duration};
 
 use mdns_sd::{ResolvedService, ServiceDaemon, ServiceEvent, ServiceInfo};
 use rpi_node_core::{
@@ -13,7 +15,15 @@ use rpi_node_core::{
 };
 use tokio::sync::Mutex;
 
-use crate::{DiscoveryProvider, NodeFuture};
+type DiscoveryFuture<'a, T> = Pin<Box<dyn Future<Output = Result<T, NodeError>> + Send + 'a>>;
+
+/// A discovery mechanism such as RFC 8615, stdio, mDNS or a registry. The
+/// provider returns normalized observations and never performs authorization.
+pub trait DiscoveryProvider: Send + Sync {
+    fn source(&self) -> DiscoverySource;
+
+    fn discover<'a>(&'a self, target: &'a str) -> DiscoveryFuture<'a, Vec<DiscoveryObservation>>;
+}
 
 /// DNS-SD service type advertised by an HTTP-capable rpi node.
 pub const MDNS_SERVICE_TYPE: &str = "_rpi-node._tcp.local.";
@@ -148,7 +158,7 @@ impl DiscoveryProvider for MdnsDiscoveryProvider {
         DiscoverySource::Mdns
     }
 
-    fn discover<'a>(&'a self, target: &'a str) -> NodeFuture<'a, Vec<DiscoveryObservation>> {
+    fn discover<'a>(&'a self, target: &'a str) -> DiscoveryFuture<'a, Vec<DiscoveryObservation>> {
         Box::pin(async move {
             if !target.is_empty() && target != MDNS_SERVICE_TYPE {
                 return Err(NodeError::new(
