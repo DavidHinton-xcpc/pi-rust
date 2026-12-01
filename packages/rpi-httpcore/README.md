@@ -202,11 +202,13 @@ without calling `on_listen`. The native process owner handles child cleanup.
 
 `serve_until(config, frontend_router, on_listen, stop)` owns a listener and a core
 instance. Web uses it to combine the API with its frontend routes.
-On stop it closes API admission and signals active streams, then gives HTTP
-handlers and connections up to eight seconds to drain. At the deadline it cancels
-and joins any remaining HTTP connection tasks. It still awaits core shutdown,
-including native cleanup and the registry flush. `run(config)` starts the API-only
-service and stops on Ctrl+C.
+The HTTP/1 listener allows up to 30 seconds to read each request's headers,
+including the first request on a newly accepted socket. On stop it closes API
+admission, signals active streams, and closes connections that have yet to
+dispatch a request. It gives active handlers and connections up to eight seconds
+to drain, then cancels and joins any remaining HTTP connection tasks. It still
+awaits core shutdown, including native cleanup and the registry flush.
+`run(config)` starts the API-only service and stops on Ctrl+C.
 
 `node_discovery_router(document)` is the HTTP serialization adapter for a
 validated `rpi-node-core::NodeDiscoveryDocument`. It exposes only
