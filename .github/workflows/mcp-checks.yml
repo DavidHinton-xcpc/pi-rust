@@ -107,9 +107,10 @@ jobs:
         run: cargo check --locked -p rpi-mcp-server --all-targets
       - name: Strict MCP server Clippy
         run: cargo clippy --locked -p rpi-mcp-server --all-targets --no-deps -- -D warnings
-      - name: Verify the MCP server and stdio packages
-        # Stage the workspace dependency alongside the server before release.
-        run: cargo package --locked -p rpi-stdio -p rpi-mcp-server
+      - name: Verify MCP packages with their workspace dependencies
+        # Cargo verifies the archives against one staged registry. Include the
+        # local dependency chain so version bumps can be tested before publish.
+        run: cargo package --locked -p rpi-stdio -p rpi-mcp-core -p rpi-extcore -p rpi-mcp-adapter -p rpi-mcp-server
       - name: Test stdio bridge with real MCP children and a fixture native peer
         run: cargo test --locked -p rpi-extcore --features test-support --test mcp_stdio_bridge
       - name: Test HTTP bridge with loopback MCP and a fixture native peer
@@ -124,10 +125,6 @@ jobs:
         run: cargo clippy --locked -p rpi-mcp-core --all-targets -- -D warnings
       - name: Build the adapter library
         run: cargo build --locked -p rpi-mcp-adapter --lib
-      - name: Verify the standalone core package
-        run: cargo package --locked -p rpi-mcp-core
-      - name: Verify the adapter against the unpublished workspace core
-        run: cargo package --locked -p rpi-mcp-adapter --config 'patch.crates-io.rpi-mcp-core.path="packages/rpi-mcp-core"'
       # Real-native ACP/MCP, session/list, configuration, context usage and tool-name smokes require
       # separately verified native/bridge binaries (plus the isolated test DLL
       # for configuration) and prebuild provenance. This fixture-only job does
