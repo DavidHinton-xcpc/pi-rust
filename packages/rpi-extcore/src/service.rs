@@ -1814,15 +1814,6 @@ pub async fn command(state: &Service, id: String, command: ApiCommand) -> (Reply
     let Some(session) = session else {
         return (ReplyKind::NotFound, json!({"error":"session not found"}));
     };
-    let mut anchor = None;
-    if command.kind == "prompt" {
-        if let Some(message) = command.payload.get("message").and_then(Value::as_str) {
-            match state.note_prompt_anchor(&id, &session, message).await {
-                Ok(named) => anchor = named.map(|anchor| (anchor, message.to_owned())),
-                Err(error) => return (ReplyKind::Internal, json!({"error":error})),
-            }
-        }
-    }
     // A compaction names itself from the summary it produces, so it is scheduled
     // by the settlement watcher rather than here.
     let request_id = protocol::command_id(&command);
@@ -1832,6 +1823,29 @@ pub async fn command(state: &Service, id: String, command: ApiCommand) -> (Reply
     // races after the metadata check. Unrelated lifecycle work must never delay
     // abort/dialog replies, so command admission takes no service-wide mutex.
     let result = session.send(value).await;
+    let accepted_prompt = command
+        .payload
+        .get("message")
+        .and_then(Value::as_str)
+        .filter(|_| {
+            command.kind == "prompt"
+                && result.as_ref().is_ok_and(|response| {
+                    response["success"] == true && response["data"]["accepted"] == true
+                })
+        });
+    let anchor = if let Some(message) = accepted_prompt {
+        match state.note_prompt_anchor(&id, &session, message).await {
+            Ok(anchor) => anchor.map(|anchor| (anchor, message.to_owned())),
+            Err(error) => {
+                // The native acknowledgement remains authoritative even when
+                // the supplemental registry cannot store the fallback title.
+                eprintln!("rpi-extcore: cannot set the prompt title for {id}: {error}");
+                None
+            }
+        }
+    } else {
+        None
+    };
     match result {
         Ok(response) => {
             if let Some((anchor, prompt)) = anchor {

@@ -4,7 +4,10 @@
 use super::super::*;
 use crate::naming::{TitleGenerator, TitleRequest};
 use crate::registry::RegistryEntry;
-use std::sync::Mutex;
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Mutex,
+};
 use tokio::io::{AsyncBufReadExt, BufReader};
 
 /// Records every naming request and answers with one fixed reply.
@@ -155,6 +158,7 @@ struct Fixture {
     titles: Arc<FakeTitles>,
     host: Arc<HostSession>,
     native: Arc<Mutex<Vec<Value>>>,
+    reject_next_prompt: Arc<AtomicBool>,
     responder: tokio::task::JoinHandle<()>,
 }
 
@@ -205,6 +209,8 @@ impl Fixture {
         // memory through the test event channel, exactly like a native peer.
         let native = Arc::new(Mutex::new(Vec::new()));
         let record = native.clone();
+        let reject_next_prompt = Arc::new(AtomicBool::new(false));
+        let reject = reject_next_prompt.clone();
         let responder = tokio::spawn(async move {
             let mut lines = BufReader::new(peer).lines();
             while let Ok(Some(line)) = lines.next_line().await {
@@ -212,6 +218,15 @@ impl Fixture {
                     continue;
                 };
                 record.lock().unwrap().push(request.clone());
+                if request["type"] == "prompt" && reject.swap(false, Ordering::Relaxed) {
+                    let _ = replies.send(json!({
+                        "type":"response",
+                        "id":request["id"],
+                        "success":false,
+                        "error":"fixture rejected the prompt"
+                    }));
+                    continue;
+                }
                 let data = match request["type"].as_str() {
                     Some("prompt") => json!({"accepted": true}),
                     Some("get_message_summaries") => summaries.clone(),
@@ -231,6 +246,7 @@ impl Fixture {
             titles,
             host: session,
             native,
+            reject_next_prompt,
             responder,
         }
     }
@@ -241,14 +257,19 @@ impl Fixture {
         (entry.title.clone(), entry.title_source.clone())
     }
 
-    async fn prompt(&self, message: &str) {
+    async fn send_prompt(&self, message: &str) -> (ReplyKind, Value) {
         let request = ApiCommand {
             kind: "prompt".into(),
             id: None,
             payload: serde_json::Map::from_iter([("message".to_string(), json!(message))]),
         };
-        let (kind, value) = super::command(&self.service, SESSION.into(), request).await;
+        super::command(&self.service, SESSION.into(), request).await
+    }
+
+    async fn prompt(&self, message: &str) {
+        let (kind, value) = self.send_prompt(message).await;
         assert_eq!(kind, ReplyKind::Success, "{value}");
+        assert_eq!(value["success"], true);
         // A real native host streams a correlated execution lifecycle. The
         // fixture must settle it before the next prompt is admitted. The host
         // rewrites the outbound id to its own request id, so use the id present
@@ -303,6 +324,47 @@ impl Fixture {
         drop(self.service);
         std::fs::remove_dir_all(self.root).unwrap();
     }
+}
+
+#[tokio::test]
+async fn a_rejected_prompt_does_not_consume_the_first_naming_anchor() {
+    let fixture = Fixture::new(Some("Accepted title"), true, json!({"messages":[]})).await;
+    fixture.reject_next_prompt.store(true, Ordering::Relaxed);
+    let (kind, response) = fixture.send_prompt("Rejected prompt").await;
+    assert_eq!(kind, ReplyKind::Success);
+    assert_eq!(response["success"], false);
+    let title_after_rejection = fixture.title().await;
+
+    fixture.prompt("Accepted prompt").await;
+    fixture.wait_for_auto_title().await;
+    let requests = fixture.titles.requests();
+    fixture.cleanup().await;
+
+    assert_eq!(requests.len(), 1);
+    assert_eq!(
+        (title_after_rejection, requests[0].prompt.as_str()),
+        ((None, None), "Accepted prompt")
+    );
+}
+
+#[tokio::test]
+async fn a_title_write_failure_preserves_the_native_prompt_acknowledgement() {
+    let fixture = Fixture::new(Some("Unused title"), true, json!({"messages":[]})).await;
+    let path = fixture.service.config.registry.clone();
+    let backup = path.with_extension("backup");
+    std::fs::rename(&path, &backup).unwrap();
+    std::fs::create_dir(&path).unwrap();
+
+    let (kind, response) = fixture.send_prompt("An accepted prompt").await;
+    let title = fixture.title().await;
+
+    std::fs::remove_dir(&path).unwrap();
+    std::fs::rename(backup, &path).unwrap();
+    fixture.cleanup().await;
+
+    assert_eq!(kind, ReplyKind::Success, "{response}");
+    assert_eq!(response["success"], true);
+    assert_eq!(title, (None, None));
 }
 
 #[tokio::test]

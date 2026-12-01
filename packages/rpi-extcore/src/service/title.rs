@@ -36,8 +36,7 @@ impl Drop for TitleFlight {
 
 impl Service {
     /// Persist a placeholder title for a naming anchor and report whether the
-    /// anchor applies. Called while the command is still being admitted, before
-    /// the prompt is sent, so the material it names from is the prompt itself.
+    /// anchor applies. Called after the native host acknowledges acceptance.
     pub(crate) async fn note_prompt_anchor(
         &self,
         id: &str,
@@ -62,8 +61,6 @@ impl Service {
         next.title = Some(title.clone());
         next.title_source = Some(TITLE_SOURCE_PROMPT.into());
         next.updated_at = session.snapshot().await.updated_at;
-        // Persist before accepting a prompt. An I/O failure must not return a
-        // failed request after the provider has already begun spending tokens.
         registry.upsert(next)?;
         drop(registry);
         session.set_title_if_empty(&title).await;
