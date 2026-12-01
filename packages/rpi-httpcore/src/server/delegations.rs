@@ -4,7 +4,10 @@ use super::{
     response::{strict_json, typed_reply},
     AppState, HttpReply,
 };
-use crate::security::{self, RequestAuthorization};
+use crate::{
+    access::AuthLease,
+    security::{self, RequestAuthorization},
+};
 use axum::{
     extract::{rejection::JsonRejection, Extension, Json, Path, Query, State},
     response::{sse::Event, IntoResponse, Sse},
@@ -64,7 +67,7 @@ fn event(item: &DelegationStreamItem) -> serde_json::Result<Event> {
 async fn events(
     State(state): State<AppState>,
     Path((id, child)): Path<(String, String)>,
-    headers: axum::http::HeaderMap,
+    lease: Option<Extension<AuthLease>>,
     Query(query): Query<StreamQuery>,
 ) -> axum::response::Response {
     let subscription = match delegations::subscribe(
@@ -97,7 +100,7 @@ async fn events(
     });
     let mut shutdown = state.shutdown;
     Sse::new(
-        authorized_events(updates, state.security, headers).take_until(async move {
+        authorized_events(updates, &state.security, lease).take_until(async move {
             if !*shutdown.borrow_and_update() {
                 let _ = shutdown.changed().await;
             }

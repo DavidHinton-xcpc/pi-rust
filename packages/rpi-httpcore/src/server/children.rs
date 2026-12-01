@@ -3,8 +3,9 @@ use super::{
     response::{strict_json, typed_reply},
     AppState, HttpReply,
 };
+use crate::access::AuthLease;
 use axum::{
-    extract::{rejection::JsonRejection, Json, Path, Query, State},
+    extract::{rejection::JsonRejection, Extension, Json, Path, Query, State},
     response::{sse::Event, IntoResponse, Sse},
 };
 use futures_util::{stream, StreamExt};
@@ -73,7 +74,7 @@ pub(super) struct ChildEventQuery {}
 pub(super) async fn child_events(
     State(state): State<AppState>,
     Path(id): Path<String>,
-    headers: axum::http::HeaderMap,
+    lease: Option<Extension<AuthLease>>,
     Query(_query): Query<ChildEventQuery>,
 ) -> axum::response::Response {
     let query = ChildSnapshotQuery {
@@ -117,8 +118,8 @@ pub(super) async fn child_events(
     Sse::new(
         authorized_events(
             stream::once(async move { Ok(initial) }).chain(updates),
-            state.security,
-            headers,
+            &state.security,
+            lease,
         )
         .take_until(async move {
             if !*shutdown.borrow_and_update() {

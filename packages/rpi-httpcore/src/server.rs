@@ -712,8 +712,8 @@ done
                 false,
                 tokio::sync::watch::channel(false).1,
             ),
-            security,
-            axum::http::HeaderMap::new(),
+            &security,
+            None,
         );
         futures_util::pin_mut!(stream);
         assert!(stream.next().await.is_some());
@@ -735,6 +735,7 @@ done
             axum::http::header::COOKIE,
             format!("rpi_web_session={token}").parse().unwrap(),
         );
+        let lease = security.lease_for(&headers).await.unwrap();
         let (sender, receiver) = broadcast::channel(8);
         let stream = authorized_events(
             event_stream(
@@ -746,8 +747,8 @@ done
                 false,
                 tokio::sync::watch::channel(false).1,
             ),
-            security.clone(),
-            headers.clone(),
+            &security,
+            Some(axum::extract::Extension(lease)),
         );
         futures_util::pin_mut!(stream);
         assert!(stream.next().await.is_some());

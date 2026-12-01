@@ -1,14 +1,14 @@
 use super::AppState;
-use crate::security::Security;
+use crate::{access::AuthLease, security::Security, transport::authorized_stream};
 use axum::{
-    extract::{Json, Path, Query, State},
+    extract::{Extension, Json, Path, Query, State},
     http::StatusCode,
     response::{sse::Event, IntoResponse, Sse},
 };
 use futures_util::{future::Either, stream, Stream, StreamExt};
 use rpi_extcore::{events::StreamItem, host::BufferedEvent};
 use serde_json::{json, Value};
-use std::{convert::Infallible, future::Future, pin::Pin, sync::Arc};
+use std::convert::Infallible;
 use tokio::sync::{broadcast, watch};
 
 #[derive(Debug, serde::Deserialize)]
@@ -22,6 +22,7 @@ pub(super) async fn events(
     State(state): State<AppState>,
     Path(id): Path<String>,
     headers: axum::http::HeaderMap,
+    lease: Option<Extension<AuthLease>>,
     Query(query): Query<EventQuery>,
 ) -> axum::response::Response {
     let after = headers
@@ -70,8 +71,8 @@ pub(super) async fn events(
                 subscription.terminal,
                 subscription.closing,
             ),
-            state.security,
-            headers,
+            &state.security,
+            lease,
         )
         .take_until(async move {
             if !*shutdown.borrow_and_update() {
@@ -135,42 +136,18 @@ fn resync_frame(dropped: Option<u64>, terminal: bool) -> Event {
 // also stop after another tab logs out, sharing is revoked or the lease expires.
 pub(super) fn authorized_events(
     events: impl Stream<Item = Result<Event, Infallible>> + Send + 'static,
-    security: Arc<Security>,
-    headers: axum::http::HeaderMap,
+    security: &Security,
+    lease: Option<Extension<AuthLease>>,
 ) -> impl Stream<Item = Result<Event, Infallible>> {
-    let security_for_wait = security.clone();
-    let headers_for_wait = headers.clone();
-    let invalidation: Pin<Box<dyn Future<Output = ()> + Send>> = Box::pin(async move {
-        if !security_for_wait.enabled() {
-            std::future::pending::<()>().await;
-        }
-        if let Some(lease) = security_for_wait.lease_for(&headers_for_wait).await {
-            security_for_wait
-                .access_state()
-                .wait_invalidated(&lease)
-                .await;
-        }
-    });
-    stream::unfold(
-        (Box::pin(events), invalidation),
-        move |(mut events, mut invalidation)| {
-            let security = security.clone();
-            let headers = headers.clone();
-            async move {
-                tokio::select! {
-                    biased;
-                    _ = &mut invalidation => None,
-                    event = events.next() => {
-                        let event = event?;
-                        if !security.authorized(&headers).await {
-                            return None;
-                        }
-                        Some((event, (events, invalidation)))
-                    }
-                }
-            }
-        },
-    )
+    match (security.enabled(), lease) {
+        (false, _) => Either::Left(events),
+        (true, Some(Extension(lease))) => Either::Right(Either::Left(authorized_stream(
+            events,
+            security.access_state(),
+            lease,
+        ))),
+        (true, None) => Either::Right(Either::Right(stream::empty())),
+    }
 }
 
 pub(super) fn to_sse(mut event: BufferedEvent) -> Event {

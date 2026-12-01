@@ -24,21 +24,18 @@ where
             .await;
     });
     stream::unfold(
-        (Box::pin(events), invalidation),
-        move |(mut events, mut invalidation)| {
-            let access = access.clone();
-            let lease = lease.clone();
-            async move {
-                tokio::select! {
-                    biased;
-                    _ = &mut invalidation => None,
-                    item = events.next() => {
-                        let item = item?;
-                        if !access.while_authorized(&lease).await {
-                            return None;
-                        }
-                        Some((item, (events, invalidation)))
-                    }
+        (Box::pin(events), invalidation, access, lease),
+        |(mut events, mut invalidation, access, lease)| async move {
+            tokio::select! {
+                biased;
+                _ = &mut invalidation => None,
+                // Both checks use the same access state. Keep polling
+                // invalidation while the per-event authorization can wait.
+                item = async {
+                    let item = events.next().await?;
+                    access.while_authorized(&lease).await.then_some(item)
+                } => {
+                    Some((item?, (events, invalidation, access, lease)))
                 }
             }
         },
@@ -50,6 +47,48 @@ mod tests {
     use super::*;
     use futures_util::StreamExt;
     use std::time::Duration;
+    use tokio::task::{consume_budget, coop::has_budget_remaining};
+
+    #[tokio::test]
+    async fn stream_delivers_an_event_when_invalidation_yields_with_a_lock() {
+        let access = AccessState::new(true, 4);
+        let lease = access
+            .issue(
+                crate::access::PrincipalId::new("stream").unwrap(),
+                Duration::from_secs(60),
+            )
+            .await
+            .unwrap();
+        let poll_budget = tokio::spawn(async {
+            let mut used = 0;
+            while has_budget_remaining() {
+                consume_budget().await;
+                used += 1;
+            }
+            used
+        })
+        .await
+        .unwrap();
+
+        let mut reader = tokio::spawn(async move {
+            let stream = authorized_stream(stream::iter([Ok::<u8, ()>(42)]), access, lease);
+            futures_util::pin_mut!(stream);
+            // Leave one budget unit so invalidation takes the first access
+            // lock, then yields before it can take the second and release both.
+            for _ in 1..poll_budget {
+                consume_budget().await;
+            }
+            stream.next().await
+        });
+        let result = tokio::time::timeout(Duration::from_secs(1), &mut reader).await;
+        reader.abort();
+        assert_eq!(
+            result
+                .expect("authorization stalled the event stream")
+                .unwrap(),
+            Some(Ok(42))
+        );
+    }
 
     #[tokio::test]
     async fn revoked_lease_stops_a_protocol_owned_stream() {
