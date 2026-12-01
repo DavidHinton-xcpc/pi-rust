@@ -797,34 +797,32 @@ mod tests {
     }
 
     #[cfg(unix)]
+    fn link_update_cli(path: &std::path::Path) {
+        // Another test can spawn a child while a fixture is being written. Use
+        // a checked-in executable so the inode is never open for write.
+        let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("src/test_fixtures/update-cli.sh");
+        std::os::unix::fs::symlink(fixture, path).unwrap();
+    }
+
+    #[cfg(unix)]
     #[tokio::test]
     async fn a_binary_without_the_updates_subcommand_is_detected_before_it_runs() {
-        use std::os::unix::fs::PermissionsExt;
         let root =
             std::env::temp_dir().join(format!("rpi-probe-{}", uuid::Uuid::new_v4().simple()));
         std::fs::create_dir_all(&root).unwrap();
-        let write = |name: &str, body: &str| {
-            let path = root.join(name);
-            std::fs::write(&path, body).unwrap();
-            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
-            path
-        };
         // 0.31.0 lists `update` but not `updates`; passing `updates check` to it
         // reaches the prompt path and spends a model turn.
-        let old = write(
-            "rpi-old",
-            "#!/bin/sh\nprintf 'Subcommands:\\n  update  Update the rpi CLI\\n'\n",
-        );
+        let old = root.join("rpi-old");
+        link_update_cli(&old);
         let old_state = state_with(old.clone());
         assert!(!super::inventory_supported(&old_state).await.unwrap());
         std::fs::remove_file(old).unwrap();
         // A successful help probe can be reused.
         assert!(!super::inventory_supported(&old_state).await.unwrap());
 
-        let new = write(
-            "rpi-new",
-            "#!/bin/sh\nprintf 'Subcommands:\\n  updates check --json  Report update state\\n'\n",
-        );
+        let new = root.join("rpi-new");
+        link_update_cli(&new);
         assert!(super::inventory_supported(&state_with(new)).await.unwrap());
         std::fs::remove_dir_all(&root).unwrap();
     }
@@ -858,34 +856,25 @@ mod tests {
     #[tokio::test]
     async fn an_update_check_recovers_after_help_probe_failures() {
         use axum::extract::{Query, State};
-        use std::os::unix::fs::PermissionsExt;
 
         let root = std::env::temp_dir().join(format!("rpi-probe-retry-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir(&root).unwrap();
-        let cli = root.join("rpi");
-        let calls = root.join("rpi.calls");
+        let cli = root.join("rpi-recover");
+        let calls = cli.with_extension("calls");
         let state = state_with(cli.clone());
-        let check = || super::check(State(state.clone()), Query(super::CheckQuery { force: true }));
+        let check = || {
+            super::check(
+                State(state.clone()),
+                Query(super::CheckQuery { force: true }),
+            )
+        };
 
         let missing = check().await.0;
 
-        std::fs::write(
-            &cli,
-            r#"#!/bin/sh
-if [ "$1" = --help ]; then
-    printf 'Subcommands:\n  updates check --json  Report update state\n'
-    if [ ! -f "$0.ready" ]; then exit 3; fi
-    exit 0
-fi
-printf 'inventory\n' >> "$0.calls"
-printf '%s\n' '{"host":{"name":"rpi","latest":"recovered"},"extensions":[]}'
-"#,
-        )
-        .unwrap();
-        std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755)).unwrap();
+        link_update_cli(&cli);
         let failed = check().await.0;
         let ran_before_ready = calls.exists();
-        std::fs::write(root.join("rpi.ready"), "").unwrap();
+        std::fs::write(cli.with_extension("ready"), "").unwrap();
         let recovered = check().await.0;
         std::fs::remove_dir_all(root).unwrap();
 
@@ -911,22 +900,12 @@ printf '%s\n' '{"host":{"name":"rpi","latest":"recovered"},"extensions":[]}'
     #[tokio::test]
     async fn forced_checks_refresh_and_coalesce_while_queued() {
         use std::future::Future;
-        use std::os::unix::fs::PermissionsExt;
 
         let root = std::env::temp_dir().join(format!("rpi-refresh-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir(&root).unwrap();
-        let cli = root.join("rpi");
-        let calls = root.join("rpi.calls");
-        std::fs::write(
-            &cli,
-            r#"#!/bin/sh
-test "$1" = updates && test "$2" = refresh && test "$3" = --json || exit 1
-printf 'refresh\n' >> "$0.calls"
-printf '%s\n' '{"host":{"name":"rpi","latest":"fresh"},"extensions":[]}'
-"#,
-        )
-        .unwrap();
-        std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let cli = root.join("rpi-refresh");
+        let calls = cli.with_extension("calls");
+        link_update_cli(&cli);
         let state = state_with(cli);
         *state.inventory_support.lock().unwrap() = Some(true);
         super::remember_inventory(
@@ -970,29 +949,13 @@ printf '%s\n' '{"host":{"name":"rpi","latest":"fresh"},"extensions":[]}'
     #[tokio::test]
     async fn dropping_the_request_does_not_release_a_running_refresh() {
         use std::future::Future;
-        use std::os::unix::fs::PermissionsExt;
 
         let root = std::env::temp_dir().join(format!("rpi-refresh-drop-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir(&root).unwrap();
-        let cli = root.join("rpi");
-        let calls = root.join("rpi.calls");
-        let release = root.join("rpi.release");
-        std::fs::write(
-            &cli,
-            r#"#!/bin/sh
-test "$1" = updates && test "$2" = refresh || exit 1
-printf 'refresh\n' >> "$0.calls"
-attempts=0
-while ! test -e "$0.release"; do
-    attempts=$((attempts + 1))
-    test "$attempts" -lt 300 || exit 1
-    sleep .01
-done
-printf '%s\n' '{"host":{"latest":"fresh"},"extensions":[]}'
-"#,
-        )
-        .unwrap();
-        std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let cli = root.join("rpi-retained");
+        let calls = cli.with_extension("calls");
+        let release = cli.with_extension("release");
+        link_update_cli(&cli);
         let state = state_with(cli);
         *state.inventory_support.lock().unwrap() = Some(true);
         let check = || {
@@ -1036,34 +999,13 @@ printf '%s\n' '{"host":{"latest":"fresh"},"extensions":[]}'
     #[tokio::test]
     async fn a_check_after_proxy_save_does_not_share_the_older_refresh() {
         use std::future::Future;
-        use std::os::unix::fs::PermissionsExt;
 
         let root = std::env::temp_dir().join(format!("rpi-proxy-refresh-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir(&root).unwrap();
-        let cli = root.join("rpi");
-        let started = root.join("rpi.started");
-        let release = root.join("rpi.release");
-        std::fs::write(
-            &cli,
-            r#"#!/bin/sh
-test "$1" = updates && test "$2" = refresh || exit 1
-if ! test -e "$0.started"; then
-    touch "$0.started"
-    attempts=0
-    while ! test -e "$0.release"; do
-        attempts=$((attempts + 1))
-        test "$attempts" -lt 300 || exit 1
-        sleep .01
-    done
-    version=first
-else
-    version=second
-fi
-printf '{"host":{"latest":"%s"},"extensions":[]}\n' "$version"
-"#,
-        )
-        .unwrap();
-        std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let cli = root.join("rpi-proxy");
+        let started = cli.with_extension("started");
+        let release = cli.with_extension("release");
+        link_update_cli(&cli);
         let state = state_with(cli);
         *state.inventory_support.lock().unwrap() = Some(true);
         let save = |proxy: &str| {
