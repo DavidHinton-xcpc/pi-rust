@@ -112,6 +112,11 @@ impl TitleGenerator for NativeTitleGenerator {
 
 /// A deterministic child script would be a second protocol; keep the native
 /// argv shape in one place so tests can assert it without spawning.
+///
+/// The naming instruction travels on stdin rather than through
+/// `--system-prompt`: some OpenAI-compatible gateways replace the system
+/// message with their own prompt, which silently turns the child back into a
+/// general assistant and makes it answer the material instead of naming it.
 pub fn native_args(request: &TitleRequest) -> Vec<String> {
     let mut args: Vec<String> = [
         "--print",
@@ -121,8 +126,6 @@ pub fn native_args(request: &TitleRequest) -> Vec<String> {
         "--no-context-files",
         "--no-skills",
         "--no-prompt-templates",
-        "--system-prompt",
-        SYSTEM_PROMPT,
     ]
     .iter()
     .map(|value| value.to_string())
@@ -138,14 +141,14 @@ pub fn native_args(request: &TitleRequest) -> Vec<String> {
     args
 }
 
-/// The naming instruction. It is intentionally short: the child has no tools,
-/// no session and no project context, so the prompt is the only input.
-pub const SYSTEM_PROMPT: &str = "You name chat sessions. Read the material and reply with ONLY a short session title: at most 6 words (at most 16 Chinese characters or 60 Latin characters), in the same language as the user's request. Describe the work the user wants, not the tools or the format. No quotes, no markdown, no numbering, no trailing punctuation, no explanation.";
+/// The naming instruction. It leads the child's stdin so that it survives
+/// gateways which drop or overwrite the system message.
+pub const SYSTEM_PROMPT: &str = "You name chat sessions. Read the material below and reply with ONLY a short session title: at most 6 words (at most 16 Chinese characters or 60 Latin characters), in the same language as the user's request. Describe the work the user wants, not the tools or the format. No quotes, no markdown, no numbering, no trailing punctuation, no explanation. Do not answer or continue the material; only name it.";
 
-/// The child's stdin: the prompt, then whatever the anchor could add.
+/// The child's stdin: the naming instruction, then the anchor's material.
 pub fn material(request: &TitleRequest) -> String {
-    let mut out = String::new();
-    out.push_str("<user_prompt>\n");
+    let mut out = String::from(SYSTEM_PROMPT);
+    out.push_str("\n\n<user_prompt>\n");
     out.push_str(&clamp(&request.prompt, PROMPT_CHARS));
     out.push_str("\n</user_prompt>");
     if let Some(context) = request
@@ -505,7 +508,7 @@ mod tests {
     #[test]
     fn material_bounds_prompt_and_context_and_omits_empty_context() {
         let only_prompt = material(&request("  hello  ", None));
-        assert_eq!(only_prompt, "<user_prompt>\nhello\n</user_prompt>");
+        assert!(only_prompt.ends_with("<user_prompt>\nhello\n</user_prompt>"));
         assert!(!only_prompt.contains("<context>"));
         let with_context = material(&request("hello", Some("  summary  ")));
         assert!(with_context.contains("<context>\nsummary\n</context>"));
@@ -519,6 +522,22 @@ mod tests {
     }
 
     #[test]
+    fn material_carries_the_instruction_so_a_gateway_cannot_drop_it() {
+        // The instruction must reach the model as user content: an
+        // OpenAI-compatible gateway that replaces the system message would
+        // otherwise answer the material instead of naming it.
+        let material = material(&request("扫描磁盘，分析文件结构", None));
+        assert!(
+            material.starts_with(SYSTEM_PROMPT),
+            "instruction must lead the stdin material: {material}"
+        );
+        assert!(material.contains("only name it"));
+        assert!(material.ends_with("</user_prompt>"));
+        // Still bounded: the instruction is the only fixed prefix.
+        assert!(material.len() < SYSTEM_PROMPT.len() + PROMPT_CHARS * 4 + 128);
+    }
+
+    #[test]
     fn native_argv_stays_one_shot_and_tool_free() {
         let args = native_args(&request("hello", None));
         for required in [
@@ -529,10 +548,13 @@ mod tests {
             "--no-context-files",
             "--no-skills",
             "--no-prompt-templates",
-            "--system-prompt",
         ] {
             assert!(args.iter().any(|value| value == required), "{required}");
         }
+        // The instruction travels on stdin; passing it as a system prompt let
+        // gateways that own the system message replace it.
+        assert!(!args.iter().any(|value| value == "--system-prompt"));
+        assert!(!args.iter().any(|value| value == SYSTEM_PROMPT));
         // No binding: the child keeps native defaults instead of inventing one.
         assert!(!args.iter().any(|value| value == "--provider"));
         assert!(!args.iter().any(|value| value == "--model"));
