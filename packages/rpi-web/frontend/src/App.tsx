@@ -3390,8 +3390,9 @@ export default function App() {
       setStatus("error");
       setLoadingSession(false);
       setConnectionFailed(true);
-      if (reportedConnectionErrors.current.has(message)) return;
-      reportedConnectionErrors.current.add(message);
+      const identity = JSON.stringify([sessionId, message]);
+      if (reportedConnectionErrors.current.has(identity)) return;
+      reportedConnectionErrors.current.add(identity);
       // Only a digest is persisted; the text itself stays in memory.
       if (!rememberConnectionError(sessionId, message)) return;
       setConnectionError(message);

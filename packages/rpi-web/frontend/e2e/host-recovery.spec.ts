@@ -444,3 +444,47 @@ test("each connection error is shown once across retries, recovery, and reload",
   await expect(detail).toHaveCount(0);
   await expect(retry).toBeVisible();
 });
+
+test("each session shows the same connection error once in an open page", async ({
+  page,
+}) => {
+  const B = "reaped-b";
+  const sessionFields = {
+    createdAt: 1_800_000_000_000,
+    updatedAt: 1_800_000_000_100,
+    lastSeq: 0,
+    error: null,
+    latestSettlement: null,
+    pinned: false,
+    archived: false,
+    projectId: "reaped-project",
+    status: "offline",
+  };
+  await page.route("**/api/v1/sessions", (route) =>
+    route.fulfill({
+      json: {
+        sessions: [
+          { ...sessionFields, sessionId: A, title: "First fixture session" },
+          { ...sessionFields, sessionId: B, title: "Second fixture session" },
+        ],
+      },
+    }),
+  );
+
+  const failed: string[] = [];
+  for (const id of [A, B]) {
+    await page.route(`**/api/v1/sessions/${id}/open`, (route) => {
+      failed.push(id);
+      return route.fulfill({ status: 400, json: { error: missingProject } });
+    });
+    await page.route(`**/api/v1/sessions/${id}`, (route) =>
+      route.fulfill({ json: { status: "offline" } }),
+    );
+  }
+  await page.goto(`/?session=${A}`);
+  const detail = page.locator(".error-banner").getByRole("alert");
+  await expect(detail).toHaveText(missingProject);
+  await page.getByText("Second fixture session", { exact: true }).first().click();
+  await expect.poll(() => failed).toEqual([A, B]);
+  await expect(detail).toHaveText(missingProject);
+});
