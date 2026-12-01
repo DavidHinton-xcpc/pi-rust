@@ -4002,6 +4002,7 @@ details[open] > summary:before {
 .slash-item {
   display: flex;
   align-items: baseline;
+  justify-content: flex-start;
   gap: 10px;
   padding: 7px 10px;
   border: none;
@@ -4030,8 +4031,8 @@ details[open] > summary:before {
   font-size: 11px;
 }
 
-/* Mobile: rows wrap instead of squeezing onto one line, and the palette
-   scrolls with a bounded height instead of pushing the composer off-screen. */
+/* On narrow screens, stack each command and its hint in a single column.
+   The menu scrolls inside the space above the composer. */
 @media (max-width: 767px) {
   .composer-area {
     --composer-pad-x: 14px;
@@ -4046,19 +4047,13 @@ details[open] > summary:before {
     overscroll-behavior: contain;
   }
   .slash-item {
-    flex-wrap: wrap;
-    gap: 3px 8px;
-    min-width: 0;
-    padding: 8px 10px;
-  }
-  .slash-item code {
-    flex: 0 1 auto;
-    min-width: 0;
-    overflow-wrap: anywhere;
-  }
-  .slash-item .muted {
-    flex: 1 1 100%;
-    min-width: 0;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    align-content: center;
+    gap: 2px;
+    min-height: 44px;
+    padding: 5px 10px;
+    line-height: 1.3;
     overflow-wrap: anywhere;
   }
   .slash-item:active:not(:disabled) {

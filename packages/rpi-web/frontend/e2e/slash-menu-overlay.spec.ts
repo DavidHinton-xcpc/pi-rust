@@ -166,6 +166,27 @@ test("slash menu floats opaquely above mobile conversation text", async ({
   expect(geometry.probes.every(Boolean)).toBe(true);
   expect(geometry.sameLeft).toBe(true);
   expect(geometry.sameRight).toBe(true);
+
+  const rows = await menu.locator(".slash-item").evaluateAll((items) =>
+    items.map((item) => {
+      const row = item.getBoundingClientRect();
+      const command = item.querySelector("code")!.getBoundingClientRect();
+      const hint = item.querySelector(".muted")!.getBoundingClientRect();
+      return {
+        commandInset: command.left - row.left,
+        hintInset: hint.left - row.left,
+        hintBelowCommand: hint.top >= command.bottom,
+        height: row.height,
+      };
+    }),
+  );
+  expect(rows.length).toBeGreaterThan(1);
+  for (const row of rows) {
+    expect(row.commandInset).toBeCloseTo(rows[0].hintInset, 0);
+    expect(row.hintInset).toBeCloseTo(rows[0].hintInset, 0);
+    expect(row.hintBelowCommand).toBe(true);
+    expect(row.height).toBeGreaterThanOrEqual(44);
+  }
 });
 
 // The form's side padding changes per breakpoint and per stylesheet, so pin the
@@ -255,10 +276,14 @@ for (const keyboardMode of [
           const toolbarRect = document
             .querySelector(".toolbar")!
             .getBoundingClientRect();
-          return menuRect.top - toolbarRect.bottom;
+          const visibleTop = Math.max(
+            toolbarRect.bottom - 10,
+            window.visualViewport!.offsetTop - 40,
+          );
+          return menuRect.top - visibleTop;
         });
       })
-      .toBeGreaterThanOrEqual(-10);
+      .toBeGreaterThanOrEqual(0);
 
     const geometry = await page.evaluate(() => {
       const menuRect = document
