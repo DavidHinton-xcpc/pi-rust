@@ -78,7 +78,7 @@ impl ClientSource {
         ) {
             (Some(id), Some(secret)) => Ok(OAuthClient { id, secret }),
             _ => Err(format!(
-                "Antigravity OAuth is not configured: set {CLIENT_ID_ENV} and {CLIENT_SECRET_ENV} when building rpi-providers, or export both in the runtime environment."
+                "Antigravity OAuth is not configured: set {CLIENT_ID_ENV} and {CLIENT_SECRET_ENV} when building rpi-provider, or export both in the runtime environment."
             )),
         }
     }

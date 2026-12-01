@@ -13,7 +13,7 @@ use std::sync::{Arc, OnceLock};
 pub(crate) const PROVIDER_ID: &str = "opencode-go";
 const BASE_URL: &str = "https://opencode.ai/inference/go/openai/v1";
 const SESSION_HEADER: &str = "x-opencode-session";
-const USER_AGENT: &str = concat!("rpi-providers/", env!("CARGO_PKG_VERSION"));
+const USER_AGENT: &str = concat!(env!("CARGO_PKG_NAME"), "/", env!("CARGO_PKG_VERSION"));
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]

@@ -14,7 +14,7 @@ use rpi_ai::{
     AssistantMessageEvent, Content, Context, Message, Model, Provider, SimpleStreamOptions,
     StopReason, UserMessage,
 };
-use rpi_providers::antigravity::{models, PROVIDER_ID};
+use rpi_provider::antigravity::{models, PROVIDER_ID};
 use serde_json::{json, Value};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
@@ -30,7 +30,7 @@ const RETIRED_MESSAGE: &str = "This Antigravity model is no longer offered. Choo
 
 fn library_path() -> PathBuf {
     let filename = format!(
-        "{}rpi_providers{}",
+        "{}rpi_provider{}",
         std::env::consts::DLL_PREFIX,
         std::env::consts::DLL_SUFFIX
     );
@@ -44,7 +44,7 @@ fn library_path() -> PathBuf {
             ]
         })
         .find(|path| path.is_file())
-        .expect("first cargo build -p rpi-providers")
+        .expect("first cargo build -p rpi-provider")
 }
 
 fn load() -> (rpi_extensions::ExtensionSession, Vec<Arc<dyn Provider>>) {

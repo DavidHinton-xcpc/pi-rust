@@ -2,6 +2,20 @@
 
 ## [Unreleased]
 
+## [0.1.14]
+
+### Changed
+
+- Rename the installation package to `rpi-provider`. Existing provider IDs and credentials carry over.
+
+### Added
+
+- Browser sign-in for OpenAI and OpenRouter, plus the OpenCode Go provider with 33 chat models and Console device authorization.
+
+### Fixed
+
+- Explain which OpenAI login uses each callback address and how to paste the complete redirect if the browser cannot open it.
+
 ## [0.1.13](https://github.com/pi-rust/rpi-extension/compare/rpi-providers-v0.1.12...rpi-providers-v0.1.13) - 2026-11-29
 
 ### Fixed

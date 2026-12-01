@@ -11,7 +11,7 @@ use tokio::{
 
 fn load() -> (rpi_extensions::ExtensionSession, Vec<Arc<dyn Provider>>) {
     let filename = format!(
-        "{}rpi_providers{}",
+        "{}rpi_provider{}",
         std::env::consts::DLL_PREFIX,
         std::env::consts::DLL_SUFFIX
     );
@@ -25,7 +25,7 @@ fn load() -> (rpi_extensions::ExtensionSession, Vec<Arc<dyn Provider>>) {
             ]
         })
         .find(|path| path.is_file())
-        .expect("first cargo build -p rpi-providers");
+        .expect("first cargo build -p rpi-provider");
     let session = rpi_extensions::load_session_mixed(
         &[],
         &[library],
@@ -195,7 +195,7 @@ async fn simultaneous_requests_use_each_providers_own_factory_and_credentials() 
             }
             if id == "opencode-go" {
                 assert!(headers.contains("x-opencode-session: bundle-session"));
-                assert!(headers.contains("user-agent: rpi-providers/"));
+                assert!(headers.contains("user-agent: rpi-provider/"));
                 assert_eq!(body["max_tokens"], 128);
                 assert!(body.get("store").is_none());
             } else {
@@ -213,7 +213,7 @@ async fn simultaneous_requests_use_each_providers_own_factory_and_credentials() 
     for provider in providers.into_iter().filter(|provider| {
         !matches!(
             provider.id(),
-            rpi_providers::antigravity::PROVIDER_ID | rpi_providers::codex::PROVIDER_ID
+            rpi_provider::antigravity::PROVIDER_ID | rpi_provider::codex::PROVIDER_ID
         )
     }) {
         let mut model = provider.models()[0].clone();

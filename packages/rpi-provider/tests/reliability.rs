@@ -14,7 +14,7 @@ use tokio::{
 
 fn library_path() -> PathBuf {
     let filename = format!(
-        "{}rpi_providers{}",
+        "{}rpi_provider{}",
         std::env::consts::DLL_PREFIX,
         std::env::consts::DLL_SUFFIX
     );
@@ -28,7 +28,7 @@ fn library_path() -> PathBuf {
             ]
         })
         .find(|path| path.is_file())
-        .expect("first cargo build -p rpi-providers")
+        .expect("first cargo build -p rpi-provider")
 }
 
 fn providers() -> (rpi_extensions::ExtensionSession, Vec<Arc<dyn Provider>>) {
@@ -54,8 +54,8 @@ fn chat_providers() -> (rpi_extensions::ExtensionSession, Vec<Arc<dyn Provider>>
     let chat = providers
         .into_iter()
         .filter(|provider| {
-            provider.id() != rpi_providers::antigravity::PROVIDER_ID
-                && provider.id() != rpi_providers::codex::PROVIDER_ID
+            provider.id() != rpi_provider::antigravity::PROVIDER_ID
+                && provider.id() != rpi_provider::codex::PROVIDER_ID
         })
         .collect();
     (session, chat)
@@ -188,7 +188,7 @@ async fn read_request_with_headers(socket: &mut TcpStream) -> (Value, String) {
 
 #[tokio::test]
 async fn proxy_header_overrides_do_not_send_duplicate_credentials_or_routing_headers() {
-    use rpi_providers::proxy::{ProxyConfig, ProxyProvider};
+    use rpi_provider::proxy::{ProxyConfig, ProxyProvider};
     for request_override in [false, true] {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
@@ -462,12 +462,12 @@ async fn every_loaded_provider_reports_invalid_transport_configuration() {
 #[tokio::test]
 async fn native_provider_constructors_report_transport_errors_without_panicking() {
     let native: Vec<Arc<dyn Provider>> = vec![
-        Arc::new(rpi_providers::deepseek::DeepSeekProvider::new(None)),
-        Arc::new(rpi_providers::openrouter::OpenRouterProvider::new(None)),
-        Arc::new(rpi_providers::proxy::ProxyProvider::new(
-            rpi_providers::proxy::ProxyConfig::new("http://127.0.0.1:9/v1"),
+        Arc::new(rpi_provider::deepseek::DeepSeekProvider::new(None)),
+        Arc::new(rpi_provider::openrouter::OpenRouterProvider::new(None)),
+        Arc::new(rpi_provider::proxy::ProxyProvider::new(
+            rpi_provider::proxy::ProxyConfig::new("http://127.0.0.1:9/v1"),
         )),
-        Arc::new(rpi_providers::llama_cpp::LlamaCppProvider::with_defaults()),
+        Arc::new(rpi_provider::llama_cpp::LlamaCppProvider::with_defaults()),
     ];
     for provider in native {
         let model = Model::new(
@@ -803,7 +803,7 @@ async fn deepseek_disables_thinking_for_custom_non_reasoning_models() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn proxy_config_timeout_is_a_fallback_and_request_options_take_precedence() {
-    use rpi_providers::proxy::{ProxyConfig, ProxyProvider};
+    use rpi_provider::proxy::{ProxyConfig, ProxyProvider};
     let mut fixture = Fixture::new(vec![(Duration::ZERO, frame("partial", false))], false).await;
     let provider =
         ProxyProvider::new(ProxyConfig::new(&fixture.url).with_timeout(Duration::from_millis(50)));

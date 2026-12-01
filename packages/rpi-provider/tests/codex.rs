@@ -12,7 +12,7 @@ use rpi_ai::{
     AssistantMessageEvent, Content, Context, Message, Model, Provider, SimpleStreamOptions,
     StopReason, UserMessage,
 };
-use rpi_providers::codex::{models, PROVIDER_ID};
+use rpi_provider::codex::{models, PROVIDER_ID};
 use serde_json::{json, Value};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
@@ -25,7 +25,7 @@ const STREAM_PATH: &str = "/codex/responses";
 
 fn library_path() -> PathBuf {
     let filename = format!(
-        "{}rpi_providers{}",
+        "{}rpi_provider{}",
         std::env::consts::DLL_PREFIX,
         std::env::consts::DLL_SUFFIX
     );
@@ -39,7 +39,7 @@ fn library_path() -> PathBuf {
             ]
         })
         .find(|path| path.is_file())
-        .expect("first cargo build -p rpi-providers")
+        .expect("first cargo build -p rpi-provider")
 }
 
 fn load_session() -> rpi_extensions::ExtensionSession {
@@ -644,7 +644,7 @@ async fn shared_image_routes_each_registration_and_tears_it_down_independently()
     let (first, second) = (first.unwrap(), second.unwrap());
     let first_snapshot = first.snapshot_arc().unwrap();
     let second_snapshot = second.snapshot_arc().unwrap();
-    for id in [PROVIDER_ID, rpi_providers::antigravity::PROVIDER_ID] {
+    for id in [PROVIDER_ID, rpi_provider::antigravity::PROVIDER_ID] {
         let first_oauth = first_snapshot.oauth_provider(id).unwrap();
         let second_oauth = second_snapshot.oauth_provider(id).unwrap();
         assert_eq!(

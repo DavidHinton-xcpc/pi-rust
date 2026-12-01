@@ -1,5 +1,5 @@
 //! OpenAI Codex (ChatGPT OAuth) wire protocol, ported from pi-ai's
-//! `auth/oauth/openai-codex.ts` to the rpi-providers SDK 0.8.3 surface.
+//! `auth/oauth/openai-codex.ts` to the rpi-provider SDK 0.8.3 surface.
 //!
 //! The client identity is the public Codex CLI client, exactly as upstream pi-ai
 //! ships it; there is no client secret. The host owns persistence; this module
@@ -380,7 +380,7 @@ pub async fn complete(
 ) -> Result<serde_json::Value, String> {
     let pasted = Pasted::parse(pasted);
     if pasted.code.is_empty() {
-        return Err("OpenAI Codex OAuth input is empty".into());
+        return Err("Copy the full OpenAI Codex callback URL including the authorization code after ?, or paste the code itself.".into());
     }
     let login = logins.lock().unwrap().redeem(&pasted, now)?;
     exchange(port, endpoints, &pasted.code, &login).await

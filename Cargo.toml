@@ -32,7 +32,7 @@ members = [
     "packages/rpi-langfuse",
     "packages/rpi-voice",
     "packages/rpi-tts",
-    "packages/rpi-providers",
+    "packages/rpi-provider",
     "packages/rpi-web",
     "packages/rpi-extcore",
     "packages/rpi-host",

@@ -279,10 +279,12 @@ async fn complete_never_sends_a_rejected_input() {
         token: "http://127.0.0.1:9/token".into(),
     };
     let logins = Mutex::new(PendingLogins::default());
-    let error = auth::complete(&net, &endpoints, &logins, "   ", Instant::now())
-        .await
-        .unwrap_err();
-    assert_eq!(error, "OpenAI Codex OAuth input is empty");
+    for input in ["   ", "http://localhost:1455/auth/callback?"] {
+        let error = auth::complete(&net, &endpoints, &logins, input, Instant::now())
+            .await
+            .unwrap_err();
+        assert!(error.contains("including the authorization code after ?"));
+    }
     assert!(net.seen().is_empty(), "nothing reached the port");
 }
 

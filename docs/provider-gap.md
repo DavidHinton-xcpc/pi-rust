@@ -1,6 +1,6 @@
 # Provider extension gap against upstream pi-ai
 
-Analysis only: this document records what `packages/rpi-providers` ships today,
+Analysis only: this document records what `packages/rpi-provider` ships today,
 what the upstream Pi provider catalog (`@earendil-works/pi-ai`) contains, and
 which parts are missing or blocked. It changes no runtime code and no host ABI.
 
@@ -23,7 +23,7 @@ PY
 
 ## What the extension ships today
 
-One dynamic library (`rpi-providers`, SDK pinned to `=0.31.0`), seven providers,
+One dynamic library (`rpi-provider`, SDK pinned to `=0.31.0`), seven providers,
 47 catalog entries:
 
 | provider | models | wire API | auth | implementation |
@@ -162,7 +162,7 @@ continues to support Anthropic's API-key authentication.
 
 ## Gap D — host/ABI structural gaps
 
-These are **pi-rust** issues, not `rpi-providers` issues. Porting the affected
+These are **pi-rust** issues, not `rpi-provider` issues. Porting the affected
 providers without them means inventing per-API provider ids.
 
 1. **One `api_style` per provider id.** `ExtensionRegistry::register_streaming_provider`

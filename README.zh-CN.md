@@ -70,7 +70,7 @@ crates.io 发布并创建各包标签，入口是
 | [rpi-voice](packages/rpi-voice/README.md) | 用 `/voice` 做语音听写与朗读回复；默认启用离线语音识别 |
 | [rpi-run-stats](packages/rpi-run-stats/README.md) | 在 TUI 中实时显示用量、耗时与成本 |
 | [rpi-langfuse](packages/rpi-langfuse/README.md) | 用 Langfuse 导出 trace 并管理 score 与 prompt |
-| [rpi-providers](packages/rpi-providers/README.md) | 新增 DeepSeek、OpenRouter、llama.cpp 与 Proxy 模型提供方 |
+| [rpi-provider](packages/rpi-provider/README.md) | 集成云端与本地模型提供方，支持浏览器登录 |
 | [rpi-server](packages/rpi-server/README.md) | 用 `--server`（`--server-ws`）提供 TCP JSONL 或 WebSocket 请求与流式订阅服务 |
 | [rpi-acp](packages/rpi-acp/README.md) | 接入 ACP 客户端，包括 Zed 与 Open WebUI Computer |
 | [rpi-ui-adapter](packages/rpi-ui-adapter/README.md) | 通过 `--webui=openwebui` 直接对接 Open WebUI |
@@ -106,17 +106,17 @@ all-target 包 Clippy 通过、**1109 个宿主测试通过 / 6 忽略 / 0 失�
 
 ## 模型提供方集成
 
-`rpi-providers` 是一个独立加载的包，覆盖 DeepSeek、OpenRouter、llama.cpp 与
-Proxy。它只有一个原生插件入口，内部按提供方 ID、模型目录与鉴权策略分开维护。
-安装或升级只需一个包；各厂商实现放在独立模块中。
+`rpi-provider` 集成 DeepSeek、OpenRouter、OpenCode Go、llama.cpp、Proxy、
+Antigravity 和 OpenAI Codex。一个原生插件入口登记各家的模型目录和鉴权策略。
+扩展还为宿主内置的 OpenAI 提供方增加 ChatGPT 浏览器登录。
 
 ```bash
-rpi install rpi-providers --github pi-rust/rpi-extension
+rpi install rpi-provider --github pi-rust/rpi-extension
 ```
 
-自 0.1.2 起，该包通过 GitHub Releases 以预编译归档分发。它使用带可选 `provider`
-特性的 `rpi-plugin-sdk` 0.6.3 以及配套的 `rpi-ai` 0.6.3；该包需要 rpi 0.6.3 宿主。
-兼容性、源码链接、迁移与测试见[包指南](packages/rpi-providers/README.md)。
+使用 rpi 0.31.0 宿主。从 `rpi-providers` 迁移时，先卸载旧包，再安装新名称发布的版本。
+原有模型配置和凭据可继续使用。
+兼容性、源码链接、迁移与测试见[包指南](packages/rpi-provider/README.md)。
 
 ## Web 工作台（rpi-web）
 
@@ -247,12 +247,12 @@ UI 容器之外。配置示例、容器网络与会话行为见
 运行扩展前必须先安装并配置好 `rpi` 宿主。
 
 ```powershell
-cargo build -p rpi-providers --locked
+cargo build -p rpi-provider --locked
 cargo test --workspace --locked
 task install
 ```
 
-运行 `rpi-providers` 的集成测试前需先构建该包，因为测试会加载真实的原生库。
+运行 `rpi-provider` 的集成测试前需先构建该包，因为测试会加载真实的原生库。
 
 `task install` 会构建工作区并把目录中的扩展复制到 `~/.rpi/agent/extensions`，若设置了
 `$RPI_CODING_AGENT_DIR` 则复制到 `$RPI_CODING_AGENT_DIR/extensions`。CLI 会自动发现
@@ -270,11 +270,11 @@ rpi install rpi-todo --github pi-rust/rpi-extension
 rpi install rpi-todo --github pi-rust/rpi-extension --version 0.3.4
 ```
 
-做 GitHub 预编译安装时必须显式选择本仓库，因为这些包在 crates.io 上的元数据仍指向上游仓库：
+从本仓库安装 GitHub 预编译包时，使用 `--github` 指定来源。
 
 ```powershell
 rpi install rpi-ui-adapter --github pi-rust/rpi-extension
-rpi install rpi-providers --github pi-rust/rpi-extension
+rpi install rpi-provider --github pi-rust/rpi-extension
 rpi update
 ```
 
@@ -298,9 +298,8 @@ cd .\rpi-packages-windows-x86_64
 .\rpi-package-install.exe install --source-dir .
 ```
 
-开发者也可以克隆本仓库后运行 `task install`。多数扩展使用工作区固定的已发布
-`rpi-plugin-sdk` 0.3.20；`rpi-providers` 单独锁定已发布的 SDK 与核心依赖为 0.6.3，
-并且只为该包启用 `provider` 特性。构建工作区不需要同级 `pi-rust` 检出。带语音支持的
+开发者也可以克隆本仓库后运行 `task install`。`rpi-provider` 使用工作区 SDK 的
+`provider` 特性。构建工作区不需要同级 `pi-rust` 检出。带语音支持的
 Linux 构建还需要系统音频与 TLS 开发库（Ubuntu 上为 `libasound2-dev`、`libssl-dev`
 与 `pkg-config`）。
 

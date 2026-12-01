@@ -69,8 +69,14 @@ fn login_and_refresh_send_the_issued_client_id_and_keep_rotation() {
     });
     let valid =
         format!("{REDIRECT_URI}?code=login%2Bcode&state=expected-state&client_id=issued-client");
+    let codex_callback = valid.replace("127.0.0.1", "localhost");
+    assert!(exchange(&codex_callback, &pending, &url)
+        .unwrap_err()
+        .contains("OpenAI Codex callback address"));
+    assert!(exchange(&format!("{REDIRECT_URI}?"), &pending, &url)
+        .unwrap_err()
+        .contains("including the parameters after ?"));
     for invalid in [
-        valid.replace("127.0.0.1", "localhost"),
         valid.replace("expected-state", "other-state"),
         valid.replace("&client_id=issued-client", ""),
         format!("{valid}&client_id=duplicate"),

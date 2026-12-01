@@ -634,7 +634,7 @@ fn oauth_client_resolution_fails_closed_and_prefers_build_values() {
         .unwrap();
     assert_eq!(
         error,
-        "Antigravity OAuth is not configured: set RPI_ANTIGRAVITY_OAUTH_CLIENT_ID and RPI_ANTIGRAVITY_OAUTH_CLIENT_SECRET when building rpi-providers, or export both in the runtime environment."
+        "Antigravity OAuth is not configured: set RPI_ANTIGRAVITY_OAUTH_CLIENT_ID and RPI_ANTIGRAVITY_OAUTH_CLIENT_SECRET when building rpi-provider, or export both in the runtime environment."
     );
     let blank = ClientSource {
         build: BuildClient::NONE,

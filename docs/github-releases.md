@@ -71,7 +71,7 @@ and ABI details.
   bucket without isolating its destination to prevent immutable-object clashes.
 - **Antigravity OAuth**: `RPI_ANTIGRAVITY_OAUTH_CLIENT_ID` and
   `RPI_ANTIGRAVITY_OAUTH_CLIENT_SECRET` are optional build inputs for
-  `rpi-providers`; without them that OAuth provider login is unavailable. These
+  `rpi-provider`; without them that OAuth provider login is unavailable. These
   are **not** Android signing secrets.
 - **Signed Android APKs**: `rpi-web-android-release` is configured with a
   server-side deployment branch rule allowing only branch `main` (not tags).

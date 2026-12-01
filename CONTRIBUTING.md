@@ -28,7 +28,7 @@ association; an API failure never counts as an exemption.
 3. **Checks / 检查.** `PR policy / require-issue` stays required. Add the test
    commands relevant to your change, for example:
    ```sh
-   cargo build -p rpi-providers --locked
+   cargo build -p rpi-provider --locked
    cargo test --workspace --locked
    python3 -m unittest discover -s .github/scripts -p 'test_*.py' -v
    ```

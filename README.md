@@ -81,7 +81,7 @@ contributors must open an issue before submitting a pull request.
 | [rpi-voice](packages/rpi-voice/README.md) | Dictation and spoken replies with `/voice`; offline STT enabled by default |
 | [rpi-run-stats](packages/rpi-run-stats/README.md) | Display live usage, timing and cost in the TUI |
 | [rpi-langfuse](packages/rpi-langfuse/README.md) | Export traces and manage scores and prompts with Langfuse |
-| [rpi-providers](packages/rpi-providers/README.md) | Add DeepSeek, OpenRouter, llama.cpp and Proxy providers |
+| [rpi-provider](packages/rpi-provider/README.md) | Add hosted and local model providers with browser sign-in |
 | [rpi-server](packages/rpi-server/README.md) | Serve TCP JSONL or WebSocket requests and streaming subscriptions with `--server` (`--server-ws`) |
 | [rpi-acp](packages/rpi-acp/README.md) | Connect ACP clients, including Zed and Open WebUI Computer |
 | [rpi-ui-adapter](packages/rpi-ui-adapter/README.md) | Connect Open WebUI directly through `--webui=openwebui` |
@@ -124,19 +124,19 @@ See the [parity status matrix](docs/codemode-full-parity-matrix.md).
 
 ## Provider integrations
 
-`rpi-providers` is one independently loaded package for DeepSeek, OpenRouter,
-llama.cpp and Proxy. It keeps a single native plugin entry and separate
-provider IDs, model catalogs and authentication policies. Install or upgrade
-one package; maintain vendor implementations in separate modules.
+`rpi-provider` bundles DeepSeek, OpenRouter, OpenCode Go, llama.cpp, Proxy,
+Antigravity and OpenAI Codex. One native plugin entry registers their model
+catalogs and authentication policies. The package also adds ChatGPT sign-in
+for the host’s built-in OpenAI provider.
 
 ```bash
-rpi install rpi-providers --github pi-rust/rpi-extension
+rpi install rpi-provider --github pi-rust/rpi-extension
 ```
 
-Starting with 0.1.2, this package is distributed as prebuilt archives through
-GitHub Releases. It uses `rpi-plugin-sdk` 0.6.3 with the optional `provider`
-feature and matching `rpi-ai` 0.6.3; use the rpi 0.6.3 host for this package.
-See [the package guide](packages/rpi-providers/README.md) for compatibility,
+Use the rpi 0.31.0 host. To migrate an installation of `rpi-providers`,
+uninstall the old package before installing the renamed release. Existing
+provider configuration and credentials carry over.
+See [the package guide](packages/rpi-provider/README.md) for compatibility,
 source linking, migration and tests.
 
 ## Web workspace (rpi-web)
@@ -272,12 +272,12 @@ commands; Python 3 is required for the ACP integration tests. The `rpi` host
 must already be installed and configured to run the extensions.
 
 ```powershell
-cargo build -p rpi-providers --locked
+cargo build -p rpi-provider --locked
 cargo test --workspace --locked
 task install
 ```
 
-Build `rpi-providers` before running its integration tests, which load the
+Build `rpi-provider` before running its integration tests, which load the
 actual native library.
 
 `task install` builds the workspace and copies catalog extensions to
@@ -298,13 +298,11 @@ rpi install rpi-todo --github pi-rust/rpi-extension
 rpi install rpi-todo --github pi-rust/rpi-extension --version 0.3.4
 ```
 
-For GitHub prebuilt installation, select this repository explicitly, because
-the crates.io metadata of these packages still points at the upstream
-repository:
+To install GitHub prebuilt archives from this repository, specify `--github`:
 
 ```powershell
 rpi install rpi-ui-adapter --github pi-rust/rpi-extension
-rpi install rpi-providers --github pi-rust/rpi-extension
+rpi install rpi-provider --github pi-rust/rpi-extension
 rpi update
 ```
 
@@ -330,10 +328,8 @@ cd .\rpi-packages-windows-x86_64
 .\rpi-package-install.exe install --source-dir .
 ```
 
-Developers can instead clone this repository and run `task install`. Most
-extensions use the published `rpi-plugin-sdk` 0.3.20 pinned in the workspace;
-`rpi-providers` independently pins the published SDK and core dependencies to
-0.6.3, enabling `provider` only for that package. A sibling `pi-rust` checkout
+Developers can instead clone this repository and run `task install`.
+`rpi-provider` enables the workspace SDK’s `provider` feature. A sibling `pi-rust` checkout
 is not needed for the workspace build. Linux builds with voice support also need native audio
 and TLS development libraries (`libasound2-dev`, `libssl-dev` and `pkg-config`
 on Ubuntu).

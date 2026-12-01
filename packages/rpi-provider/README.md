@@ -1,4 +1,4 @@
-# rpi-providers
+# rpi-provider
 
 一个可安装的原生扩展包，统一维护 DeepSeek、OpenRouter、OpenCode Go、llama.cpp、Proxy、Antigravity 和 OpenAI Codex。
 只有一个 Cargo package、一个动态库和一个插件入口；供应商实现分别放在模块中。
@@ -14,7 +14,7 @@
 | `antigravity` | `antigravity-gemini-3.8-flash` 等 6 个目录模型 | 必须认证，仅 OAuth 登录，无 API key 环境变量 |
 | `openai-codex` | `gpt-6.1-sol`、`gpt-6.1-terra`、`gpt-5.6-luna` | 必须认证，仅 OAuth 登录，无 API key 环境变量 |
 
-包名 `rpi-providers` 与 provider ID 不同。一次安装注册七份目录，认证仍按 provider ID
+包名 `rpi-provider` 与 provider ID 不同。一次安装注册七份目录，认证仍按 provider ID
 隔离，不能借用 `OPENAI_API_KEY` 或其他供应商的 key。已有 models.json、auth.json 的
 provider ID 不变，无需合并凭据。匿名目录就绪不代表本地服务已经启动，使用时指定 provider。
 
@@ -31,30 +31,30 @@ provider ID 不变，无需合并凭据。匿名目录就绪不代表本地服�
 重载先取消请求并拒绝新请求，最后一个调用和字符串释放完成后再清理线程、卸载 DLL。
 宿主 0.8.2 缺少这项可选能力时自动退回每请求资源，原有认证和推理功能继续可用。
 
-从 0.1.2 开始，本包发布到 crates.io，并通过 GitHub Release 分发预编译包。
-仅更新宿主不会替换旧动态库内部的协议实现，升级时还需要 `rpi update` 更新本扩展。
+`rpi-provider` 原名 `rpi-providers`。旧包从 0.1.2 开始发布到 crates.io 和 GitHub Releases。
+新名称发布后，已有预编译安装可先执行 `rpi uninstall rpi-providers`，再安装 `rpi-provider`。
+如果通过源码链接，先用 `rpi package unlink providers` 移除旧链接。迁移沿用已有的 `models.json` 和 `auth.json`。
 
 `provider` 默认关闭；普通工具扩展无需启用，也不会因此引入 AI / HTTP 依赖。
 
 安装（需要上述兼容宿主）：
 
 ```sh
-rpi install rpi-providers
+rpi install rpi-provider
 ```
 
 也可以显式指定 GitHub 预编译包：
 
 ```sh
-rpi install rpi-providers --github pi-rust/rpi-package
+rpi install rpi-provider --github pi-rust/rpi-extension
 ```
 
-预编译安装使用 `rpi update` 升级、`rpi uninstall rpi-providers` 卸载。
-如果此前通过源码 link 安装，请先 `rpi package unlink providers`，避免重复加载。
+预编译安装使用 `rpi update` 升级、`rpi uninstall rpi-provider` 卸载。
 
-开发时也可以在 rpi-package 仓库根目录源码安装：
+也可以在 `rpi-extension` 仓库根目录链接源码：
 
 ```sh
-rpi package link providers --path packages/rpi-providers --debug
+rpi package link rpi-provider --path packages/rpi-provider --debug
 rpi --list-models
 rpi auth login --provider deepseek
 rpi auth check --provider deepseek --json
@@ -80,7 +80,7 @@ rpi auth login --provider openrouter
 rpi auth check --provider openrouter --json
 ```
 
-- `openai` 使用宿主已有的 OpenAI Responses 模型目录。浏览器完成授权后，将地址栏里的完整回调 URL 粘贴回终端。即使回调页无法打开，也可以复制地址栏。扩展在 agent 目录保存安装级 UUID，并将 OpenAI 签发的客户端 ID 与 refresh token 一起保存在宿主凭据中。`rpi 0.31.0` 会在请求前自动续期。
+- `openai` 使用宿主已有的 OpenAI Responses 模型目录。浏览器完成授权后会跳转到 `http://127.0.0.1:1455/auth/callback`。即使浏览器提示无法连接，也请将地址栏中的完整 URL（包含 `?` 后的参数）复制到发起登录的终端。`openai-codex` 使用 `http://localhost:1455/auth/callback`，有独立的登录流程。扩展在 agent 目录保存安装级 UUID，并将 OpenAI 签发的客户端 ID 与 refresh token 一起保存在宿主凭据中。`rpi 0.31.0` 会在请求前自动续期。
 - `openrouter` 使用浏览器显示的授权码换取账号下的 API key。可在 OpenRouter 授权页选择 key 的有效期和额度。key 到期或被撤销后可重新登录。 [OpenRouter OAuth 文档](https://openrouter.ai/docs/guides/overview/auth/oauth)
 - 每次登录会替换同一 provider ID 已保存的凭据。用 `rpi auth login --provider <id> --no-extensions` 可手动保存 API key。也可以通过 `--api-key` 显式指定，或退出后用环境变量或 `models.json` 提供。`rpi auth logout --provider <id>` 移除本地凭据，账号侧的授权或 key 可在各服务的设置中管理。
 
@@ -95,7 +95,7 @@ rpi --provider opencode-go --model kimi-k3
 
 打开登录命令给出的地址，在 OpenCode Console 确认设备码，选择已订阅 Go 的工作区，然后将同一个设备码粘贴回终端。也可设置该工作区的 `OPENCODE_API_KEY`，或使用 `rpi auth login --provider opencode-go --no-extensions` 保存 API key。
 
-33 个目录模型来自 pi-ai 1.6.0 的聊天模型清单，统一通过 OpenCode Go 的 `/openai/v1/chat/completions` 路由。扩展使用 `rpi-providers` User-Agent，并把宿主会话 ID 作为 `x-opencode-session` 发送。模型可用性取决于工作区权限、地区和 OpenCode 当前的目录。 [OpenCode Go 文档](https://opencode.ai/docs/console/go/)
+33 个目录模型来自 pi-ai 1.6.0 的聊天模型清单，统一通过 OpenCode Go 的 `/openai/v1/chat/completions` 路由。扩展使用 `rpi-provider` User-Agent，并把宿主会话 ID 作为 `x-opencode-session` 发送。模型可用性取决于工作区权限、地区和 OpenCode 当前的目录。 [OpenCode Go 文档](https://opencode.ai/docs/console/go/)
 
 支持请求前 OAuth 续期的宿主会自动刷新。OpenCode Console 的 refresh token 每次刷新后都会轮换。并行运行多个共享同一凭据目录的进程时，可以使用工作区 API key。 [OpenCode OAuth 行为](https://docs.openclaw.ai/providers/opencode)
 
@@ -165,9 +165,9 @@ Responses 请求体与 reasoning 映射、SSE 增量（文本 / 思考 / 工具�
 凭据与账号脱敏、生命周期与多账号隔离；运行方式：
 
 ```sh
-cargo build -p rpi-providers --locked
-cargo test -p rpi-providers --test codex
-cargo test -p rpi-providers --lib codex
+cargo build -p rpi-provider --locked
+cargo test -p rpi-provider --test codex
+cargo test -p rpi-provider --lib codex
 ```
 
 ### Antigravity 测试
@@ -176,17 +176,15 @@ cargo test -p rpi-providers --lib codex
 项目绑定与重启后的流式请求、Gemini SSE 增量、取消、HTTP 错误、生命周期与凭据隔离；运行方式与其他供应商相同：
 
 ```sh
-cargo build -p rpi-providers --locked
-cargo test -p rpi-providers --test antigravity
-cargo test -p rpi-providers --lib antigravity
+cargo build -p rpi-provider --locked
+cargo test -p rpi-provider --test antigravity
+cargo test -p rpi-provider --lib antigravity
 ```
 
-如果之前分别 link 了旧 DeepSeek / OpenRouter / llama.cpp / Proxy 包，先用
-`rpi package unlink <原安装名>` 移除旧安装记录，再 link `providers`。不要同时加载旧包与
-新包中的同名 provider：宿主按加载顺序保留第一份实现。unlink 不会删除 models.json 或 auth.json。
+如果之前分别链接了 DeepSeek、OpenRouter、llama.cpp 或 Proxy 包，先用
+`rpi package unlink <原安装名>` 移除旧链接，再链接 `rpi-provider`。宿主在重复加载时会保留最先注册的 provider。
 
-以后修改任意供应商，只维护并重新构建 / link `rpi-providers`。卸载统一使用
-`rpi package unlink providers`，会一起移除六个 provider；`/provider remove <id>` 只删除对应配置。
+`rpi package unlink rpi-provider` 会移除整个集成包的源码链接。`/provider remove <id>` 只删除对应配置。
 已链接包更新后重启或 `/reload` 生效；移除当前使用的包时，重载报错并保留旧会话。
 
 ## 开发结构
@@ -214,7 +212,7 @@ OpenAI-compatible 协议复用 `provider::completions`。
 llama.cpp 管理命令保持原有行为，构建入口改为：
 
 ```sh
-cargo run -p rpi-providers --bin rpi-llama -- status
+cargo run -p rpi-provider --bin rpi-llama -- status
 ```
 
 ## DeepSeek 行为
@@ -266,8 +264,8 @@ Rust Proxy 调用中，请求级 headers 优先于 ProxyConfig，后者优先于
 在仓库根目录执行；必须先 build 真实动态库，缺少产物会失败，不静默跳过：
 
 ```sh
-cargo build -p rpi-providers
-cargo test -p rpi-providers
+cargo build -p rpi-provider
+cargo test -p rpi-provider
 ```
 
 测试实际加载 DLL / so / dylib，覆盖：首个正文增量到达后服务端才继续发送的 SSE 门控、
@@ -278,8 +276,8 @@ cargo test -p rpi-providers
 
 ```powershell
 $env:RPI_TEST_CLI = 'C:\path\to\pi-rust\target\debug\rpi.exe'
-cargo test -p rpi-providers --test host --locked -- --ignored --nocapture
-cargo test -p rpi-providers --test reliability --locked -- --include-ignored
+cargo test -p rpi-provider --test host --locked -- --ignored --nocapture
+cargo test -p rpi-provider --test reliability --locked -- --include-ignored
 ```
 
 该测试使用隔离的临时配置与本地 SSE 服务，验证目录、禁用扩展、默认模型、认证来源、
@@ -297,13 +295,13 @@ PR 工作流在 Linux、Windows、macOS 上执行这些离线检查，并验证�
 先在当前进程配置自己的 `DEEPSEEK_API_KEY`，再运行：
 
 ```sh
-cargo test -p rpi-providers --test streaming live_deepseek_extension_stream -- --ignored --exact --nocapture
+cargo test -p rpi-provider --test streaming live_deepseek_extension_stream -- --ignored --exact --nocapture
 ```
 
 此测试消耗额度，默认 ignored，最多请求 1,024 输出 token、不重试、超时 45 秒，
 要求多个正文增量。不要将 key 写入源码、配置示例、日志或快照。
 
-Rust 调用方从原核心入口迁到 `rpi_providers::deepseek::DeepSeekProvider::new(api_key)`；
+Rust 调用方从原核心入口迁到 `rpi_provider::deepseek::DeepSeekProvider::new(api_key)`；
 该构造函数不读取环境变量。接入标准见
 [Provider 接入规范](https://github.com/bigfish1913/pi-rust/blob/feature-stream-porider/docs/extensions/provider-integration.md)。
 

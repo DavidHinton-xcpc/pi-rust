@@ -11,7 +11,7 @@ use tokio::{
 
 fn library() -> PathBuf {
     let name = format!(
-        "{}rpi_providers{}",
+        "{}rpi_provider{}",
         std::env::consts::DLL_PREFIX,
         std::env::consts::DLL_SUFFIX
     );
@@ -20,7 +20,7 @@ fn library() -> PathBuf {
         .ancestors()
         .flat_map(|directory| [directory.join(&name), directory.join("deps").join(&name)])
         .find(|path| path.is_file())
-        .expect("first cargo build -p rpi-providers")
+        .expect("first cargo build -p rpi-provider")
 }
 
 fn command(temp: &tempfile::TempDir, auth: bool) -> Command {

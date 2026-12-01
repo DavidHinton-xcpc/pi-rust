@@ -23,7 +23,7 @@
 //! ```no_run
 //! use std::time::Duration;
 //!
-//! use rpi_providers::proxy::{ProxyConfig, ProxyProvider};
+//! use rpi_provider::proxy::{ProxyConfig, ProxyProvider};
 //!
 //! let config = ProxyConfig {
 //!     endpoint: "https://proxy.example.com/v1".to_string(),

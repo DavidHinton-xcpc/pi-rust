@@ -60,7 +60,9 @@ fn begin(pending: &Mutex<Option<Pending>>) -> Result<Value, String> {
     Ok(interaction(
         "Sign in with ChatGPT",
         &url,
-        "Open the URL, sign in, then paste the full callback URL from the address bar, even if the callback page does not load.",
+        &format!(
+            "Open the URL and sign in. The browser may show a connection error at {REDIRECT_URI}. Copy the full address including the query and paste it here.",
+        ),
     ))
 }
 
@@ -139,6 +141,15 @@ struct Callback {
 fn callback(pasted: &str) -> Result<Callback, String> {
     let url = Url::parse(pasted.trim()).map_err(|_| "Paste the full ChatGPT callback URL")?;
     let expected = Url::parse(REDIRECT_URI).expect("static callback URL");
+    if url.host_str() == Some("localhost")
+        && url.scheme() == expected.scheme()
+        && url.port() == expected.port()
+        && url.path() == expected.path()
+    {
+        return Err(format!(
+            "This is the OpenAI Codex callback address. For provider openai, open the sign-in URL from this prompt and paste the full redirect to {REDIRECT_URI}."
+        ));
+    }
     if url.origin() != expected.origin()
         || url.path() != expected.path()
         || !url.username().is_empty()
@@ -149,6 +160,9 @@ fn callback(pasted: &str) -> Result<Callback, String> {
     }
     if url.query_pairs().any(|(key, _)| key == "error") {
         return Err("ChatGPT authorization was declined or failed".into());
+    }
+    if url.query().is_none_or(str::is_empty) {
+        return Err("Copy the full ChatGPT callback URL, including the parameters after ?.".into());
     }
     let field = |name| {
         let mut pairs = url.query_pairs().filter(|(key, _)| key == name);

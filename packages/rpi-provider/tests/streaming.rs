@@ -4,7 +4,7 @@ use rpi_ai::{
     types::{Content, Message, StopReason, UserMessage},
     AssistantMessageEvent, Context, Model, Provider, SimpleStreamOptions,
 };
-use rpi_providers::deepseek::{MODEL_ID, PROVIDER_ID};
+use rpi_provider::deepseek::{MODEL_ID, PROVIDER_ID};
 use std::{sync::Arc, time::Duration};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
@@ -20,7 +20,7 @@ const REASONING: &str =
 
 fn load_extension() -> (rpi_extensions::ExtensionSession, Arc<dyn Provider>, Model) {
     let filename = format!(
-        "{}rpi_providers{}",
+        "{}rpi_provider{}",
         std::env::consts::DLL_PREFIX,
         std::env::consts::DLL_SUFFIX
     );
@@ -34,7 +34,7 @@ fn load_extension() -> (rpi_extensions::ExtensionSession, Arc<dyn Provider>, Mod
             ]
         })
         .find(|path| path.is_file())
-        .expect("build the extension first: cargo build -p rpi-providers");
+        .expect("build the extension first: cargo build -p rpi-provider");
     let session = rpi_extensions::load_session_mixed(
         &[],
         &[library],
