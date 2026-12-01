@@ -18,6 +18,21 @@ use crate::naming::{
     self, Anchor, CompactionProbe, CompactionSummary, TitleGenerator, TitleRequest,
     TITLE_SOURCE_PROMPT,
 };
+use std::sync::atomic::Ordering;
+
+struct TitleFlight {
+    sessions: Arc<std::sync::Mutex<std::collections::HashSet<String>>>,
+    id: String,
+}
+
+impl Drop for TitleFlight {
+    fn drop(&mut self) {
+        self.sessions
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .remove(&self.id);
+    }
+}
 
 impl Service {
     /// Persist a placeholder title for a naming anchor and report whether the
@@ -87,22 +102,31 @@ impl Service {
                 seen.insert(summary.entry_id.clone());
             }
         }
-        self.spawn_title_name_with(id, Anchor::Compaction, String::new(), Some(summary));
+        self.spawn_title_name_with(id, Anchor::Compaction, String::new(), Some(summary))
+            .await;
     }
 
     /// Schedule a generated name. Dropped silently when naming is off, the
     /// service is closing, or the same session is already being named.
-    fn spawn_title_name_with(
+    async fn spawn_title_name_with(
         &self,
         id: &str,
         anchor: Anchor,
         prompt: String,
         summary: Option<CompactionSummary>,
     ) {
-        if self.title_generator.is_none() || self.closing.load(std::sync::atomic::Ordering::Acquire)
-        {
+        let (Some(generator), Some(owner)) = (self.title_generator.clone(), self.owner.get())
+        else {
+            return;
+        };
+        if self.closing.load(Ordering::Acquire) {
             return;
         }
+        let mut tasks = self.title_tasks.lock().await;
+        if self.closing.load(Ordering::Acquire) {
+            return;
+        }
+        while tasks.try_join_next().is_some() {}
         {
             let mut in_flight = self
                 .title_in_flight
@@ -112,58 +136,69 @@ impl Service {
                 return;
             }
         }
-        let owner = self.clone();
-        let session_id = id.to_owned();
-        tokio::spawn(async move {
-            // Two children at once: enough to keep anchors responsive without
-            // turning a burst of sessions into a burst of model calls.
-            let permit = owner.title_workers.clone().acquire_owned().await;
-            if permit.is_ok() {
-                owner
-                    .name_session(&session_id, anchor, &prompt, summary)
-                    .await;
+        let owner = owner.clone();
+        let flight = TitleFlight {
+            sessions: self.title_in_flight.clone(),
+            id: id.to_owned(),
+        };
+        let workers = self.title_workers.clone();
+        let mut stop = self.title_stop.subscribe();
+        tasks.spawn(async move {
+            let _permit = tokio::select! {
+                biased;
+                _ = naming::wait_for_title_stop(&mut stop) => return,
+                permit = workers.acquire_owned() => match permit {
+                    Ok(permit) => permit,
+                    Err(_) => return,
+                },
+            };
+            // Keep only a weak service reference during the model call.
+            let request = {
+                let Some(state) = owner.upgrade() else { return };
+                state
+                    .prepare_title(&flight.id, anchor, &prompt, summary)
+                    .await
+            };
+            let Some(request) = request else { return };
+            let Some(title) = generator.suggest_until(request, stop).await else {
+                return;
+            };
+            if let Some(state) = owner.upgrade() {
+                state.store_generated_title(&flight.id, title).await;
             }
-            drop(permit);
-            owner
-                .title_in_flight
-                .lock()
-                .unwrap_or_else(|error| error.into_inner())
-                .remove(&session_id);
         });
     }
 
     /// Schedule a name from a user-prompt anchor.
-    pub(crate) fn spawn_title_name(&self, id: &str, anchor: Anchor, prompt: String) {
-        self.spawn_title_name_with(id, anchor, prompt, None);
+    pub(crate) async fn spawn_title_name(&self, id: &str, anchor: Anchor, prompt: String) {
+        self.spawn_title_name_with(id, anchor, prompt, None).await;
     }
 
-    async fn name_session(
+    pub(super) async fn drain_title_tasks(&self) {
+        let mut tasks = self.title_tasks.lock().await;
+        while tasks.join_next().await.is_some() {}
+    }
+
+    async fn prepare_title(
         &self,
         id: &str,
         anchor: Anchor,
         prompt: &str,
         summary: Option<CompactionSummary>,
-    ) {
-        let Some(generator) = self.title_generator.clone() else {
-            return;
-        };
+    ) -> Option<TitleRequest> {
         let is_fork = {
             let registry = self.registry.read().await;
-            let Some(entry) = registry.get(id) else {
-                return;
-            };
+            let entry = registry.get(id)?;
             // A user rename that landed first is final.
             if !naming::replaceable(entry.title_source.as_deref()) {
-                return;
+                return None;
             }
             entry
                 .relation
                 .as_deref()
                 .is_some_and(|relation| matches!(relation, "fork" | "clone"))
         };
-        let Ok(project) = session_project(self, id).await else {
-            return;
-        };
+        let project = session_project(self, id).await.ok()?;
         let session = self.live_session(id).await;
         // A compacted fork names itself from the inherited compaction summary,
         // not from any user prompts that survived in the copied transcript.
@@ -196,7 +231,7 @@ impl Service {
             Anchor::FirstPrompt => prompt.to_owned(),
         };
         if prompt_text.trim().is_empty() {
-            return;
+            return None;
         }
         let summary_context = summary
             .as_ref()
@@ -222,22 +257,25 @@ impl Service {
             }
             (Anchor::Compaction, None) => None,
         };
-        let request = TitleRequest {
+        Some(TitleRequest {
             project: project.root.clone(),
             executable: self.config.rpi_bin.clone(),
             provider,
             model,
             prompt: prompt_text,
             context,
-        };
-        let Some(title) = generator.suggest(request).await else {
-            return;
-        };
+        })
+    }
+
+    async fn store_generated_title(&self, id: &str, title: String) {
         let title = title.trim();
         if title.is_empty() {
             return;
         }
         let mut registry = self.registry.write().await;
+        if self.closing.load(Ordering::Acquire) {
+            return;
+        }
         if let Err(error) =
             registry.auto_title(id, title.chars().take(naming::TITLE_CHARS).collect())
         {

@@ -54,6 +54,101 @@ impl TitleGenerator for FakeTitles {
 
 const SESSION: &str = "11111111-1111-4111-8111-111111111111";
 
+#[tokio::test]
+async fn shutdown_cancels_active_naming_and_prevents_queued_requests() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct BlockingTitle {
+        started: tokio::sync::Semaphore,
+        calls: AtomicUsize,
+        cancelled: AtomicUsize,
+    }
+    impl TitleGenerator for BlockingTitle {
+        fn suggest<'a>(
+            &'a self,
+            _request: TitleRequest,
+        ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Option<String>> + Send + 'a>>
+        {
+            Box::pin(async move {
+                struct Completion<'a>(&'a AtomicUsize);
+                impl Drop for Completion<'_> {
+                    fn drop(&mut self) {
+                        self.0.fetch_add(1, Ordering::Relaxed);
+                    }
+                }
+                let _completion = Completion(&self.cancelled);
+                self.calls.fetch_add(1, Ordering::Relaxed);
+                self.started.add_permits(1);
+                std::future::pending().await
+            })
+        }
+    }
+
+    let root = tempfile::tempdir().unwrap();
+    let titles = Arc::new(BlockingTitle {
+        started: tokio::sync::Semaphore::new(0),
+        calls: AtomicUsize::new(0),
+        cancelled: AtomicUsize::new(0),
+    });
+    let service = Service::new(BackendConfig {
+        project: root.path().to_owned(),
+        registry: root.path().join("sessions.json"),
+        session_dir: Some(root.path().join("sessions")),
+        auto_names: true,
+        title_generator: Some(titles.clone()),
+        ..Default::default()
+    })
+    .unwrap();
+    for id in [
+        SESSION,
+        "22222222-2222-4222-8222-222222222222",
+        "33333333-3333-4333-8333-333333333333",
+    ] {
+        service
+            .registry
+            .write()
+            .await
+            .upsert(RegistryEntry {
+                session_id: id.into(),
+                project_id: None,
+                title: None,
+                title_source: None,
+                parent_session_id: None,
+                fork_entry_id: None,
+                relation: None,
+                created_at: 0,
+                updated_at: 0,
+                last_turn_ended_at: None,
+            })
+            .unwrap();
+        service
+            .spawn_title_name(id, super::Anchor::FirstPrompt, "Path cleanup".into())
+            .await;
+    }
+    tokio::time::timeout(
+        std::time::Duration::from_secs(2),
+        titles.started.acquire_many(2),
+    )
+    .await
+    .expect("two naming requests did not start")
+    .unwrap()
+    .forget();
+
+    service.shutdown().await;
+
+    assert_eq!(
+        titles.cancelled.load(Ordering::Relaxed),
+        2,
+        "active naming outlived shutdown"
+    );
+    assert_eq!(
+        titles.calls.load(Ordering::Relaxed),
+        2,
+        "queued naming started during shutdown"
+    );
+    assert!(service.title_in_flight.lock().unwrap().is_empty());
+}
+
 struct Fixture {
     root: PathBuf,
     service: Arc<Service>,

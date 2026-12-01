@@ -27,6 +27,7 @@ use std::{
     pin::Pin,
     time::Duration,
 };
+use tokio::sync::watch;
 
 /// Bytes of transcript tail inspected for the latest compaction entry.
 pub const SUMMARY_TAIL_BYTES: u64 = 256 * 1024;
@@ -84,6 +85,26 @@ pub trait TitleGenerator: Send + Sync {
         &'a self,
         request: TitleRequest,
     ) -> Pin<Box<dyn Future<Output = Option<String>> + Send + 'a>>;
+
+    /// Stop on service shutdown. Generators with owned resources can override
+    /// this method to finish cleanup before returning.
+    fn suggest_until<'a>(
+        &'a self,
+        request: TitleRequest,
+        mut stop: watch::Receiver<bool>,
+    ) -> Pin<Box<dyn Future<Output = Option<String>> + Send + 'a>> {
+        Box::pin(async move {
+            tokio::select! {
+                biased;
+                _ = wait_for_title_stop(&mut stop) => None,
+                title = self.suggest(request) => title,
+            }
+        })
+    }
+}
+
+pub(crate) async fn wait_for_title_stop(stop: &mut watch::Receiver<bool>) {
+    let _ = stop.wait_for(|stopping| *stopping).await;
 }
 
 /// Ask a one-shot `rpi --print` child, the same shape the optional OptChat
@@ -106,7 +127,20 @@ impl TitleGenerator for NativeTitleGenerator {
         &'a self,
         request: TitleRequest,
     ) -> Pin<Box<dyn Future<Output = Option<String>> + Send + 'a>> {
-        Box::pin(async move { run_script(request, self.timeout).await })
+        Box::pin(run_script(request, self.timeout, std::future::pending()))
+    }
+
+    fn suggest_until<'a>(
+        &'a self,
+        request: TitleRequest,
+        mut stop: watch::Receiver<bool>,
+    ) -> Pin<Box<dyn Future<Output = Option<String>> + Send + 'a>> {
+        Box::pin(async move {
+            if *stop.borrow() || stop.has_changed().is_err() {
+                return None;
+            }
+            run_script(request, self.timeout, wait_for_title_stop(&mut stop)).await
+        })
     }
 }
 
@@ -164,36 +198,58 @@ pub fn material(request: &TitleRequest) -> String {
     out
 }
 
-async fn run_script(request: TitleRequest, timeout: Duration) -> Option<String> {
-    use tokio::io::AsyncWriteExt;
+async fn run_script(
+    request: TitleRequest,
+    timeout: Duration,
+    stop: impl Future<Output = ()>,
+) -> Option<String> {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let mut command = crate::process::background_command(&request.executable);
     command
         .args(native_args(&request))
         .current_dir(&request.project)
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped());
+        .stderr(std::process::Stdio::null());
     let mut child = command.spawn().ok()?;
-    let stdin = child.stdin.take();
+    let mut stdin = child.stdin.take()?;
+    let stdout = child.stdout.take()?;
     let input = material(&request);
-    // Write before waiting: a child that reads to EOF must not deadlock on a
-    // full pipe while we wait for its output.
-    let writer = tokio::spawn(async move {
-        if let Some(mut stdin) = stdin {
+    let completed = async {
+        // The same future owns both pipes. A child may write its reply before
+        // it has consumed all input, so drive them concurrently.
+        let write = async move {
             let _ = stdin.write_all(input.as_bytes()).await;
-            let _ = stdin.shutdown().await;
-        }
-    });
-    let output = tokio::time::timeout(timeout, child.wait_with_output())
-        .await
-        .ok()?
-        .ok()?;
-    let _ = writer.await;
-    if !output.status.success() {
-        return None;
+            drop(stdin);
+            Ok(())
+        };
+        let read = async move {
+            let mut reply = Vec::new();
+            stdout
+                .take((MAX_REPLY + 1) as u64)
+                .read_to_end(&mut reply)
+                .await?;
+            if reply.len() > MAX_REPLY {
+                return Err(std::io::Error::other("naming reply is too large"));
+            }
+            Ok(reply)
+        };
+        let (_, reply) = tokio::try_join!(write, read).ok()?;
+        child.wait().await.ok()?.success().then_some(reply)
+    };
+    let reply = tokio::select! {
+        biased;
+        _ = stop => None,
+        result = tokio::time::timeout(timeout, completed) => result.ok().flatten(),
+    };
+    if let Some(reply) = reply {
+        clean_title(&String::from_utf8_lossy(&reply))
+    } else {
+        // Timeout and service shutdown both confirm direct child exit before
+        // releasing this naming worker.
+        let _ = child.kill().await;
+        None
     }
-    let reply = String::from_utf8_lossy(&output.stdout);
-    clean_title(&reply)
 }
 
 /// Reduce one model reply to a title, or `None` when nothing usable is left.

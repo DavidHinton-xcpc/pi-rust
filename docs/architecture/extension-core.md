@@ -246,6 +246,10 @@ installed-extension qualification, Unix native execution or deployment.
   the registry write lock before publishing a newly prepared host. A refused
   candidate is stopped or detached, and native retains ownership of transcript
   files created during startup.
+- Optional automatic session naming begins stopping when service shutdown
+  starts. Queued naming calls are discarded and the service waits for active
+  naming work to finish cleanup before returning. The native naming worker
+  owns its child and piped I/O through completion, timeout and cancellation.
 - Acceptance acknowledges a command; `agent_end` does not complete a run. `agent_settled` determines the outcome. Reconcile cumulative/final text snapshots before responding to clients.
 - Subscribe before sending an operation whose events you need, or before
   taking a replay boundary. Core publishes the projected state, replay entry

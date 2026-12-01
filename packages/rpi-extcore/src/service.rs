@@ -213,6 +213,8 @@ pub struct Service {
     title_generator: Option<Arc<dyn crate::naming::TitleGenerator>>,
     /// At most two naming children at once.
     title_workers: Arc<tokio::sync::Semaphore>,
+    title_stop: tokio::sync::watch::Sender<bool>,
+    title_tasks: Arc<Mutex<tokio::task::JoinSet<()>>>,
     /// Session ids with a naming call in flight, so a burst of anchors cannot
     /// queue several children whose answers would replace each other.
     title_in_flight: Arc<std::sync::Mutex<std::collections::HashSet<String>>>,
@@ -317,6 +319,8 @@ impl Service {
             host_version: Arc::new(OnceLock::new()),
             title_generator,
             title_workers: Arc::new(tokio::sync::Semaphore::new(2)),
+            title_stop: tokio::sync::watch::channel(false).0,
+            title_tasks: Arc::new(Mutex::new(tokio::task::JoinSet::new())),
             title_in_flight: Arc::new(std::sync::Mutex::new(std::collections::HashSet::new())),
             title_named_compactions: Arc::new(std::sync::Mutex::new(
                 std::collections::HashSet::new(),
@@ -589,6 +593,7 @@ impl Service {
     pub async fn shutdown(&self) {
         self.closing
             .store(true, std::sync::atomic::Ordering::Release);
+        self.title_stop.send_replace(true);
         let _lifecycle = self.session_lifecycle.lock().await;
         let sessions: Vec<_> = self
             .sessions
@@ -611,6 +616,7 @@ impl Service {
             session.shutdown().await;
         }))
         .await;
+        self.drain_title_tasks().await;
         // An observer for a retired host can still be waiting for the
         // registry even though the host has left the live session map.
         let settlements = self
@@ -1830,7 +1836,7 @@ pub async fn command(state: &Service, id: String, command: ApiCommand) -> (Reply
         Ok(response) => {
             if let Some((anchor, prompt)) = anchor {
                 // Only a host that accepted the prompt starts a naming call.
-                state.spawn_title_name(&id, anchor, prompt);
+                state.spawn_title_name(&id, anchor, prompt).await;
             }
             (ReplyKind::Success, response)
         }
