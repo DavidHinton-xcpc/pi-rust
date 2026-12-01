@@ -511,6 +511,67 @@ async fn reopen_disconnected_local_host_requires_saved_history_and_native_writer
 }
 
 #[tokio::test]
+#[cfg(unix)]
+async fn local_host_shutdown_persists_correlated_settlement_received_after_write_eof() {
+    use std::os::unix::fs::PermissionsExt;
+    use tokio::{io::AsyncWriteExt, net::UnixListener};
+
+    let mut f = Fixture::new().await;
+    let socket_dir = tempfile::Builder::new().prefix("rh").tempdir().unwrap();
+    std::fs::set_permissions(socket_dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+    let socket_path = socket_dir.path().join("rpc.sock");
+    let listener = UnixListener::bind(&socket_path).unwrap();
+    Arc::get_mut(&mut f.service).unwrap().local_host_socket = Some(socket_path);
+    let id = f.id.clone();
+    let native = tokio::spawn(async move {
+        let mut socket = BufReader::new(listener.accept().await.unwrap().0);
+        let mut opening = String::new();
+        socket.read_line(&mut opening).await.unwrap();
+        let opening: Value = serde_json::from_str(&opening).unwrap();
+        assert_eq!(opening["rpc"]["session_id"], id);
+        let opened = json!({"type":"opened","host_pid":std::process::id(),
+            "agent_id":uuid::Uuid::new_v4().to_string(),"session_id":id});
+        let ready = json!({"type":"ready","protocol":"rpi",
+            "semantics":{"executionLifecycle":"correlated-v1"}});
+        socket
+            .get_mut()
+            .write_all(format!("{opened}\n{ready}\n").as_bytes())
+            .await
+            .unwrap();
+        assert_eq!(socket.read_line(&mut String::new()).await.unwrap(), 0);
+        let frames = [
+            json!({"type":"execution_started","lane":"main","executionId":"closing"}),
+            json!({"type":"agent_settled","lane":"main","executionId":"old","timestamp":9999}),
+            json!({"type":"agent_settled","lane":"main","executionId":"closing",
+                "timestamp":4321,"outcome":"aborted"}),
+        ];
+        for frame in frames {
+            socket
+                .get_mut()
+                .write_all(format!("{frame}\n").as_bytes())
+                .await
+                .unwrap();
+        }
+    });
+    let opened = bounded(open_session(&f.service, f.id.clone())).await;
+    assert_eq!(opened.0, ReplyKind::Success, "{opened:?}");
+    let host = f.service.live_session(&f.id).await.unwrap();
+    bounded(f.service.shutdown()).await;
+    bounded(native).await.unwrap();
+
+    let registry = Registry::load(f.service.config.registry.clone()).unwrap();
+    assert_eq!(registry.get(&f.id).unwrap().last_turn_ended_at, Some(4321));
+    let (_, _, events) = host.buffered_replay(Some(0)).await;
+    let kinds = events
+        .iter()
+        .map(|event| event.value["type"].as_str().unwrap())
+        .collect::<Vec<_>>();
+    assert_eq!(kinds, ["agent_settled", "host_closed"]);
+    assert_eq!(host.snapshot().await.status, "closed");
+    std::fs::remove_dir_all(f.root).unwrap();
+}
+
+#[tokio::test]
 async fn archive_idle_closes_preserves_history_and_restore_never_spawns() {
     let f = Fixture::new().await;
     let files = f.native_files();

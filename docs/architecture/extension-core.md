@@ -261,6 +261,9 @@ installed-extension qualification, Unix native execution or deployment.
   Service shutdown flushes observations still awaiting a registry write and
   retries the latest observation per session retained after a write failure.
   Both include retired hosts that have left the live session map.
+  The Local Host socket stays readable after its write half closes. Core
+  correlates and publishes authoritative settlements received during this
+  drain before publishing `host_closed`.
   The service owns the live session and native host.
 - Preserve request-ID isolation, bounded queues, timeouts and cancellation
   cleanup.

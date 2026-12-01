@@ -1214,10 +1214,14 @@ impl HostSession {
                         Err(_) => break,
                     }
                 };
-                if writer_done || *closed.borrow() {
+                let draining = writer_done || *closed.borrow();
+                if draining && socket_eof.is_none() {
                     continue;
                 }
                 let Ok(mut value) = serde_json::from_str::<Value>(&line) else {
+                    if draining {
+                        continue;
+                    }
                     publish(
                         &events_reader,
                         &history_reader,
@@ -1228,7 +1232,9 @@ impl HostSession {
                     .await;
                     continue;
                 };
-                if runtime.route_external(&value).is_err() || runtime.route_file_io(&value).is_err()
+                if !draining
+                    && (runtime.route_external(&value).is_err()
+                        || runtime.route_file_io(&value).is_err())
                 {
                     if socket_eof.is_none() {
                         break;
@@ -1241,6 +1247,23 @@ impl HostSession {
                     .lock()
                     .expect("execution admission")
                     .observe(&value);
+                let _finalization = if draining {
+                    // A local Host can finish accepted work after our write
+                    // half closes. Keep observing execution correlation, but
+                    // publish only authoritative settlements before EOF.
+                    if value["type"] != "agent_settled"
+                        || execution_projection.is_some_and(|projection| !projection.settlement)
+                    {
+                        continue;
+                    }
+                    let finished = runtime.closed.lock().await;
+                    if *finished {
+                        continue;
+                    }
+                    Some(finished)
+                } else {
+                    None
+                };
                 if value["type"] == "response" {
                     runtime
                         .timings
