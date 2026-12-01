@@ -380,24 +380,26 @@ impl CompactionProbe {
 }
 
 /// Read the last [`SUMMARY_TAIL_BYTES`] of `path` and return its final
-/// `compaction` entry.
+/// `compaction` entry. Read one preceding byte to locate the first record.
 fn read_tail(path: &Path) -> Option<CompactionSummary> {
     let mut file = std::fs::File::open(path).ok()?;
     let len = file.metadata().ok()?.len();
     let start = len.saturating_sub(SUMMARY_TAIL_BYTES);
-    file.seek(SeekFrom::Start(start)).ok()?;
+    let mut partial_line = false;
+    if start > 0 {
+        file.seek(SeekFrom::Start(start - 1)).ok()?;
+        let mut preceding = [0; 1];
+        file.read_exact(&mut preceding).ok()?;
+        partial_line = preceding[0] != b'\n';
+    }
     let mut bytes = Vec::new();
-    file.take(SUMMARY_TAIL_BYTES + 1)
-        .read_to_end(&mut bytes)
-        .ok()?;
+    file.take(len - start).read_to_end(&mut bytes).ok()?;
     let text = String::from_utf8_lossy(&bytes);
-    // The first line of a partial tail is not a whole record.
-    let body = if start == 0 {
-        text.as_ref()
-    } else {
-        // A partial tail always starts mid-line, so a record boundary follows.
+    let body = if partial_line {
         let index = text.find('\n')?;
         &text[index + 1..]
+    } else {
+        text.as_ref()
     };
     for line in body.lines().rev().take(SUMMARY_TAIL_LINES) {
         if !line.contains("\"compaction\"") {
@@ -678,6 +680,27 @@ mod tests {
         assert_eq!(found.summary, "new summary");
         assert_eq!(found.timestamp, 12);
         std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn tail_keeps_a_complete_compaction_at_the_exact_byte_boundary() {
+        let path = fixture(&[
+            json!({"kind":"entry","type":"compaction","id":"boundary","timestamp":1,"summary":"Keep this summary"}),
+        ]);
+        let mut transcript = std::fs::read(&path).unwrap();
+        let header_end = transcript.iter().position(|byte| *byte == b'\n').unwrap() + 1;
+        let trailer_end = b"\"}\n";
+        transcript.extend_from_slice(b"{\"kind\":\"record\",\"type\":\"fixture\",\"data\":\"");
+        transcript.resize(
+            header_end + SUMMARY_TAIL_BYTES as usize - trailer_end.len(),
+            b'x',
+        );
+        transcript.extend_from_slice(trailer_end);
+        std::fs::write(&path, transcript).unwrap();
+
+        let found = read_tail(&path);
+        std::fs::remove_file(path).unwrap();
+        assert_eq!(found.unwrap().entry_id, "boundary");
     }
 
     #[test]
