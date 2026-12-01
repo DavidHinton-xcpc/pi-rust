@@ -2764,6 +2764,7 @@ version = "0.1.29"
 dependencies = [
  "axum",
  "futures-util",
+ "hyper-util",
  "reqwest 0.12.28",
  "rpi-extcore",
  "rpi-node-core",
