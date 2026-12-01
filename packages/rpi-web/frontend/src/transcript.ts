@@ -305,6 +305,28 @@ export interface PlanInfo {
   active: boolean;
 }
 
+/**
+ * Tools that publish a structured `details.kind === "plan"` result: plan-mode's
+ * read-only design workflow and the orchestrator's execution DAG.
+ *
+ * The name set also covers a host that returns only the prose content for
+ * these calls; the tool name still routes them to the plan card.
+ */
+export const PLAN_TOOLS = new Set([
+  "plan",
+  "plan_mode_start",
+  "plan_mode_complete",
+]);
+
+export function isPlanTool(name: string): boolean {
+  return PLAN_TOOLS.has(
+    name
+      .trim()
+      .toLowerCase()
+      .replace(/^functions\./, ""),
+  );
+}
+
 function outlineFromMarkdown(plan: string): string[] {
   const lines = plan.split("\n");
   const list: string[] = [];
@@ -319,7 +341,7 @@ function outlineFromMarkdown(plan: string): string[] {
   return (list.length > 0 ? list : headings).slice(0, 10);
 }
 
-/** Extract a structured plan from a `plan` tool call or its result. */
+/** Extract a structured plan from a plan-mode/orchestrator call or result. */
 export function planInfo(args: unknown, result: unknown): PlanInfo | null {
   let plan = "";
   let outline: string[] = [];
