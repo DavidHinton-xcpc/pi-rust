@@ -136,12 +136,14 @@ test("ask dialog is non-modal and supports manual and skipped answers", async ({
   const submit = page.getByRole("button", { name: "Submit" });
   await expect(submit).toBeEnabled();
   await submit.click();
+  // Native plugins read a choice from `values`; `dialogs::answer`, the TUI and
+  // ACP all use the same object, so a bare string is not a valid answer.
   await expect
     .poll(() => commands)
     .toContainEqual({
       type: "ui_dialog_response",
       requestId: "ask-1",
-      answer: "Use the second option because of this context.",
+      answer: { values: ["Use the second option because of this context."] },
     });
 });
 

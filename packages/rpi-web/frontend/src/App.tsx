@@ -8374,11 +8374,11 @@ function DialogOverlay({
     ui.kind !== "input";
   const [selected, setSelected] = useState<number[]>([]);
   const [manualAnswer, setManualAnswer] = useState(false);
-  const optionValue = (index: number) =>
-    options[index].value ??
-    options[index].permission ??
-    options[index].title ??
-    String(index);
+  // Every plugin reads a choice by its option title (`dialogs::answer` and the
+  // TUI/ACP bridges reject anything else), so `permission`/`value` stay display
+  // metadata here and never travel back as the answer.
+  const chosen = (index: number) =>
+    options[index].title ?? options[index].value ?? String(index);
   const freeform =
     Boolean(ui.allowFreeform ?? ui.freeform) || options.length === 0;
   const manual = manualAnswer && !freeform;
@@ -8386,18 +8386,16 @@ function DialogOverlay({
     selected.length > 0 || ((freeform || manual) && !!answer.trim());
   const submit = () => {
     if (!canSubmit || busy) return;
-    onSubmit(
-      structured
-        ? {
-            values: selected.length
-              ? selected.map((index) => String(optionValue(index)))
-              : [answer],
-            ...(answer.trim() && (ui.kind === "input" || comment)
-              ? { text: answer }
-              : {}),
-          }
-        : answer,
-    );
+    // `structured` only decides which extra controls appear; every dialog sends
+    // the same object the native host validates.
+    onSubmit({
+      values: selected.length
+        ? selected.map((index) => String(chosen(index)))
+        : [answer],
+      ...(answer.trim() && (ui.kind === "input" || comment)
+        ? { text: answer }
+        : {}),
+    });
   };
   return (
     <div className="dialog-backdrop" role="presentation">
@@ -8427,44 +8425,39 @@ function DialogOverlay({
         <h2 id="native-dialog-title">
           {ui.question ?? ui.message ?? t("question")}
         </h2>
+        {/* `message` carries the detail a plugin cannot put in the question:
+            the permission gate's exact command, or a confirmation summary. */}
+        {ui.message && ui.question && ui.message !== ui.question && (
+          <pre className="dialog-context">{ui.message}</pre>
+        )}
         {ui.context && <pre className="dialog-context">{ui.context}</pre>}
         {options.length > 0 && (
           <div className="dialog-options">
-            {options.map((option, index) => {
-              const value =
-                option.value ??
-                option.permission ??
-                option.title ??
-                String(index);
-              return (
-                <button
-                  type="button"
-                  key={`${option.title ?? "option"}-${index}`}
-                  disabled={busy}
-                  aria-pressed={
-                    multiple || comment ? selected.includes(index) : undefined
-                  }
-                  onClick={() => {
-                    if (multiple)
-                      setSelected((previous) =>
-                        previous.includes(index)
-                          ? previous.filter((item) => item !== index)
-                          : [...previous, index],
-                      );
-                    else if (comment) setSelected([index]);
-                    else
-                      onSubmit(
-                        structured ? { values: [String(value)] } : value,
-                      );
-                  }}
-                >
-                  <span>
-                    {option.title ?? String(value)}
-                    {option.description && <small>{option.description}</small>}
-                  </span>
-                </button>
-              );
-            })}
+            {options.map((option, index) => (
+              <button
+                type="button"
+                key={`${option.title ?? "option"}-${index}`}
+                disabled={busy}
+                aria-pressed={
+                  multiple || comment ? selected.includes(index) : undefined
+                }
+                onClick={() => {
+                  if (multiple)
+                    setSelected((previous) =>
+                      previous.includes(index)
+                        ? previous.filter((item) => item !== index)
+                        : [...previous, index],
+                    );
+                  else if (comment) setSelected([index]);
+                  else onSubmit({ values: [String(chosen(index))] });
+                }}
+              >
+                <span>
+                  {option.title ?? String(option.value)}
+                  {option.description && <small>{option.description}</small>}
+                </span>
+              </button>
+            ))}
           </div>
         )}
         {(freeform || comment || manual) && (
