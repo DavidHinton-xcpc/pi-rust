@@ -76,6 +76,7 @@ import {
   writeSessionRuntimePreference,
   type SessionRuntimeChoice,
 } from "./sessionRuntimePreference";
+import { rememberConnectionError } from "./connectionErrors";
 import {
   normalizeSessionAutoArchiveDays,
   sessionAutoArchiveOptions,
@@ -3364,38 +3365,16 @@ export default function App() {
     let stream: EventSource | null = null;
     let refreshingTranscript = false;
     let bufferedEvents: MessageEvent[] = [];
-    const reportConnectionError = async (message: string) => {
-      const identity = JSON.stringify([sessionId, message]);
-      // Persist only the fingerprint. Backend errors can contain local details.
-      const digest = await crypto.subtle
-        ?.digest("SHA-256", new TextEncoder().encode(identity))
-        .catch(() => null);
-      const storageKey = digest
-        ? `rpi-web-connection-error:${btoa(String.fromCharCode(...new Uint8Array(digest)))}`
-        : undefined;
-      const show = () => {
-        if (!isCurrent()) return;
-        setStatus("error");
-        setLoadingSession(false);
-        setConnectionFailed(true);
-        if (reportedConnectionErrors.current.has(identity)) return;
-        reportedConnectionErrors.current.add(identity);
-        if (storageKey) {
-          try {
-            if (localStorage.getItem(storageKey)) return;
-            localStorage.setItem(storageKey, "1");
-          } catch {
-            // The in-memory record still covers retries in this page.
-          }
-        }
-        setConnectionError(message);
-      };
-      if (storageKey && navigator.locks) {
-        // Two tabs can observe the same failure before either has recorded it.
-        await navigator.locks.request(storageKey, show).catch(show);
-      } else {
-        show();
-      }
+    const reportConnectionError = (message: string) => {
+      if (!isCurrent()) return;
+      setStatus("error");
+      setLoadingSession(false);
+      setConnectionFailed(true);
+      if (reportedConnectionErrors.current.has(message)) return;
+      reportedConnectionErrors.current.add(message);
+      // Only a digest is persisted; the text itself stays in memory.
+      if (!rememberConnectionError(sessionId, message)) return;
+      setConnectionError(message);
     };
     const failConnection = (cause: unknown) => {
       if (!isCurrent()) return;
@@ -3407,7 +3386,7 @@ export default function App() {
         return;
       }
       stream?.close();
-      void reportConnectionError(errorText(cause));
+      reportConnectionError(errorText(cause));
     };
     const restoreSnapshotStatus = (
       snapshot: Awaited<ReturnType<typeof snapshotOf>>,
