@@ -284,6 +284,10 @@ installed-extension qualification, Unix native execution or deployment.
   A gap remains an explicit resync condition. Once a transcript snapshot has
   read its native replies and replay boundary, assembly moves their owned
   message, history and event payloads into the response.
+- A saved-session preview checks native support before starting the reader.
+  On Unix it reuses the last successful check for the same absolute native
+  binary and project until the executable changes. Script wrappers and
+  binaries resolved through PATH still probe on each preview.
 - The service observer persists the latest authoritative settlement timestamp
   from a dedicated coalescing watch. It reads the retained value when it starts
   and persists the final value before releasing its subscription at closure.

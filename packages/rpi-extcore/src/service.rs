@@ -204,6 +204,7 @@ pub struct Service {
     run_timing_workers: Arc<tokio::sync::Semaphore>,
     resource_workers: Arc<tokio::sync::Semaphore>,
     preview_workers: Arc<tokio::sync::Semaphore>,
+    preview_support: Arc<preview::PreviewSupport>,
     retirement_workers: Arc<tokio::sync::Semaphore>,
     closing: Arc<std::sync::atomic::AtomicBool>,
     resource_storage_failed: Arc<std::sync::Mutex<std::collections::HashSet<String>>>,
@@ -308,6 +309,7 @@ impl Service {
             run_timing_workers: Arc::new(tokio::sync::Semaphore::new(2)),
             resource_workers: Arc::new(tokio::sync::Semaphore::new(2)),
             preview_workers: Arc::new(tokio::sync::Semaphore::new(2)),
+            preview_support: Arc::new(preview::PreviewSupport::default()),
             retirement_workers: Arc::new(tokio::sync::Semaphore::new(16)),
             closing: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             resource_storage_failed: Arc::new(std::sync::Mutex::new(
