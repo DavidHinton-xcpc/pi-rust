@@ -350,11 +350,7 @@ impl Service {
                 .unwrap_or(std::path::Path::new("."))
                 .join("projects")
         });
-        let projects = Projects::load(
-            projects,
-            root,
-            config.registry.with_file_name("projects.json"),
-        )?;
+        let projects = Projects::load_for_registry(projects, root, &config.registry)?;
         let registry = Registry::load(config.registry.clone())?;
         let title_generator = title::generator_for(&config);
         let service = Arc::new(Self {
@@ -2191,6 +2187,64 @@ impl Service {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn custom_registries_keep_project_catalogs_separate_after_legacy_load() {
+        let root = tempfile::tempdir().unwrap();
+        let project = root.path().join("projects").join("workspace");
+        std::fs::create_dir_all(&project).unwrap();
+        let start = |name| {
+            Service::new(BackendConfig {
+                project: project.clone(),
+                registry: root.path().join(name),
+                ..BackendConfig::default()
+            })
+        };
+        let rename = |name: &str| RenameProjectRequest { name: name.into() };
+        let legacy = start("sessions.json").unwrap();
+        let project_id = legacy.default_project_id.clone();
+        assert_eq!(
+            rename_project(&legacy, project_id.clone(), rename("Prior catalog"))
+                .await
+                .0,
+            ReplyKind::Success
+        );
+        let legacy_path = root.path().join("projects.json");
+        let original = std::fs::read(&legacy_path).unwrap();
+        legacy.shutdown().await;
+
+        let first = start("a.json").unwrap();
+        let second = start("b.json").unwrap();
+        for (service, title) in [(&first, "First name"), (&second, "Second name")] {
+            assert_eq!(
+                service.projects.read().await.entries[0].name,
+                "Prior catalog"
+            );
+            assert_eq!(
+                rename_project(service, project_id.clone(), rename(title))
+                    .await
+                    .0,
+                ReplyKind::Success
+            );
+            service.shutdown().await;
+        }
+        assert_eq!(std::fs::read(&legacy_path).unwrap(), original);
+        for (registry, title) in [
+            ("a.json", "First name"),
+            ("b.json", "Second name"),
+            ("sessions.json", "Prior catalog"),
+        ] {
+            let reopened = start(registry).unwrap();
+            assert_eq!(reopened.projects.read().await.entries[0].name, title);
+            reopened.shutdown().await;
+        }
+        std::fs::write(
+            root.path().join(".rpi-project-catalogs/a.json"),
+            b"corrupt catalog",
+        )
+        .unwrap();
+        assert!(start("a.json").is_err());
+    }
 
     #[test]
     fn host_version_parses_the_native_banner() {

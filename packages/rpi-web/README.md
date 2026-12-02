@@ -570,7 +570,13 @@ Environment variables are read at startup; restart the service after changing th
 
 ## Persistence and upgrades
 
-- The registry stores session IDs, titles, pinning, and archive state. Its sibling `projects.json` stores projects added through the browser.
+- The registry stores session IDs, titles, pinning, and archive state. The
+  project catalog for `sessions.json` remains in the sibling `projects.json`.
+  Custom registries keep a catalog with the same filename in the sibling
+  `.rpi-project-catalogs` directory.
+  When the custom catalog is absent, the legacy catalog supplies the initial
+  entries. The first save writes the dedicated file, which is used on later
+  restarts.
 - Source files stay in each project's directory. Native transcripts are stored by the host, or in the directory selected by `--session-dir`. The registry is not a substitute for transcript files.
 - Model configuration, credentials, and extensions belong to the service user. Persist the corresponding directories when deploying in containers.
 - After restart, saved sessions may appear offline; select a session to reopen it. Browser refreshes restore conversations from the host.

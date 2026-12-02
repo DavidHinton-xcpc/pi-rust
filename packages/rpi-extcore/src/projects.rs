@@ -47,10 +47,40 @@ impl ProjectCreation {
 
 impl Projects {
     pub fn load(configured: Vec<Project>, root: PathBuf, file: PathBuf) -> Result<Self, String> {
+        Self::load_with_fallback(configured, root, file, None)
+    }
+
+    pub(crate) fn load_for_registry(
+        configured: Vec<Project>,
+        root: PathBuf,
+        registry: &Path,
+    ) -> Result<Self, String> {
+        let name = registry
+            .file_name()
+            .ok_or_else(|| "registry path must include a filename".to_string())?;
+        let legacy = registry.with_file_name("projects.json");
+        if name == "sessions.json" {
+            return Self::load(configured, root, legacy);
+        }
+        let fallback = (name != "projects.json").then_some(legacy);
+        let file = registry.with_file_name(".rpi-project-catalogs").join(name);
+        Self::load_with_fallback(configured, root, file, fallback.as_deref())
+    }
+
+    fn load_with_fallback(
+        configured: Vec<Project>,
+        root: PathBuf,
+        file: PathBuf,
+        fallback: Option<&Path>,
+    ) -> Result<Self, String> {
         std::fs::create_dir_all(&root)
             .map_err(|e| format!("cannot create projects directory: {e}"))?;
         let root = std::fs::canonicalize(root).map_err(|e| e.to_string())?;
-        let saved: Vec<SavedProject> = match std::fs::read(&file) {
+        let bytes = std::fs::read(&file).or_else(|error| match fallback {
+            Some(legacy) if error.kind() == std::io::ErrorKind::NotFound => std::fs::read(legacy),
+            _ => Err(error),
+        });
+        let saved: Vec<SavedProject> = match bytes {
             Ok(bytes) => serde_json::from_slice(&bytes)
                 .map_err(|e| format!("cannot read project catalog: {e}"))?,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
