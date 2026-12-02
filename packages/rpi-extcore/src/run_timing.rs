@@ -495,6 +495,8 @@ fn validate_header(file: &mut File, id: &str) -> Result<(), ServiceError> {
     check_header(&v, id)
 }
 fn discover(root: &Path, id: &str) -> Result<PathBuf, ServiceError> {
+    let legacy_name = format!("{id}.jsonl");
+    let native_suffix = format!("_{id}.jsonl");
     let mut dirs = VecDeque::from([(root.to_owned(), 0)]);
     let mut count = 0;
     let mut found = None;
@@ -505,13 +507,12 @@ fn discover(root: &Path, id: &str) -> Result<PathBuf, ServiceError> {
                 return Err(limit("session file discovery exceeds 10000 entries"));
             }
             let entry = entry.map_err(io_error)?;
-            let kind = entry.file_type().map_err(io_error)?;
-            if kind.is_dir() && depth == 0 {
+            if depth == 0 && entry.file_type().map_err(io_error)?.is_dir() {
                 dirs.push_back((entry.path(), 1));
             }
             let name = entry.file_name();
             let name = name.to_string_lossy();
-            if !(name == format!("{id}.jsonl") || name.ends_with(&format!("_{id}.jsonl"))) {
+            if name != legacy_name && !name.ends_with(&native_suffix) {
                 continue;
             }
             let path = fs::canonicalize(entry.path()).map_err(io_error)?;
