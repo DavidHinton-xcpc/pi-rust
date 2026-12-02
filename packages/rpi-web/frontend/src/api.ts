@@ -575,10 +575,12 @@ async function requestOnce<T>(
     });
     if (response.status === 204) return undefined as T;
     const value: unknown = await response.json().catch((cause) => {
-      if (init?.signal?.aborted || (response.ok && controller.signal.aborted)) {
-        throw cause;
+      if (init?.signal?.aborted) throw cause;
+      if (!response.ok) return null;
+      if (cause instanceof SyntaxError) {
+        throw new ApiError("Invalid JSON response", response.status);
       }
-      return null;
+      throw cause;
     });
     if (!response.ok) {
       const error = value as { error?: unknown; code?: unknown } | null;
