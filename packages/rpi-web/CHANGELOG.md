@@ -2,6 +2,14 @@
 
 ## [Unreleased]
 
+## [0.1.107](https://github.com/pi-rust/rpi-extension/compare/rpi-web-v0.1.101...rpi-web-v0.1.107) - 2026-12-02
+
+### Fixed
+
+- *(web)* answer permission and confirm dialogs in the native shape ([#269](https://github.com/pi-rust/rpi-extension/pull/269))
+- *(web)* route plan-mode results to the plan card ([#270](https://github.com/pi-rust/rpi-extension/pull/270))
+- *(web)* offer Code Mode child inspection under its real tool name ([#271](https://github.com/pi-rust/rpi-extension/pull/271))
+
 ## [0.1.101](https://github.com/pi-rust/rpi-extension/compare/rpi-web-v0.1.100...rpi-web-v0.1.101) - 2026-11-30
 
 ### Fixed
