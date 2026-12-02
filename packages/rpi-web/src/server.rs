@@ -82,6 +82,20 @@ pub(crate) async fn run_until(
     if config.local_host_socket.is_some() && host_area.is_some() {
         return Err("localHostSocket and hostArea cannot be enabled together".into());
     }
+    // Route service-manager shutdown through the same drain as Ctrl+C and the
+    // extension lifecycle callback, while native session owners are still alive.
+    #[cfg(unix)]
+    let stop = async move {
+        use tokio::signal::unix::{signal, SignalKind};
+        if let Ok(mut terminate) = signal(SignalKind::terminate()) {
+            tokio::select! {
+                _ = stop => {},
+                _ = terminate.recv() => {},
+            }
+        } else {
+            stop.await;
+        }
+    };
     let socket = config.local_host_socket.clone();
     let asset_root = asset_root(&config);
     let files = ServeDir::new(asset_root.join("assets"));

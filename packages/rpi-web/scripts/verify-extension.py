@@ -83,20 +83,22 @@ with tempfile.TemporaryDirectory(prefix='rpi-web-extension-check-') as temporary
             assert request('/api/v1/auth')['required']
             assert request('/api/v1/auth', {'password': 'fixture-access'})['authenticated']
 
-        def stop():
+        def stop(stop_signal=signal.SIGINT):
             global process
             if process is None or process.poll() is not None:
                 return
             if os.name == 'nt':
-                # SIGTERM bypasses the Windows console lifecycle. Close this
-                # fixture's RPC children first; POSIX below tests real SIGINT.
+                # TerminateProcess bypasses the Windows console lifecycle. Close
+                # this fixture's RPC children first.
                 for session in request('/api/v1/sessions')['sessions']:
                     if session['status'] != 'offline':
                         request('/api/v1/sessions/' + session['sessionId'] + '/commands', {'type': 'stop'})
                 process.terminate()
             else:
-                process.send_signal(signal.SIGINT)
-            process.wait(timeout=15)
+                process.send_signal(stop_signal)
+            exit_code = process.wait(timeout=15)
+            if os.name != 'nt':
+                assert exit_code == 0, (stop_signal, exit_code)
             process = None
 
         try:
@@ -140,15 +142,19 @@ const {chromium, expect} = require(path.resolve(process.argv[1], 'node_modules/@
             assert stream.readline(), 'SSE did not open'
             children = []
             if os.name != 'nt':
-                children = subprocess.check_output(['ps', '-o', 'pid=', '--ppid', str(process.pid)], text=True).split()
+                table = subprocess.check_output(['ps', '-axo', 'pid=,ppid='], text=True)
+                children = [pid for pid, parent in (map(int, line.split()) for line in table.splitlines())
+                            if parent == process.pid]
                 assert len(children) == 1, 'RPC child started another Web server'
-            stop()
+            stop(signal.SIGTERM)
+            if os.name != 'nt':
+                stream.read()
             stream.close()
             if os.name != 'nt':
                 for pid in children:
                     for _ in range(50):
                         try:
-                            os.kill(int(pid), 0)
+                            os.kill(pid, 0)
                         except ProcessLookupError:
                             break
                         time.sleep(.1)
