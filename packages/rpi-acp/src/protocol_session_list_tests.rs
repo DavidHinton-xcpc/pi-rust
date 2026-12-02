@@ -202,30 +202,30 @@ async fn invalid_captured_root_affects_list_only() {
 
 #[tokio::test]
 async fn list_dispatcher_cancel_is_typed_and_does_not_cancel_other_list() {
-    use rpi_plugin_sdk::stdio::InputLine;
     let root = std::env::temp_dir().join(format!("acp-list-cancel-{}", uuid::Uuid::new_v4()));
     let (output, peer) = tokio::io::duplex(16_384);
     let writer = Arc::new(Writer::with_output(output));
     let mut lines = BufReader::new(peer).lines();
-    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Value>();
-    // Queue all three before yielding so cancellation precedes task polling.
-    tx.send(json!({"jsonrpc":"2.0","id":1,"method":"session/list"}))
-        .unwrap();
-    tx.send(json!({"jsonrpc":"2.0","id":"1","method":"session/list"}))
-        .unwrap();
-    tx.send(json!({"jsonrpc":"2.0","method":"$/cancel_request","params":{"requestId":1}}))
-        .unwrap();
+    let (tx, rx) = tokio::sync::mpsc::channel(INPUT_QUEUE_CAPACITY);
+    // Preload the dispatch queue so the typed cancellation reaches the task
+    // before it runs. Stdin ingress yields between messages.
+    for message in [
+        json!({"jsonrpc":"2.0","id":1,"method":"session/list"}),
+        json!({"jsonrpc":"2.0","id":"1","method":"session/list"}),
+        json!({"jsonrpc":"2.0","method":"$/cancel_request","params":{"requestId":1}}),
+    ] {
+        tx.try_send(parse_rpc_message(message)).unwrap();
+    }
+    let (outcome_tx, outcome_rx) = oneshot::channel();
     let (_stop_tx, stop) = watch::channel(false);
-    let server = run_connection(
+    let server = dispatch_connection(
         stop,
-        || match rx.try_recv() {
-            Ok(message) => Ok(InputLine::Line(message.to_string())),
-            Err(tokio::sync::mpsc::error::TryRecvError::Empty) => Ok(InputLine::Pending),
-            Err(_) => Ok(InputLine::Eof),
-        },
-        None,
+        rx,
+        outcome_rx,
         writer,
         Ok(root.clone()),
+        Arc::new(Mutex::new(HashMap::new())),
+        |_, _, _, _| async { Err("no session opening in this fixture".to_owned()) },
     );
     let client = async {
         let mut responses = Vec::new();
@@ -243,6 +243,7 @@ async fn list_dispatcher_cancel_is_typed_and_does_not_cancel_other_list() {
         // EOF happens only after both completions, so it cannot explain the
         // cancelled response or suppress a duplicate completion unnoticed.
         drop(tx);
+        outcome_tx.send(Ok(())).unwrap();
         assert!(lines.next_line().await.unwrap().is_none());
     };
     let (code, ()) = tokio::time::timeout(std::time::Duration::from_secs(10), async {
