@@ -256,6 +256,7 @@ installed-extension qualification, Unix native execution or deployment.
 - The turn-end watcher remembers its live session's transcript location for
   compaction naming. It checks the native header of the opened file before
   reading the bounded tail and resolves the location again when validation fails.
+  A user-assigned title bypasses the compaction probe.
 - Naming resolves compaction context from the parent chain of the live native
   leaf. Without a verified compaction, a fork or clone uses up to four user
   previews from its branch when the bounded tail confirms native copied those

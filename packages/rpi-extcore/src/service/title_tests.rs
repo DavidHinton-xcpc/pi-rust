@@ -493,12 +493,25 @@ async fn a_user_rename_is_never_replaced_by_a_later_anchor() {
         (Some("My own name".into()), Some("user".into()))
     );
 
-    // A compaction settlement is another anchor; the user title must survive.
+    // A manual rename makes later compaction probes unnecessary.
+    let cwd = fixture.root.join("sessions/cwd");
+    std::fs::create_dir_all(&cwd).unwrap();
+    std::fs::write(
+        cwd.join(format!("renamed_{SESSION}.jsonl")),
+        format!(
+            "{}\n{}\n",
+            json!({"kind":"header","version":4,"id":SESSION,"createdAt":0,"cwd":"."}),
+            json!({"kind":"entry","type":"compaction","id":"c1","seq":1,"timestamp":1,"summary":"Existing work"}),
+        ),
+    )
+    .unwrap();
+    let mut probe = None;
     fixture
         .service
-        .note_compaction_anchor(SESSION, i64::MIN, &mut None)
+        .note_compaction_anchor(SESSION, i64::MIN, &mut probe)
         .await;
-    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    assert!(probe.is_none(), "watcher looked up the transcript after a user rename");
+    fixture.service.drain_title_tasks().await;
     assert_eq!(fixture.title().await.0.as_deref(), Some("My own name"));
     fixture.cleanup().await;
 }

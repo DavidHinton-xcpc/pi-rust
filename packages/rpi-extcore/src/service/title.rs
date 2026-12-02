@@ -87,7 +87,21 @@ impl Service {
         {
             return;
         }
-        let Ok(project) = session_project(self, id).await else {
+        let project_id = {
+            let registry = self.registry.read().await;
+            let Some(entry) = registry
+                .get(id)
+                .filter(|entry| naming::replaceable(entry.title_source.as_deref()))
+            else {
+                return;
+            };
+            entry
+                .project_id
+                .as_deref()
+                .unwrap_or(&self.default_project_id)
+                .to_owned()
+        };
+        let Ok(project) = project_by_id(self, &project_id).await else {
             return;
         };
         let Some(summary) = self.compaction_summary(&project, id, probe, None).await else {
