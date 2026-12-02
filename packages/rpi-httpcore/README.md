@@ -90,6 +90,13 @@ file. The file limit is 20 MiB. The parser reads up to 20 MiB plus 64 KiB to
 allow for multipart framing and part headers. A size limit reached during the
 upload returns 413.
 
+## Project file downloads
+
+`GET /api/v1/projects/{id}/download` returns a project file of up to 40 MiB
+as an opaque attachment. The response includes an ASCII download name and an
+encoded UTF-8 name for non-ASCII characters. Control characters in file names
+are replaced with underscores in the download name.
+
 ## Project images
 
 `GET /api/v1/projects/{id}/image?path=artifacts/example.png` returns raw image bytes

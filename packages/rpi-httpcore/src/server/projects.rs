@@ -7,6 +7,7 @@ use axum::{
     http::StatusCode,
     response::{IntoResponse, Response},
 };
+use percent_encoding::{utf8_percent_encode, AsciiSet, NON_ALPHANUMERIC};
 use rpi_extcore::{
     reply::{failure, IntoReply, ReplyKind},
     resources::ResourceScope,
@@ -208,10 +209,7 @@ pub(super) async fn project_download(
     match service::project_download(&state.backend, id, query).await {
         Ok(download) => {
             // An opaque attachment: the browser must never render these bytes.
-            let disposition = format!(
-                "attachment; filename=\"{}\"",
-                download.file_name.replace(['"', '\\'], "_")
-            );
+            let disposition = attachment_disposition(&download.file_name);
             (
                 [
                     (axum::http::header::CONTENT_TYPE, "application/octet-stream"),
@@ -226,6 +224,22 @@ pub(super) async fn project_download(
                 .into_response()
         }
         Err(error) => HttpReply(error.into_reply()).into_response(),
+    }
+}
+
+fn attachment_disposition(file_name: &str) -> String {
+    const FILENAME_ENCODE_SET: &AsciiSet = &NON_ALPHANUMERIC.remove(b'.');
+    let file_name = file_name.replace(
+        |character: char| character.is_control() || matches!(character, '"' | '\\'),
+        "_",
+    );
+    let ascii_name = file_name.replace(|character: char| !character.is_ascii(), "_");
+    let disposition = format!("attachment; filename=\"{ascii_name}\"");
+    if file_name.is_ascii() {
+        disposition
+    } else {
+        let encoded = utf8_percent_encode(&file_name, FILENAME_ENCODE_SET);
+        format!("{disposition}; filename*=UTF-8''{encoded}")
     }
 }
 
@@ -338,6 +352,22 @@ mod tests {
     use rpi_extcore::service::{list_projects, BackendConfig, Service};
     use std::sync::Arc;
     use tower::ServiceExt;
+
+    #[test]
+    fn download_disposition_preserves_safe_names_and_encodes_unicode() {
+        for (file_name, expected) in [
+            ("plain text.txt", "attachment; filename=\"plain text.txt\""),
+            ("line\nbreak.txt", "attachment; filename=\"line_break.txt\""),
+            ("quotes\".txt", "attachment; filename=\"quotes_.txt\""),
+            (
+                "预算 2026.txt",
+                "attachment; filename=\"__ 2026.txt\"; filename*=UTF-8''%E9%A2%84%E7%AE%97%202026.txt",
+            ),
+        ] {
+            let disposition = super::attachment_disposition(file_name);
+            assert_eq!(axum::http::HeaderValue::from_str(&disposition).unwrap(), expected);
+        }
+    }
 
     #[tokio::test]
     async fn upload_distinguishes_the_file_limit_from_multipart_framing() {
