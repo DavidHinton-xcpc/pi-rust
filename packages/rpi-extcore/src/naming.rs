@@ -382,6 +382,11 @@ impl CompactionProbe {
         &self,
         leaf: Option<&str>,
     ) -> std::io::Result<Option<CompactionSummary>> {
+        let mut file = self.open_cached_transcript()?;
+        Ok(read_tail(&mut file, leaf))
+    }
+
+    fn open_cached_transcript(&self) -> std::io::Result<std::fs::File> {
         let path = self.path.as_deref().ok_or_else(|| {
             std::io::Error::new(std::io::ErrorKind::NotFound, "no cached native transcript")
         })?;
@@ -406,13 +411,18 @@ impl CompactionProbe {
             crate::history::page::MAX_PAGE_BYTES,
         )
         .map_err(std::io::Error::other)?;
-        Ok(read_tail(&mut file, leaf))
+        Ok(file)
     }
 }
 
 /// Read the last [`SUMMARY_TAIL_BYTES`] of the open file and return its final
 /// `compaction` entry. Read one preceding byte to locate the first record.
 fn read_tail(file: &mut std::fs::File, leaf: Option<&str>) -> Option<CompactionSummary> {
+    let (bytes, first_line) = read_tail_bytes(file)?;
+    latest_compaction(&String::from_utf8_lossy(&bytes[first_line..]), leaf)
+}
+
+fn read_tail_bytes(file: &mut std::fs::File) -> Option<(Vec<u8>, usize)> {
     let len = file.metadata().ok()?.len();
     let start = len.saturating_sub(SUMMARY_TAIL_BYTES);
     let mut partial_line = false;
@@ -426,13 +436,15 @@ fn read_tail(file: &mut std::fs::File, leaf: Option<&str>) -> Option<CompactionS
     }
     let mut bytes = Vec::new();
     file.take(len - start).read_to_end(&mut bytes).ok()?;
-    let text = String::from_utf8_lossy(&bytes);
-    let body = if partial_line {
-        let index = text.find('\n')?;
-        &text[index + 1..]
+    let first_line = if partial_line {
+        bytes.iter().position(|byte| *byte == b'\n')? + 1
     } else {
-        text.as_ref()
+        0
     };
+    Some((bytes, first_line))
+}
+
+fn latest_compaction(body: &str, leaf: Option<&str>) -> Option<CompactionSummary> {
     let mut next = leaf.map(str::to_owned);
     for line in body.lines().rev().take(SUMMARY_TAIL_LINES) {
         if next.is_none() && !line.contains("\"compaction\"") {
@@ -511,16 +523,7 @@ pub async fn recent_user_prompts(
     exclude: &str,
     limit: usize,
 ) -> Vec<String> {
-    recent_user_prompts_at(session, exclude, limit, None).await
-}
-
-pub(crate) async fn recent_user_prompts_at(
-    session: &crate::host::HostSession,
-    exclude: &str,
-    limit: usize,
-    leaf: Option<&str>,
-) -> Vec<String> {
-    recent_user_context(session, exclude, limit, leaf)
+    recent_user_context(session, exclude, limit, None)
         .await
         .map(|(_, prompts)| prompts)
         .unwrap_or_default()
@@ -532,14 +535,7 @@ pub(crate) async fn recent_user_context(
     limit: usize,
     leaf: Option<&str>,
 ) -> Option<(Option<String>, Vec<String>)> {
-    let mut query = json!({"limit": limit.clamp(1, 10), "role": "user"});
-    if let Some(leaf) = leaf {
-        query["leafId"] = json!(leaf);
-    }
-    let data = session
-        .command("get_message_summaries", query, Duration::from_secs(10))
-        .await
-        .ok()?;
+    let data = recent_user_page(session, limit, leaf).await?;
     let messages = data.get("messages")?.as_array()?;
     let leaf = data["leafId"]
         .as_str()
@@ -558,6 +554,104 @@ pub(crate) async fn recent_user_context(
         prompts.drain(..prompts.len() - limit);
     }
     Some((leaf, prompts))
+}
+
+async fn recent_user_page(
+    session: &crate::host::HostSession,
+    limit: usize,
+    leaf: Option<&str>,
+) -> Option<Value> {
+    let mut query = json!({"limit": limit.clamp(1, 10), "role": "user"});
+    if let Some(leaf) = leaf {
+        query["leafId"] = json!(leaf);
+    }
+    session
+        .command("get_message_summaries", query, Duration::from_secs(10))
+        .await
+        .ok()
+}
+
+/// Read the fork's native tail once, preferring compaction context on the live
+/// branch. Inherited previews require both native branch membership and proof
+/// that native copied their entries when it created the fork.
+pub(crate) async fn fork_naming_context(
+    project: PathBuf,
+    configured: Option<PathBuf>,
+    id: String,
+    session: &crate::host::HostSession,
+    leaf: Option<&str>,
+) -> Option<String> {
+    let active_leaf = leaf.map(str::to_owned);
+    let (bytes, first_line, summary) = tokio::task::spawn_blocking(move || {
+        let mut probe = CompactionProbe::new(&project, configured, &id).ok()?;
+        probe.path = Some(crate::history::find_saved_session(&probe.root, &id).ok()?);
+        let mut file = probe.open_cached_transcript().ok()?;
+        let (bytes, first_line) = read_tail_bytes(&mut file)?;
+        let summary = active_leaf.as_deref().and_then(|leaf| {
+            latest_compaction(&String::from_utf8_lossy(&bytes[first_line..]), Some(leaf))
+        });
+        Some((bytes, first_line, summary))
+    })
+    .await
+    .ok()??;
+    if let Some(summary) = summary {
+        return Some(compaction_context(&summary.summary));
+    }
+    const MAX_INHERITED_PROMPTS: usize = 4;
+    let page = recent_user_page(session, MAX_INHERITED_PROMPTS + 1, leaf).await?;
+    if leaf.is_some() && page["leafId"].as_str() != leaf {
+        return None;
+    }
+    tokio::task::spawn_blocking(move || {
+        let body = String::from_utf8_lossy(&bytes[first_line..]);
+        let candidates: Vec<_> = page
+            .get("messages")?
+            .as_array()?
+            .iter()
+            .rev()
+            .take(MAX_INHERITED_PROMPTS + 1)
+            .filter_map(|message| {
+                let id = message["entryId"].as_str()?;
+                let preview = message["preview"].as_str()?.trim();
+                (!preview.is_empty()).then_some((id, preview))
+            })
+            .collect();
+        if candidates.is_empty() {
+            return None;
+        }
+        let mut copied = std::collections::HashSet::new();
+        for line in body.lines().rev().take(SUMMARY_TAIL_LINES) {
+            if !line.contains("\"message\"") {
+                continue;
+            }
+            let Ok(value) = serde_json::from_str::<Value>(line) else {
+                continue;
+            };
+            // Native v4 forks copy entries with an explicit null lane. Normal
+            // appends to the destination, including prompts, name their lane.
+            if value["kind"] == "entry"
+                && value["type"] == "message"
+                && value.get("lane").is_some_and(Value::is_null)
+            {
+                if let Some((id, _)) = candidates
+                    .iter()
+                    .find(|(id, _)| value["id"].as_str() == Some(*id))
+                {
+                    copied.insert(*id);
+                }
+            }
+        }
+        let mut prompts: Vec<_> = candidates
+            .into_iter()
+            .filter(|(id, _)| copied.contains(id))
+            .take(MAX_INHERITED_PROMPTS)
+            .map(|(_, preview)| preview.to_owned())
+            .collect();
+        prompts.reverse();
+        inherited_context(&prompts)
+    })
+    .await
+    .ok()?
 }
 
 /// Wrap one compaction summary for the naming prompt.

@@ -522,12 +522,15 @@ async fn naming_can_be_disabled_for_the_service() {
 
 #[tokio::test]
 async fn fork_prompts_inherit_the_previous_requests_as_context() {
+    let prompt = format!("Fix the OAuth login redirect loop {}", "again ".repeat(100));
+    let preview = prompt.chars().take(140).collect::<String>().trim_end().to_owned();
     let fixture = Fixture::new(
         Some("Inherited work"),
         true,
         json!({"messages":[
             {"entryId":"u1","role":"user","preview":"Design the schema","timestamp":1,"hasImages":false},
-            {"entryId":"u2","role":"user","preview":"Fix the OAuth login redirect loop","timestamp":2,"hasImages":false}
+            {"entryId":"u2","role":"user","preview":preview,"timestamp":2,"hasImages":false},
+            {"entryId":"u3","role":"user","preview":preview,"timestamp":3,"hasImages":false}
         ]}),
     )
     .await;
@@ -541,16 +544,30 @@ async fn fork_prompts_inherit_the_previous_requests_as_context() {
         entry.parent_session_id = Some("source".into());
         registry.upsert(entry).unwrap();
     }
-    fixture.prompt("Fix the OAuth login redirect loop").await;
+    let cwd = fixture.root.join("sessions/cwd");
+    std::fs::create_dir_all(&cwd).unwrap();
+    std::fs::write(
+        cwd.join(format!("fork_{SESSION}.jsonl")),
+        format!(
+            "{}\n{}\n{}\n{}\n",
+            json!({"kind":"header","version":4,"id":SESSION,"createdAt":0,"cwd":"."}),
+            json!({"kind":"entry","type":"message","id":"u1","lane":null,"parentId":null,"seq":1,"timestamp":1}),
+            json!({"kind":"entry","type":"message","id":"u2","lane":null,"parentId":"u1","seq":2,"timestamp":2}),
+            json!({"kind":"entry","type":"message","id":"u3","lane":"main","parentId":"u2","seq":3,"timestamp":3}),
+        ),
+    )
+    .unwrap();
+    *fixture.native_leaf.lock().unwrap() = Some("u3".into());
+    fixture.prompt(&prompt).await;
 
     fixture.titles.wait_for_requests(1).await;
     let requests = fixture.titles.requests();
     assert_eq!(requests.len(), 1);
-    assert_eq!(requests[0].prompt, "Fix the OAuth login redirect loop");
+    assert_eq!(requests[0].prompt, prompt.trim());
     let context = requests[0].context.as_deref().expect("inherited context");
-    // The fork's own prompt is not repeated as inherited material.
+    // An inherited request can have exactly the same preview as the new one.
     assert!(context.contains("Design the schema"), "{context}");
-    assert!(!context.contains("Fix the OAuth login redirect loop"), "{context}");
+    assert_eq!(context.matches(&preview).count(), 1, "{context}");
     fixture.wait_for_auto_title().await;
     assert_eq!(
         fixture.title().await,

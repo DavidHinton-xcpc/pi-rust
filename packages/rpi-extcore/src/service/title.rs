@@ -266,22 +266,14 @@ impl Service {
                     .unwrap_or_default();
                 let context = match session.as_ref().filter(|_| is_fork) {
                     Some(session) => {
-                        let summary = match leaf {
-                            Some(leaf) => {
-                                self.compaction_summary(&project, id, &mut None, Some(leaf))
-                                    .await
-                            }
-                            None => None,
-                        };
-                        match summary {
-                            Some(summary) => Some(naming::compaction_context(&summary.summary)),
-                            None => {
-                                let inherited =
-                                    naming::recent_user_prompts_at(session, prompt.trim(), 4, leaf)
-                                        .await;
-                                naming::inherited_context(&inherited)
-                            }
-                        }
+                        naming::fork_naming_context(
+                            project.root.clone(),
+                            self.config.session_dir.clone(),
+                            id.to_owned(),
+                            session,
+                            leaf,
+                        )
+                        .await
                     }
                     None => None,
                 };
