@@ -108,6 +108,12 @@ The Web client maps local raster image references to the selected project's imag
 endpoint. This requires a backend containing this route; restarting an older
 backend without upgrading it will not add image support.
 
+## Project Git status
+
+`GET /api/v1/projects/{id}/git/status` reports the checkout root in
+`repositoryRoot`. For linked worktrees, `isWorktree` is true and `worktreePath`
+is the linked checkout root. These paths preserve whitespace in directory names.
+
 ## Run timings
 
 `POST /api/v1/sessions/{id}/run-timings/query` reads persisted native v4 run

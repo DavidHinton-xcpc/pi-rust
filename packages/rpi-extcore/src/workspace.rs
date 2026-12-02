@@ -727,6 +727,15 @@ fn parse_status(output: &str, prefix: &str) -> Vec<Value> {
     files
 }
 
+fn git_output_path(output: &str) -> &str {
+    let path = output.strip_suffix('\n').unwrap_or(output);
+    if cfg!(windows) {
+        path.strip_suffix('\r').unwrap_or(path)
+    } else {
+        path
+    }
+}
+
 pub async fn status(project: &Project) -> Reply {
     let (valid, repository_root) = git(project, &["rev-parse", "--show-toplevel"]).await?;
     if !valid {
@@ -752,26 +761,31 @@ pub async fn status(project: &Project) -> Reply {
     if !named_branch {
         branch = git(project, &["rev-parse", "--short", "HEAD"]).await?.1;
     }
-    let (_, prefix) = git(project, &["rev-parse", "--show-prefix"]).await?;
-    let (_, directories) = git(
-        project,
-        &["rev-parse", "--absolute-git-dir", "--git-common-dir"],
-    )
-    .await?;
-    let mut directories = directories.lines();
-    let is_worktree =
-        directories
-            .next()
-            .zip(directories.next())
-            .and_then(|(git_dir, common_dir)| {
-                let git_dir = project.root.join(git_dir).canonicalize().ok()?;
-                let common_dir = project.root.join(common_dir).canonicalize().ok()?;
-                Some(git_dir != common_dir)
-            });
+    // Git writes paths verbatim, including embedded newlines. Read each
+    // directory from its own stdout so there is no ambiguous separator.
+    let ((_, prefix), (has_git_dir, git_dir), (has_common_dir, common_dir)) = tokio::try_join!(
+        git(project, &["rev-parse", "--show-prefix"]),
+        git(project, &["rev-parse", "--absolute-git-dir"]),
+        git(project, &["rev-parse", "--git-common-dir"]),
+    )?;
+    let is_worktree = if has_git_dir && has_common_dir {
+        let git_dir = project.root.join(git_output_path(&git_dir)).canonicalize();
+        let common_dir = project
+            .root
+            .join(git_output_path(&common_dir))
+            .canonicalize();
+        git_dir
+            .ok()
+            .zip(common_dir.ok())
+            .map(|(git_dir, common_dir)| git_dir != common_dir)
+    } else {
+        None
+    };
+    let repository_root = git_output_path(&repository_root);
     Ok(
         json!({"isRepository":true,"branch":branch.trim(),"isDetached":!named_branch,
-            "repositoryRoot":repository_root.trim(),"isWorktree":is_worktree,
-            "worktreePath":if is_worktree == Some(true) { Some(repository_root.trim()) } else { None },
+            "repositoryRoot":repository_root,"isWorktree":is_worktree,
+            "worktreePath":if is_worktree == Some(true) { Some(repository_root) } else { None },
             "files":parse_status(&output, prefix.trim_end_matches(['\r', '\n']))}),
     )
 }
@@ -1424,6 +1438,36 @@ mod tests {
                 .0
         );
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn git_status_preserves_whitespace_in_repository_and_worktree_paths() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("main\ncheckout ");
+        let linked = temp.path().join("linked worktree\n");
+        std::fs::create_dir(&root).unwrap();
+        let main = Project::new(&root).unwrap();
+        for args in [
+            vec!["init"],
+            vec!["config", "user.email", "test@example.com"],
+            vec!["config", "user.name", "Test"],
+            vec!["commit", "--allow-empty", "-m", "initial"],
+            vec!["worktree", "add", "--detach", linked.to_str().unwrap()],
+        ] {
+            assert!(git(&main, &args).await.unwrap().0);
+        }
+
+        let main_status = status(&main).await.unwrap();
+        assert_eq!(main_status["repositoryRoot"], main.path);
+        assert_eq!(main_status["isWorktree"], false);
+        assert!(main_status["worktreePath"].is_null());
+
+        let linked = Project::new(&linked).unwrap();
+        let linked_status = status(&linked).await.unwrap();
+        assert_eq!(linked_status["repositoryRoot"], linked.path);
+        assert_eq!(linked_status["isWorktree"], true);
+        assert_eq!(linked_status["worktreePath"], linked.path);
     }
 
     /// The reported failure: an agent creates a linked worktree as a sibling
