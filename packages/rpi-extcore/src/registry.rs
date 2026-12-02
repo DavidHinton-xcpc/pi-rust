@@ -213,12 +213,8 @@ impl Registry {
         pinned: Option<bool>,
         archived: Option<bool>,
         tags: Option<Vec<String>>,
-    ) -> Result<(SessionPreferences, SessionPreferences), String> {
-        if self.get(id).is_none() {
-            return Err("session not found".into());
-        }
-        let normalized_tags = tags.map(normalize_tags).transpose()?;
-        let previous = self.preferences(id);
+    ) -> (Option<SessionPreferences>, SessionPreferences) {
+        let previous = self.preferences.get(id).cloned();
         let value = self.preferences.entry(id.into()).or_default();
         if let Some(pinned) = pinned {
             value.pinned = pinned;
@@ -226,10 +222,18 @@ impl Registry {
         if let Some(archived) = archived {
             value.archived = archived;
         }
-        if let Some(tags) = normalized_tags {
+        if let Some(tags) = tags {
             value.tags = tags;
         }
-        Ok((previous, value.clone()))
+        (previous, value.clone())
+    }
+
+    fn restore_preferences(&mut self, id: &str, previous: Option<SessionPreferences>) {
+        if let Some(previous) = previous {
+            self.preferences.insert(id.into(), previous);
+        } else {
+            self.preferences.remove(id);
+        }
     }
 
     pub fn update_preferences(
@@ -239,17 +243,23 @@ impl Registry {
         archived: Option<bool>,
         tags: Option<Vec<String>>,
     ) -> Result<SessionPreferences, String> {
-        let (previous, result) = self.update_preferences_in_memory(id, pinned, archived, tags)?;
+        if self.get(id).is_none() {
+            return Err("session not found".into());
+        }
+        let tags = tags.map(normalize_tags).transpose()?;
+        let (previous, result) = self.update_preferences_in_memory(id, pinned, archived, tags);
+        if self.attached.contains(id) {
+            return Ok(result);
+        }
         if let Err(error) = self.save_result() {
-            self.preferences.insert(id.into(), previous);
+            self.restore_preferences(id, previous);
             return Err(error);
         }
         Ok(result)
     }
 
-    /// Apply one metadata patch to several known sessions and persist the
-    /// registry once. On a save failure every preference is restored, so a
-    /// bulk update is atomic from the registry's point of view.
+    /// Apply one metadata patch atomically. A batch containing standalone
+    /// sessions persists the registry once. Attached-only batches stay in memory.
     pub fn update_preferences_bulk(
         &mut self,
         ids: &[String],
@@ -257,30 +267,24 @@ impl Registry {
         archived: Option<bool>,
         tags: Option<Vec<String>>,
     ) -> Result<Vec<SessionPreferences>, String> {
-        let normalized_tags = tags.map(normalize_tags).transpose()?;
+        let tags = tags.map(normalize_tags).transpose()?;
+        if ids.iter().any(|id| self.get(id).is_none()) {
+            return Err("session not found".into());
+        }
         let mut previous = Vec::with_capacity(ids.len());
         let mut results = Vec::with_capacity(ids.len());
         for id in ids {
-            if self.get(id).is_none() {
-                return Err("session not found".into());
-            }
-            let old = self.preferences(id);
-            let value = self.preferences.entry(id.clone()).or_default();
-            if let Some(pinned) = pinned {
-                value.pinned = pinned;
-            }
-            if let Some(archived) = archived {
-                value.archived = archived;
-            }
-            if let Some(tags) = normalized_tags.clone() {
-                value.tags = tags;
-            }
-            previous.push((id.clone(), old));
-            results.push(value.clone());
+            let (old, value) =
+                self.update_preferences_in_memory(id, pinned, archived, tags.clone());
+            previous.push(old);
+            results.push(value);
+        }
+        if ids.iter().all(|id| self.attached.contains(id)) {
+            return Ok(results);
         }
         if let Err(error) = self.save_result() {
-            for (id, old) in previous {
-                self.preferences.insert(id, old);
+            for (id, old) in ids.iter().zip(previous).rev() {
+                self.restore_preferences(id, old);
             }
             return Err(error);
         }
@@ -988,6 +992,66 @@ mod tests {
             )
             .is_err());
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn attached_preferences_do_not_write_the_registry_and_mixed_batches_roll_back() {
+        let dir = std::env::temp_dir().join(format!("rpi-area-prefs-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&dir).unwrap();
+        let path = dir.join("sessions.json");
+        let saved_bytes = br#"{"sessions":[{"sessionId":"saved"}]}"#;
+        std::fs::write(&path, saved_bytes).unwrap();
+        let mut registry = Registry::load(path.clone()).unwrap();
+        registry
+            .attach(RegistryEntry {
+                session_id: "area".into(),
+                ..registry.get("saved").unwrap().clone()
+            })
+            .unwrap();
+        std::fs::create_dir(path.with_extension("json.tmp")).unwrap();
+
+        let pin = registry.update_preferences("area", Some(true), None, None);
+        let tags = registry.update_preferences_bulk(
+            &["area".into()],
+            None,
+            None,
+            Some(vec!["work".into()]),
+        );
+        let mixed = registry.update_preferences_bulk(
+            &["area".into(), "saved".into(), "saved".into()],
+            Some(false),
+            None,
+            Some(vec!["unsaved".into()]),
+        );
+        let current_bytes = std::fs::read(path).unwrap();
+        std::fs::remove_dir_all(dir).unwrap();
+
+        assert!(pin.unwrap().pinned);
+        assert_eq!(tags.unwrap()[0].tags, ["work"]);
+        assert!(mixed.is_err());
+        assert!(registry.preferences("area").pinned);
+        assert_eq!(registry.preferences("area").tags, ["work"]);
+        assert!(!registry.preferences.contains_key("saved"));
+        assert_eq!(current_bytes, saved_bytes);
+    }
+
+    #[test]
+    fn unknown_session_leaves_bulk_preferences_unchanged() {
+        let dir = std::env::temp_dir().join(format!("rpi-bulk-prefs-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&dir).unwrap();
+        let path = dir.join("sessions.json");
+        std::fs::write(&path, br#"{"sessions":[{"sessionId":"saved"}]}"#).unwrap();
+        let mut registry = Registry::load(path).unwrap();
+        let result = registry.update_preferences_bulk(
+            &["saved".into(), "unknown".into()],
+            Some(true),
+            None,
+            None,
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+
+        assert!(result.is_err());
+        assert!(!registry.preferences.contains_key("saved"));
     }
 
     #[test]

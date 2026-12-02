@@ -46,6 +46,8 @@ In `web.json`, set `"hostArea": true` for the native default, `"hostArea": "work
 
 Open the shared Session from the session list to see saved messages, send text prompts, follow live responses, and cancel runs. The native Host owns its Agent and tools. Web shuts down its connection when it exits. Other Web sessions continue to use the ordinary RPC backend.
 
+Web keeps an attached Area session's pin and tags for the lifetime of the current Web service.
+
 ### Use one local Host for all Web sessions
 
 On Unix, configure `localHostSocket` in `web.json` to connect directly to an
