@@ -571,12 +571,20 @@ fn atomic_write_registry(
     mut checkpoint: impl FnMut(RegistryWriteStage) -> std::io::Result<()>,
 ) -> std::io::Result<()> {
     use std::io::Write;
-    struct Temp(PathBuf);
-    impl Drop for Temp {
+    struct Temp<'a>(Option<&'a std::path::Path>);
+    impl Drop for Temp<'_> {
         fn drop(&mut self) {
-            let _ = std::fs::remove_file(&self.0);
+            if let Some(path) = self.0 {
+                let _ = std::fs::remove_file(path);
+            }
         }
     }
+    #[cfg(unix)]
+    let parent = std::fs::File::open(
+        path.parent()
+            .filter(|parent| !parent.as_os_str().is_empty())
+            .unwrap_or(std::path::Path::new(".")),
+    )?;
     let temp = path.with_extension("json.tmp");
     // Never truncate a stale/foreign temp, follow its link or infer success from
     // it. A crash-left temp needs deliberate owner inspection/removal.
@@ -584,21 +592,18 @@ fn atomic_write_registry(
         .write(true)
         .create_new(true)
         .open(&temp)?;
-    let _cleanup = Temp(temp.clone());
+    let mut cleanup = Temp(Some(&temp));
     checkpoint(RegistryWriteStage::BeforeWrite)?;
     file.write_all(raw)?;
     file.sync_all()?;
     drop(file);
     checkpoint(RegistryWriteStage::BeforeRename)?;
     std::fs::rename(&temp, path)?;
+    // Rename consumed the temporary path. A later writer can create it now.
+    cleanup.0 = None;
     checkpoint(RegistryWriteStage::AfterRename)?;
     #[cfg(unix)]
-    std::fs::File::open(
-        path.parent()
-            .filter(|parent| !parent.as_os_str().is_empty())
-            .unwrap_or(std::path::Path::new(".")),
-    )?
-    .sync_all()?;
+    parent.sync_all()?;
     // Windows std has no portable directory sync. File contents are flushed
     // before rename; acknowledged process-crash persistence is not a claim of
     // power-loss durability for the parent directory/rename on that platform.
@@ -681,6 +686,62 @@ fn unix_ms() -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn registry_write_does_not_remove_a_successor_temporary_file() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("registry.json");
+        let temp = path.with_extension("json.tmp");
+
+        atomic_write_registry(&path, b"current registry", |stage| {
+            if stage == RegistryWriteStage::AfterRename {
+                std::fs::write(&temp, b"next writer's temporary data")?;
+            }
+            Ok(())
+        })
+        .unwrap();
+
+        assert_eq!(std::fs::read(&path).unwrap(), b"current registry");
+        assert_eq!(
+            std::fs::read(&temp).unwrap(),
+            b"next writer's temporary data"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn registry_write_checks_directory_access_before_replacing_the_file() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let root = tempfile::tempdir().unwrap();
+        let directory = root.path().join("registry");
+        std::fs::create_dir(&directory).unwrap();
+        let path = directory.join("registry.json");
+        std::fs::write(
+            &path,
+            br#"{"sessions":[{"sessionId":"a","title":"Original"}]}"#,
+        )
+        .unwrap();
+        let mut registry = Registry::load(path.clone()).unwrap();
+        let original_permissions = std::fs::metadata(&directory).unwrap().permissions();
+        std::fs::set_permissions(&directory, std::fs::Permissions::from_mode(0o300)).unwrap();
+
+        // Privileged runners may bypass directory read permissions.
+        if std::fs::File::open(&directory).is_ok() {
+            std::fs::set_permissions(&directory, original_permissions).unwrap();
+            return;
+        }
+        let result = registry.rename("a", "Replacement".into());
+        std::fs::set_permissions(&directory, original_permissions).unwrap();
+
+        assert!(result.is_err());
+        let disk = Registry::load(path).unwrap();
+        assert_eq!(
+            registry.get("a").unwrap().title.as_deref(),
+            Some("Original")
+        );
+        assert_eq!(disk.get("a").unwrap().title.as_deref(), Some("Original"));
+    }
 
     #[test]
     fn synced_atomic_registry_faults_preserve_prior_bytes_or_report_commit_uncertainty() {

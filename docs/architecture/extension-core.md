@@ -246,6 +246,10 @@ installed-extension qualification, Unix native execution or deployment.
   the registry write lock before publishing a newly prepared host. A refused
   candidate is stopped or detached, and native retains ownership of transcript
   files created during startup.
+- Registry writes open the parent directory on Unix before staging metadata.
+  The writer flushes its temporary file and publishes it by atomic rename.
+  Rename releases ownership of the temporary pathname. On Unix, the writer
+  then syncs the same directory handle.
 - Optional automatic session naming is bound to the native host that accepted
   the prompt or settled the compaction. Host closure discards queued work and
   cancels active generation. Results are stored only while the original host
