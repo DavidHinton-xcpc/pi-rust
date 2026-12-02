@@ -253,6 +253,8 @@ installed-extension qualification, Unix native execution or deployment.
   work to finish cleanup before returning. The native naming worker owns its
   child and piped I/O through completion, timeout and cancellation.
 - Automatic naming keeps up to 16 jobs, including at most two active workers.
+  Each live host can queue one job per session. A replacement may queue its
+  own job while the previous host's job finishes cancellation.
   A queued prompt retains up to 2,000 characters and a truncation marker.
   When capacity is reached, the session keeps its existing or fallback title.
 - The turn-end watcher remembers its live session's transcript location for

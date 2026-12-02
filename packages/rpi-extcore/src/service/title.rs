@@ -11,8 +11,8 @@
 //!
 //! Every anchor keeps the placeholder the bridge already wrote visible until a
 //! generated name replaces it, so naming can fail without changing the flow. The
-//! generation itself is bounded (one child, two at a time, one per session) and
-//! never runs on the prompt path.
+//! generation runs in the background with up to two active workers and one
+//! queued or active job per session and native host epoch.
 use super::*;
 use crate::naming::{
     self, Anchor, CompactionProbe, CompactionSummary, TitleGenerator, TitleRequest,
@@ -22,9 +22,11 @@ use std::sync::{atomic::Ordering, Mutex as StdMutex, Weak};
 
 const MAX_TITLE_JOBS: usize = 16;
 
+pub(super) type TitleJobKey = (String, uuid::Uuid);
+
 struct TitleFlight {
-    sessions: Arc<std::sync::Mutex<std::collections::HashSet<String>>>,
-    id: String,
+    jobs: Arc<StdMutex<std::collections::HashSet<TitleJobKey>>>,
+    key: TitleJobKey,
 }
 
 #[derive(Default)]
@@ -67,10 +69,10 @@ impl CompactionAnchor {
 
 impl Drop for TitleFlight {
     fn drop(&mut self) {
-        self.sessions
+        self.jobs
             .lock()
             .unwrap_or_else(|error| error.into_inner())
-            .remove(&self.id);
+            .remove(&self.key);
     }
 }
 
@@ -158,8 +160,8 @@ impl Service {
     }
 
     /// Schedule a generated name. Dropped silently when naming is off, the
-    /// service is closing, the queue is full, or the same session is already
-    /// being named.
+    /// service is closing, the queue is full, or this host is already being
+    /// named for the session.
     async fn spawn_title_name_with(
         &self,
         id: &str,
@@ -184,25 +186,26 @@ impl Service {
         if tasks.len() >= MAX_TITLE_JOBS {
             return;
         }
+        let key = (id.to_owned(), host.event_epoch());
         {
             let mut in_flight = self
                 .title_in_flight
                 .lock()
                 .unwrap_or_else(|error| error.into_inner());
-            if !in_flight.insert(id.to_owned()) {
+            if !in_flight.insert(key.clone()) {
                 return;
             }
         }
         let owner = owner.clone();
         let flight = TitleFlight {
-            sessions: self.title_in_flight.clone(),
-            id: id.to_owned(),
+            jobs: self.title_in_flight.clone(),
+            key,
         };
         let prompt = naming::clamp(prompt, naming::PROMPT_CHARS);
         let workers = self.title_workers.clone();
-        let epoch = host.event_epoch();
         let mut service_stop = self.title_stop.subscribe();
         tasks.spawn(async move {
+            let (id, epoch) = &flight.key;
             let stopping = async {
                 tokio::select! {
                     _ = naming::wait_for_title_stop(&mut service_stop) => {},
@@ -222,14 +225,14 @@ impl Service {
             let request = {
                 let Some(state) = owner.upgrade() else { return };
                 let Some(host) = state
-                    .live_session(&flight.id)
+                    .live_session(id)
                     .await
-                    .filter(|host| host.event_epoch() == epoch)
+                    .filter(|host| host.event_epoch() == *epoch)
                 else {
                     return;
                 };
                 state
-                    .prepare_title(&flight.id, &host, anchor, &prompt, compaction)
+                    .prepare_title(id, &host, anchor, &prompt, compaction)
                     .await
             };
             let Some(request) = request else { return };
@@ -249,7 +252,7 @@ impl Service {
                 return;
             };
             if let Some(state) = owner.upgrade() {
-                state.store_generated_title(&flight.id, epoch, title).await;
+                state.store_generated_title(id, *epoch, title).await;
             }
         });
     }

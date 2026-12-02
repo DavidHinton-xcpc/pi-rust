@@ -215,9 +215,8 @@ pub struct Service {
     title_workers: Arc<tokio::sync::Semaphore>,
     title_stop: tokio::sync::watch::Sender<bool>,
     title_tasks: Arc<Mutex<tokio::task::JoinSet<()>>>,
-    /// Session ids with a naming call in flight, so a burst of anchors cannot
-    /// queue several children whose answers would replace each other.
-    title_in_flight: Arc<std::sync::Mutex<std::collections::HashSet<String>>>,
+    /// One naming job per live session and native host epoch.
+    title_in_flight: Arc<std::sync::Mutex<std::collections::HashSet<title::TitleJobKey>>>,
 }
 impl Service {
     pub fn new(

@@ -153,6 +153,65 @@ async fn queued_naming_does_not_read_the_replacement_host() {
 }
 
 #[tokio::test]
+async fn replacement_compaction_can_name_while_original_naming_is_queued() {
+    let fixture = Fixture::new(Some("Generated title"), true, json!({"messages":[]})).await;
+    let replacement = Fixture::new(
+        None,
+        false,
+        json!({"messages":[{"entryId":"u1","role":"user","preview":"Replacement request"}]}),
+    )
+    .await;
+    let workers = fixture.service.title_workers.acquire_many(2).await.unwrap();
+    fixture.prompt("Original request").await;
+    fixture
+        .service
+        .test_register_host(SESSION, replacement.host.clone())
+        .await;
+
+    let cwd = fixture.root.join("sessions/cwd");
+    std::fs::create_dir_all(&cwd).unwrap();
+    std::fs::write(
+        cwd.join(format!("replacement_{SESSION}.jsonl")),
+        format!(
+            "{}\n{}\n",
+            json!({"kind":"header","version":4,"id":SESSION,"createdAt":0,"cwd":"."}),
+            json!({"kind":"entry","type":"compaction","id":"new-anchor","seq":1,"timestamp":1,"summary":"Replacement summary"}),
+        ),
+    )
+    .unwrap();
+    *replacement.native_leaf.lock().unwrap() = Some("new-anchor".into());
+    let origin = Arc::downgrade(&replacement.host);
+    let mut watch = super::CompactionWatch::default();
+    for _ in 0..2 {
+        fixture
+            .service
+            .note_compaction_anchor(SESSION, 0, &origin, &mut watch)
+            .await;
+    }
+
+    drop(workers);
+    fixture.service.drain_title_tasks().await;
+    let requests = fixture.titles.requests();
+    let title = fixture.title().await;
+    fixture.cleanup().await;
+    replacement.cleanup().await;
+
+    assert_eq!(
+        requests.len(),
+        1,
+        "only the replacement job should generate a title"
+    );
+    assert_eq!(requests[0].prompt, "Replacement request");
+    assert!(requests[0]
+        .context
+        .as_deref()
+        .unwrap()
+        .contains("Replacement summary"));
+    assert_eq!(title.0.as_deref(), Some("Generated title"));
+    assert_eq!(title.1.as_deref(), Some(crate::naming::TITLE_SOURCE_AUTO));
+}
+
+#[tokio::test]
 async fn closing_the_original_host_cancels_its_active_naming() {
     let fixture = Fixture::new(Some("Old title"), true, json!({"messages":[]})).await;
     fixture.titles.hold.store(true, Ordering::Relaxed);
