@@ -266,8 +266,16 @@ impl RunTimingCache {
                 .min((total - scan.offset) as usize);
             let chunk = &available[..n];
             let take = chunk.iter().position(|b| *b == b'\n').map_or(n, |p| p + 1);
-            if scan.pending.len() + take > if scan.header { MAX_LINE } else { 64 * 1024 } {
+            let pending_len = scan.pending.len() + take;
+            let line_limit = if scan.header { MAX_LINE } else { 64 * 1024 };
+            if pending_len > line_limit {
                 return Err(limit("native JSONL line exceeds supported bound"));
+            }
+            if pending_len > scan.pending.capacity() {
+                // Align growth to the page and line bounds even when an earlier
+                // record leaves the first chunk smaller than the reader buffer.
+                let capacity = pending_len.next_power_of_two().min(line_limit);
+                scan.pending.reserve_exact(capacity - scan.pending.len());
             }
             scan.pending.extend_from_slice(&chunk[..take]);
             reader.consume(take);
@@ -1003,6 +1011,34 @@ mod tests {
         assert_eq!(next.cursor, new.cursor);
         assert_eq!(next.timings[0].elapsed_ms, 2);
     }
+    #[test]
+    fn first_page_of_a_large_record_retains_at_most_one_page_of_scratch() {
+        let f = Fixture::new(false);
+        f.start("run", "main", 1, "run");
+        let mut file = fs::OpenOptions::new().append(true).open(&f.path).unwrap();
+        write!(file, "{{\"kind\":\"entry\",\"type\":\"message\",\"id\":\"large\",\"lane\":\"main\",\"message\":{{\"role\":\"assistant\",\"content\":\"").unwrap();
+        let chunk = vec![b'x'; 64 * 1024];
+        for _ in 0..96 {
+            file.write_all(&chunk).unwrap();
+        }
+        writeln!(file, "\"}}}}").unwrap();
+        drop(file);
+        f.finish("run", "main", 5);
+
+        let mut cache = RunTimingCache::default();
+        let first = f.query(&mut cache, None, &["large"]).unwrap();
+        assert_eq!(first.scanned_bytes, BYTE_BUDGET as u64);
+        assert!(!first.complete);
+        let retained_capacity = cache.scans.back().unwrap().1.pending.capacity();
+        let last = f.query(&mut cache, first.cursor, &["large"]).unwrap();
+        assert!(last.complete);
+        assert_eq!(last.timings[0].elapsed_ms, 4);
+        assert!(
+            retained_capacity <= BYTE_BUDGET,
+            "retained {retained_capacity} bytes"
+        );
+    }
+
     #[test]
     fn completed_large_lines_release_scratch_but_partial_lines_survive() {
         let f = Fixture::new(false);

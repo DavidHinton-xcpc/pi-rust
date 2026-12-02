@@ -654,6 +654,7 @@ performed by this API.
 The scan cache also budgets 96 MiB of retained buffer and timing data across
 all entries. When that budget is reached, the least recently used scans are
 evicted as a unit. A cursor for an evicted scan returns `Conflict`.
+The partial-record buffer grows in powers of two up to the 32 MiB line limit.
 
 ## Bounded active-branch replay preparation
 
