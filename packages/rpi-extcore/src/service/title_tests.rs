@@ -213,6 +213,7 @@ struct Fixture {
     titles: Arc<FakeTitles>,
     host: Arc<HostSession>,
     native: Arc<Mutex<Vec<Value>>>,
+    native_leaf: Arc<Mutex<Option<String>>>,
     reject_next_prompt: Arc<AtomicBool>,
     responder: tokio::task::JoinHandle<()>,
 }
@@ -264,6 +265,8 @@ impl Fixture {
         // memory through the test event channel, exactly like a native peer.
         let native = Arc::new(Mutex::new(Vec::new()));
         let record = native.clone();
+        let native_leaf = Arc::new(Mutex::new(None::<String>));
+        let leaf = native_leaf.clone();
         let reject_next_prompt = Arc::new(AtomicBool::new(false));
         let reject = reject_next_prompt.clone();
         let responder = tokio::spawn(async move {
@@ -284,7 +287,12 @@ impl Fixture {
                 }
                 let data = match request["type"].as_str() {
                     Some("prompt") => json!({"accepted": true}),
-                    Some("get_message_summaries") => summaries.clone(),
+                    Some("get_state") => json!({"leafId": *leaf.lock().unwrap()}),
+                    Some("get_message_summaries") => {
+                        let mut page = summaries.clone();
+                        page["leafId"] = json!(*leaf.lock().unwrap());
+                        page
+                    }
                     _ => json!({}),
                 };
                 let _ = replies.send(json!({
@@ -301,6 +309,7 @@ impl Fixture {
             titles,
             host: session,
             native,
+            native_leaf,
             reject_next_prompt,
             responder,
         }
@@ -566,9 +575,11 @@ async fn a_compacted_fork_names_itself_from_the_inherited_summary() {
     std::fs::write(
         root.join("cwd").join(format!("2026_{SESSION}.jsonl")),
         format!(
-            "{}\n{}\n",
+            "{}\n{}\n{}\n{}\n",
             json!({"kind":"header","version":4,"id":SESSION,"createdAt":0,"cwd":"."}),
-            json!({"kind":"entry","type":"compaction","id":"c1","seq":1,"timestamp":1,"summary":"GOAL: ship the schema", "retainedTail":[],"tokensBefore":3})
+            json!({"kind":"entry","type":"compaction","id":"c1","parentId":null,"seq":1,"timestamp":1,"summary":"GOAL: ship the schema", "retainedTail":[],"tokensBefore":3}),
+            json!({"kind":"entry","type":"message","id":"active-leaf","parentId":"c1","seq":2,"timestamp":2}),
+            json!({"kind":"entry","type":"compaction","id":"other-branch","parentId":null,"seq":3,"timestamp":3,"summary":"DO NOT USE: abandoned branch"})
         ),
     )
     .unwrap();
@@ -580,12 +591,14 @@ async fn a_compacted_fork_names_itself_from_the_inherited_summary() {
         entry.relation = Some("clone".into());
         registry.upsert(entry).unwrap();
     }
+    *fixture.native_leaf.lock().unwrap() = Some("active-leaf".into());
     fixture.prompt("Fix the OAuth login redirect loop").await;
 
     fixture.titles.wait_for_requests(1).await;
     let requests = fixture.titles.requests();
     let context = requests[0].context.as_deref().expect("inherited summary");
     assert!(context.contains("GOAL: ship the schema"), "{context}");
+    assert!(!context.contains("abandoned branch"), "{context}");
     // The summary outranks the older prompts: that is the inherited state.
     assert!(!context.contains("Design the schema"), "{context}");
     fixture.cleanup().await;
@@ -626,6 +639,12 @@ async fn compaction_names_from_the_last_user_request_and_the_summary() {
         ),
     )
     .unwrap();
+    *fixture.native_leaf.lock().unwrap() = Some("different-leaf".into());
+    fixture.service.note_compaction_anchor(SESSION, now - 1, &mut None).await;
+    fixture.service.drain_title_tasks().await;
+    assert!(fixture.titles.requests().is_empty());
+
+    *fixture.native_leaf.lock().unwrap() = Some("c1".into());
     fixture.service.note_compaction_anchor(SESSION, now - 1, &mut None).await;
 
     fixture.titles.wait_for_requests(1).await;
@@ -634,6 +653,13 @@ async fn compaction_names_from_the_last_user_request_and_the_summary() {
     assert_eq!(requests[0].prompt, "Fix the OAuth login redirect loop");
     let context = requests[0].context.as_deref().expect("compaction summary");
     assert!(context.contains("GOAL: ship the schema"), "{context}");
+    {
+        let queries = fixture.native.lock().unwrap();
+        assert_eq!(queries.len(), 2);
+        assert!(queries.iter().all(|query| {
+            query["type"] == "get_message_summaries" && query["limit"] == 1
+        }));
+    }
     fixture.wait_for_auto_title().await;
     assert_eq!(
         fixture.title().await,

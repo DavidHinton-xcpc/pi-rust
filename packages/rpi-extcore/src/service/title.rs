@@ -27,6 +27,11 @@ struct TitleFlight {
     id: String,
 }
 
+struct CompactionAnchor {
+    entry_id: String,
+    probe: CompactionProbe,
+}
+
 impl Drop for TitleFlight {
     fn drop(&mut self) {
         self.sessions
@@ -85,14 +90,20 @@ impl Service {
         let Ok(project) = session_project(self, id).await else {
             return;
         };
-        let Some(summary) = self.compaction_summary(&project, id, probe).await else {
+        let Some(summary) = self.compaction_summary(&project, id, probe, None).await else {
             return;
         };
         if summary.timestamp < attached_ms {
             return;
         }
-        self.spawn_title_name_with(id, Anchor::Compaction, "", Some(summary))
-            .await;
+        if let Some(probe) = probe.clone() {
+            let candidate = CompactionAnchor {
+                entry_id: summary.entry_id,
+                probe,
+            };
+            self.spawn_title_name_with(id, Anchor::Compaction, "", Some(candidate))
+                .await;
+        }
     }
 
     /// Schedule a generated name. Dropped silently when naming is off, the
@@ -103,7 +114,7 @@ impl Service {
         id: &str,
         anchor: Anchor,
         prompt: &str,
-        summary: Option<CompactionSummary>,
+        compaction: Option<CompactionAnchor>,
     ) {
         let (Some(generator), Some(owner)) = (self.title_generator.clone(), self.owner.get())
         else {
@@ -134,19 +145,13 @@ impl Service {
             sessions: self.title_in_flight.clone(),
             id: id.to_owned(),
         };
-        if let Some(summary) = &summary {
-            // A replayed settlement may reach this path again. Record the
-            // entry only once its naming job has space.
-            let mut seen = self
+        if let Some(candidate) = &compaction {
+            let seen = self
                 .title_named_compactions
                 .lock()
                 .unwrap_or_else(|error| error.into_inner());
-            if !seen.insert(summary.entry_id.clone()) {
+            if seen.contains(&candidate.entry_id) {
                 return;
-            }
-            if seen.len() > 1024 {
-                seen.clear();
-                seen.insert(summary.entry_id.clone());
             }
         }
         let prompt = naming::clamp(prompt, naming::PROMPT_CHARS);
@@ -165,7 +170,7 @@ impl Service {
             let request = {
                 let Some(state) = owner.upgrade() else { return };
                 state
-                    .prepare_title(&flight.id, anchor, &prompt, summary)
+                    .prepare_title(&flight.id, anchor, &prompt, compaction)
                     .await
             };
             let Some(request) = request else { return };
@@ -193,7 +198,7 @@ impl Service {
         id: &str,
         anchor: Anchor,
         prompt: &str,
-        summary: Option<CompactionSummary>,
+        compaction: Option<CompactionAnchor>,
     ) -> Option<TitleRequest> {
         let is_fork = {
             let registry = self.registry.read().await;
@@ -209,69 +214,86 @@ impl Service {
         };
         let project = session_project(self, id).await.ok()?;
         let session = self.live_session(id).await;
-        // A compacted fork names itself from the inherited compaction summary,
-        // not from any user prompts that survived in the copied transcript.
-        let compacted = summary.is_some();
-        // For a compacted fork the summary is new material, so keep using the
-        // model that produced it instead of a model set later in the fork.
-        let (provider, model) = if compacted {
-            (None, None)
-        } else {
-            match session.as_ref() {
-                Some(session) => naming::session_binding(session).await,
-                None => (None, None),
-            }
-        };
-        let summary = match summary {
-            Some(summary) => Some(summary),
-            None => self.compaction_summary(&project, id, &mut None).await,
-        };
-        let prompt_text = match anchor {
+        let (provider, model, prompt, context) = match anchor {
             Anchor::Compaction => {
-                // A compaction has no prompt of its own: name it from the user
-                // request that led to it.
-                match session.as_ref() {
-                    Some(session) => naming::recent_user_prompts(session, "", 1)
-                        .await
-                        .join(" / "),
-                    None => String::new(),
+                let mut candidate = compaction?;
+                let (leaf, prompts) =
+                    naming::recent_user_context(session.as_ref()?, "", 1, None).await?;
+                let leaf = leaf?;
+                let prompt = prompts.into_iter().next()?;
+                let summary = tokio::task::spawn_blocking(move || {
+                    candidate
+                        .probe
+                        .latest_matching(Some(&leaf))
+                        .filter(|active| active.entry_id == candidate.entry_id)
+                })
+                .await
+                .ok()
+                .flatten()?;
+                let mut seen = self
+                    .title_named_compactions
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner());
+                if !seen.insert(summary.entry_id.clone()) {
+                    return None;
                 }
+                if seen.len() > 1024 {
+                    seen.clear();
+                    seen.insert(summary.entry_id);
+                }
+                (
+                    None,
+                    None,
+                    prompt,
+                    Some(naming::compaction_context(&summary.summary)),
+                )
             }
-            Anchor::FirstPrompt => prompt.to_owned(),
-        };
-        if prompt_text.trim().is_empty() {
-            return None;
-        }
-        let summary_context = summary
-            .as_ref()
-            .map(|summary| naming::compaction_context(&summary.summary));
-        let context = match (anchor, summary_context) {
-            // A compaction anchor always has the summary it just produced.
-            (Anchor::Compaction, Some(context)) => Some(context),
-            // A fork that was compacted before its first prompt names itself from
-            // the compaction, not from the branch the prompt was appended to.
-            (Anchor::FirstPrompt, Some(context)) => Some(context),
-            (Anchor::FirstPrompt, None) => {
-                // A fork/clone whose source was never compacted supplies its
-                // inherited requests as context; an ordinary first prompt has
-                // no earlier material at all.
-                match (is_fork && !compacted, session.as_ref()) {
-                    (true, Some(session)) => {
-                        let inherited =
-                            naming::recent_user_prompts(session, prompt.trim(), 4).await;
-                        naming::inherited_context(&inherited)
+            Anchor::FirstPrompt => {
+                if prompt.trim().is_empty() {
+                    return None;
+                }
+                let native_state = match session.as_ref() {
+                    Some(session) => naming::session_naming_state(session).await,
+                    None => None,
+                };
+                let leaf = native_state
+                    .as_ref()
+                    .and_then(|state| state["leafId"].as_str())
+                    .filter(|leaf| !leaf.is_empty());
+                let (provider, model) = native_state
+                    .as_ref()
+                    .map(naming::binding_from_state)
+                    .unwrap_or_default();
+                let context = match session.as_ref().filter(|_| is_fork) {
+                    Some(session) => {
+                        let summary = match leaf {
+                            Some(leaf) => {
+                                self.compaction_summary(&project, id, &mut None, Some(leaf))
+                                    .await
+                            }
+                            None => None,
+                        };
+                        match summary {
+                            Some(summary) => Some(naming::compaction_context(&summary.summary)),
+                            None => {
+                                let inherited =
+                                    naming::recent_user_prompts_at(session, prompt.trim(), 4, leaf)
+                                        .await;
+                                naming::inherited_context(&inherited)
+                            }
+                        }
                     }
-                    _ => None,
-                }
+                    None => None,
+                };
+                (provider, model, prompt.to_owned(), context)
             }
-            (Anchor::Compaction, None) => None,
         };
         Some(TitleRequest {
             project: project.root.clone(),
             executable: self.config.rpi_bin.clone(),
             provider,
             model,
-            prompt: prompt_text,
+            prompt,
             context,
         })
     }
@@ -299,19 +321,21 @@ impl Service {
         project: &Project,
         id: &str,
         probe: &mut Option<CompactionProbe>,
+        leaf: Option<&str>,
     ) -> Option<CompactionSummary> {
         let project = project.root.clone();
         let configured = self.config.session_dir.clone();
         let id = id.to_owned();
+        let leaf = leaf.map(str::to_owned);
         let cached = probe.take();
         let (next, summary) = tokio::task::spawn_blocking(move || {
             if let Some(cached) = cached {
-                if let Ok(summary) = cached.latest_at_cached_path() {
+                if let Ok(summary) = cached.latest_at_cached_path(leaf.as_deref()) {
                     return Some((cached, summary));
                 }
             }
             let mut next = CompactionProbe::new(&project, configured, &id).ok()?;
-            let summary = next.latest();
+            let summary = next.latest_matching(leaf.as_deref());
             Some((next, summary))
         })
         .await

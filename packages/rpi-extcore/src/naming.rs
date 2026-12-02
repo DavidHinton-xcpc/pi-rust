@@ -339,7 +339,7 @@ pub struct CompactionSummary {
 /// Locate a session's `.jsonl` lazily, then read a bounded tail for its latest
 /// compaction entry. The handle is cheap to keep per session and re-locates when
 /// the transcript was moved or replaced.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct CompactionProbe {
     root: PathBuf,
     session_id: String,
@@ -361,20 +361,27 @@ impl CompactionProbe {
         })
     }
 
-    /// Latest compaction entry, or `None` when this branch has none.
+    /// Latest appended compaction entry, regardless of the active branch.
     pub fn latest(&mut self) -> Option<CompactionSummary> {
+        self.latest_matching(None)
+    }
+
+    pub(crate) fn latest_matching(&mut self, leaf: Option<&str>) -> Option<CompactionSummary> {
         if self.path.is_some() {
-            if let Ok(summary) = self.latest_at_cached_path() {
+            if let Ok(summary) = self.latest_at_cached_path(leaf) {
                 return summary;
             }
         }
         self.path = crate::history::find_saved_session(&self.root, &self.session_id).ok();
-        self.latest_at_cached_path().ok().flatten()
+        self.latest_at_cached_path(leaf).ok().flatten()
     }
 
     /// Read from the previously located transcript after checking its identity.
     /// An error allows the caller to resolve the location again.
-    pub(crate) fn latest_at_cached_path(&self) -> std::io::Result<Option<CompactionSummary>> {
+    pub(crate) fn latest_at_cached_path(
+        &self,
+        leaf: Option<&str>,
+    ) -> std::io::Result<Option<CompactionSummary>> {
         let path = self.path.as_deref().ok_or_else(|| {
             std::io::Error::new(std::io::ErrorKind::NotFound, "no cached native transcript")
         })?;
@@ -399,13 +406,13 @@ impl CompactionProbe {
             crate::history::page::MAX_PAGE_BYTES,
         )
         .map_err(std::io::Error::other)?;
-        Ok(read_tail(&mut file))
+        Ok(read_tail(&mut file, leaf))
     }
 }
 
 /// Read the last [`SUMMARY_TAIL_BYTES`] of the open file and return its final
 /// `compaction` entry. Read one preceding byte to locate the first record.
-fn read_tail(file: &mut std::fs::File) -> Option<CompactionSummary> {
+fn read_tail(file: &mut std::fs::File, leaf: Option<&str>) -> Option<CompactionSummary> {
     let len = file.metadata().ok()?.len();
     let start = len.saturating_sub(SUMMARY_TAIL_BYTES);
     let mut partial_line = false;
@@ -426,32 +433,47 @@ fn read_tail(file: &mut std::fs::File) -> Option<CompactionSummary> {
     } else {
         text.as_ref()
     };
+    let mut next = leaf.map(str::to_owned);
     for line in body.lines().rev().take(SUMMARY_TAIL_LINES) {
-        if !line.contains("\"compaction\"") {
+        if next.is_none() && !line.contains("\"compaction\"") {
             continue;
         }
         let Ok(value) = serde_json::from_str::<Value>(line) else {
             continue;
         };
-        if value["kind"] != "entry" || value["type"] != "compaction" {
+        if value["kind"] != "entry" {
             continue;
         }
-        let Some(entry_id) = value["id"].as_str().filter(|id| !id.is_empty()) else {
-            continue;
-        };
-        let Some(summary) = value["summary"]
-            .as_str()
-            .filter(|text| !text.trim().is_empty())
-        else {
-            continue;
-        };
-        return Some(CompactionSummary {
-            entry_id: entry_id.to_owned(),
-            summary: clamp(summary, SUMMARY_CHARS),
-            timestamp: value["timestamp"].as_i64().unwrap_or_default(),
-        });
+        if let Some(expected) = &next {
+            if value["id"].as_str() != Some(expected.as_str()) {
+                continue;
+            }
+        }
+        if let Some(summary) = compaction_entry(&value) {
+            return Some(summary);
+        }
+        if next.is_some() {
+            // Appended parents precede their children. If a parent or the
+            // requested leaf falls outside the window, leave the title alone.
+            next = Some(value["parentId"].as_str()?.to_owned());
+        }
     }
     None
+}
+
+fn compaction_entry(value: &Value) -> Option<CompactionSummary> {
+    if value["type"] != "compaction" {
+        return None;
+    }
+    let entry_id = value["id"].as_str().filter(|id| !id.is_empty())?;
+    let summary = value["summary"]
+        .as_str()
+        .filter(|text| !text.trim().is_empty())?;
+    Some(CompactionSummary {
+        entry_id: entry_id.to_owned(),
+        summary: clamp(summary, SUMMARY_CHARS),
+        timestamp: value["timestamp"].as_i64().unwrap_or_default(),
+    })
 }
 
 /// Provider/model the naming child should run on, read from the live host's
@@ -459,12 +481,18 @@ fn read_tail(file: &mut std::fs::File) -> Option<CompactionSummary> {
 pub async fn session_binding(
     session: &crate::host::HostSession,
 ) -> (Option<String>, Option<String>) {
-    let state = session
+    let state = session_naming_state(session).await;
+    state.as_ref().map(binding_from_state).unwrap_or_default()
+}
+
+pub(crate) async fn session_naming_state(session: &crate::host::HostSession) -> Option<Value> {
+    session
         .command("get_state", json!({}), Duration::from_secs(10))
-        .await;
-    let Ok(state) = state else {
-        return (None, None);
-    };
+        .await
+        .ok()
+}
+
+pub(crate) fn binding_from_state(state: &Value) -> (Option<String>, Option<String>) {
     let text = |key: &str| {
         state
             .get(key)
@@ -483,17 +511,40 @@ pub async fn recent_user_prompts(
     exclude: &str,
     limit: usize,
 ) -> Vec<String> {
+    recent_user_prompts_at(session, exclude, limit, None).await
+}
+
+pub(crate) async fn recent_user_prompts_at(
+    session: &crate::host::HostSession,
+    exclude: &str,
+    limit: usize,
+    leaf: Option<&str>,
+) -> Vec<String> {
+    recent_user_context(session, exclude, limit, leaf)
+        .await
+        .map(|(_, prompts)| prompts)
+        .unwrap_or_default()
+}
+
+pub(crate) async fn recent_user_context(
+    session: &crate::host::HostSession,
+    exclude: &str,
+    limit: usize,
+    leaf: Option<&str>,
+) -> Option<(Option<String>, Vec<String>)> {
+    let mut query = json!({"limit": limit.clamp(1, 10), "role": "user"});
+    if let Some(leaf) = leaf {
+        query["leafId"] = json!(leaf);
+    }
     let data = session
-        .command(
-            "get_message_summaries",
-            json!({"limit": limit.clamp(1, 10), "role": "user"}),
-            Duration::from_secs(10),
-        )
-        .await;
-    let Ok(data) = data else { return Vec::new() };
-    let Some(messages) = data.get("messages").and_then(Value::as_array) else {
-        return Vec::new();
-    };
+        .command("get_message_summaries", query, Duration::from_secs(10))
+        .await
+        .ok()?;
+    let messages = data.get("messages")?.as_array()?;
+    let leaf = data["leafId"]
+        .as_str()
+        .filter(|leaf| !leaf.is_empty())
+        .map(str::to_owned);
     let exclude = exclude.trim();
     let mut prompts: Vec<String> = messages
         .iter()
@@ -506,7 +557,7 @@ pub async fn recent_user_prompts(
     if prompts.len() > limit {
         prompts.drain(..prompts.len() - limit);
     }
-    prompts
+    Some((leaf, prompts))
 }
 
 /// Wrap one compaction summary for the naming prompt.
@@ -693,7 +744,7 @@ mod tests {
     }
 
     fn read_tail(path: &Path) -> Option<CompactionSummary> {
-        super::read_tail(&mut std::fs::File::open(path).ok()?)
+        super::read_tail(&mut std::fs::File::open(path).ok()?, None)
     }
 
     #[test]
