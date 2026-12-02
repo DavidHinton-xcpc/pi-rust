@@ -79,6 +79,16 @@ async fn read_handoff() -> Result<Option<String>, WorkerError> {
                 if line.len() != 64 || !line.bytes().all(|byte| byte.is_ascii_hexdigit()) {
                     return Err("invalid node service control handoff".into());
                 }
+                // StdinLines can yield a final fragment at EOF as a line.
+                // Recheck the control pipe before starting a new process.
+                if matches!(
+                    input
+                        .poll_line()
+                        .map_err(|_| "cannot read node service control handoff")?,
+                    InputLine::Eof
+                ) {
+                    return Ok(None);
+                }
                 line.push('\n');
                 return Ok(Some(line));
             }

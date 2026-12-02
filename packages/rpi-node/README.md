@@ -30,7 +30,8 @@ trusted, installed service executable in `RPI_NODE_SERVICE_EXECUTABLE`. The
 launcher sends a single 64-character hexadecimal control token followed by a
 newline on piped stdin and keeps the pipe open for the service lifetime.
 `rpi-node` starts the executable with `--rpi-node-service` and passes the token
-through a private stdin pipe.
+through a private stdin pipe. When it observes launcher EOF during handoff, it
+cancels startup before launching the executable.
 
 The supervisor writes a `node_service` frame with protocol `rpi-node` and
 version `1` after handing off the token. The service writes one `node_ready`
@@ -41,9 +42,11 @@ release its listeners, state and any children when stdin closes.
 
 On launcher EOF or host shutdown, the supervisor closes the service's stdin
 and waits up to 11 seconds before terminating and reaping the service
-process. Startup without a valid ready frame and unexpected service exit
-return a nonzero status. RpiWork uses this mode to expose its existing
-workspace and sharing controls through its private loopback interface.
+process. The launcher retains ownership of final process-tree cleanup if a
+service or the supervisor is unresponsive. Startup without a valid ready
+frame and unexpected service exit return a nonzero status. RpiWork uses this
+mode to expose its existing workspace and sharing controls through its private
+loopback interface.
 
 ## Rust API
 

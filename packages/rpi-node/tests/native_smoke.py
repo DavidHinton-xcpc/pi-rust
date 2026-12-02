@@ -54,6 +54,7 @@ import time
 
 assert sys.argv[1:] == ["--rpi-node-service"]
 assert "RPI_NODE_SERVICE_EXECUTABLE" not in os.environ
+Path("service-spawned").touch()
 assert sys.stdin.readline() == "a9" * 32 + "\\n"
 mode = os.environ["NODE_FIXTURE_MODE"]
 if mode == "crash":
@@ -74,6 +75,14 @@ Path("service-stopped").touch()
     env = {**env, "RPI_NODE_SERVICE_EXECUTABLE": str(fixture)}
     marker = {"type": "node_service", "protocol": "rpi-node", "version": 1}
     stopped = root / "service-stopped"
+    spawned = root / "service-spawned"
+
+    # Closing the launcher pipe during handoff must leave the executable idle.
+    for token in ("", "a9" * 32):
+        cancelled = subprocess.run(command, cwd=root, env=env, input=token,
+                                   capture_output=True, text=True, timeout=15)
+        assert not spawned.exists(), "service started after the launcher closed stdin during handoff"
+        assert cancelled.returncode == 0 and not cancelled.stdout, cancelled
 
     for mode in ("ready", "interrupt", "starting", "crash", "oversized", "unresponsive"):
         stopped.unlink(missing_ok=True)
