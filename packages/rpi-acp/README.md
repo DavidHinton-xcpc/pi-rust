@@ -119,6 +119,11 @@ New ACP sessions use stable UUIDs and persist native rpi JSONL history under
 `~/.rpi/agent/acp/sessions`. `RPI_ACP_SESSION_DIR` can override this with an
 absolute directory. The files remain when Zed or the ACP process exits.
 
+When backing up or restoring the session store, keep the whole directory for
+each session. Native sessions whose transcript header declares
+`assistant-progress-v1` require the sibling `<transcript>.progress.jsonl` file
+when reopening. Keep it next to the transcript with the original filenames.
+
 `session/load` restores the backend context and replays the active branch's user
 messages, assistant text/thinking, and tool calls/results before responding.
 `session/resume` restores context without replay, for clients that already have
