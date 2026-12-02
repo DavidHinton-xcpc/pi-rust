@@ -630,6 +630,10 @@ For an API-only service, see [rpi-httpcore](../rpi-httpcore/README.md). The depe
 
 The frontend is a React application built with Vite. At release time, `npm ci` and `npm run build` run in `frontend/`; Vite writes `index.html`, JavaScript, CSS, and the favicon into `../assets/`. Cargo then runs `build.rs`, which inventories that directory and generates `include_bytes!` entries for every file. Both the native extension library and the standalone executable contain this bundle.
 
+The browser loads syntax highlighting when a Markdown code block has a language
+label or a file preview shows source. The text is readable while the highlighter
+loads and remains readable if the load fails.
+
 At runtime, `rpi --webserver` loads the extension and starts the shared Axum HTTP server. Opening its URL loads the embedded HTML and assets into the browser, which runs React and connects to the same server's API and SSE routes. Each active session uses a native `rpi --mode rpc` child. There is no separate frontend process, Node.js runtime, or Vite server in a release installation. An explicit `--assets` setting can select external frontend files instead.
 
 For frontend development, `npm run dev` starts Vite with hot reload; its `/api` proxy points to the separately running Rust backend. This development server is not part of the installed extension.

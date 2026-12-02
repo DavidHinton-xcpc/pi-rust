@@ -1,6 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import hljs from "highlight.js/lib/common";
 import {
   Code2,
   Copy,
@@ -361,8 +360,27 @@ export function FilePreview({
     file.line,
     attempt,
   ]);
+  const showingSource = source || (!markdown && !html);
+  const [highlighter, setHighlighter] =
+    useState<typeof import("highlight.js/lib/common").default>();
+  const needsHighlighter = showingSource && content !== null && !highlighter;
+  useEffect(() => {
+    if (!needsHighlighter) return;
+    let active = true;
+    void import("highlight.js/lib/common").then(
+      ({ default: plugin }) => {
+        if (active) setHighlighter(plugin);
+      },
+      () => {
+        // The source remains visible if the highlighter cannot load.
+      },
+    );
+    return () => {
+      active = false;
+    };
+  }, [needsHighlighter]);
   const lines = useMemo(() => {
-    if (content === null) return [];
+    if (content === null || !showingSource) return [];
     const extension = file.path.split(".").pop()?.toLowerCase() ?? "";
     const aliases: Record<string, string> = {
       tsx: "typescript",
@@ -373,19 +391,22 @@ export function FilePreview({
       h: "cpp",
     };
     const syntax = aliases[extension] ?? extension;
+    const knownSyntax = highlighter?.getLanguage(syntax)
+      ? highlighter
+      : undefined;
     // Highlight each line separately so token spans cannot leak across numbered rows.
-    return content
-      .split("\n")
-      .map((line) =>
-        hljs.getLanguage(syntax)
-          ? hljs.highlight(line, { language: syntax, ignoreIllegals: true })
-              .value
-          : line
-              .replace(/&/g, "&amp;")
-              .replace(/</g, "&lt;")
-              .replace(/>/g, "&gt;"),
-      );
-  }, [content, file.path]);
+    return content.split("\n").map((line) =>
+      knownSyntax
+        ? knownSyntax.highlight(line, {
+            language: syntax,
+            ignoreIllegals: true,
+          }).value
+        : line
+            .replace(/&/g, "&amp;")
+            .replace(/</g, "&lt;")
+            .replace(/>/g, "&gt;"),
+    );
+  }, [content, file.path, highlighter, showingSource]);
   /** Only documents that actually carry scripts get the sandbox notice. */
   const htmlScripts = useMemo(
     () => html && content !== null && /<\s*script\b/i.test(content),

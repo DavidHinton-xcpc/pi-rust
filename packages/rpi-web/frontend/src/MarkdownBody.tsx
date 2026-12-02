@@ -14,7 +14,6 @@ import { Check, Copy } from "lucide-react";
 import Markdown, { defaultUrlTransform, type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import remarkBreaks from "remark-breaks";
-import rehypeHighlight from "rehype-highlight";
 import { translate, type Language } from "./i18n";
 import { ZoomableImage } from "./ZoomableImage";
 import { MermaidBlock } from "./MermaidBlock";
@@ -58,10 +57,7 @@ const imageUrlTransform: ComponentProps<typeof Markdown>["urlTransform"] = (
   /^data:image\/[a-z0-9.+-]+(?:;[^,]*)?,/i.test(url)
     ? url
     : defaultUrlTransform(url);
-const rehypePlugins: ComponentProps<typeof Markdown>["rehypePlugins"] = [
-  [rehypeHighlight, { ignoreMissing: true }],
-  markCodeContext,
-];
+type HighlightPlugin = typeof import("rehype-highlight").default;
 
 function codeText(value: ReactNode): string {
   if (typeof value === "string" || typeof value === "number")
@@ -141,6 +137,37 @@ export const MarkdownBody = memo(function MarkdownBody({
   const owner = project ? JSON.stringify([project.id, project.path]) : "";
   useEffect(() => setPreview(null), [owner]);
   const bodyRef = useRef<HTMLDivElement>(null);
+  const [highlighter, setHighlighter] = useState<HighlightPlugin>();
+  const rehypePlugins = useMemo<
+    ComponentProps<typeof Markdown>["rehypePlugins"]
+  >(
+    () =>
+      highlighter
+        ? [[highlighter, { ignoreMissing: true }], markCodeContext]
+        : [markCodeContext],
+    [highlighter],
+  );
+  useEffect(() => {
+    if (
+      highlighter ||
+      !bodyRef.current?.querySelector(
+        'pre > code[class^="language-"], pre > code[class*=" language-"]',
+      )
+    )
+      return;
+    let active = true;
+    void import("rehype-highlight").then(
+      ({ default: plugin }) => {
+        if (active) setHighlighter(() => plugin);
+      },
+      () => {
+        // Highlighting is optional. Leave the rendered code selectable.
+      },
+    );
+    return () => {
+      active = false;
+    };
+  }, [highlighter, text]);
   const streamedHeight = useRef(0);
   useLayoutEffect(() => {
     const node = bodyRef.current;

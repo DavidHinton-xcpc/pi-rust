@@ -2978,7 +2978,10 @@ const markdownExample = [
   "结束段落。",
 ].join("\n");
 
-async function mockMarkdownTranscript(page: Page) {
+async function mockMarkdownTranscript(
+  page: Page,
+  markdown = () => markdownExample,
+) {
   await mockHost(page);
   await page.route("**/markdown-test-image.svg", (route) =>
     route.fulfill({
@@ -3004,7 +3007,7 @@ async function mockMarkdownTranscript(page: Page) {
                 type: "thinking",
                 thinking: "**检查思路**\n\n- 确认段落\n- 确认列表",
               },
-              { type: "text", text: markdownExample },
+              { type: "text", text: markdown() },
             ],
           },
           {
@@ -3021,6 +3024,36 @@ async function mockMarkdownTranscript(page: Page) {
     }),
   );
 }
+
+test("loads syntax highlighting only after an explicitly labeled code block", async ({
+  page,
+}) => {
+  let markdown = "## Plain Markdown\n\n```\nUnlabeled code\n```";
+  const syntaxRequests: string[] = [];
+  page.on("request", (request) => {
+    const path = new URL(request.url()).pathname;
+    if (
+      /\/(?:syntax-[^/]+|rehype-highlight|highlight__js_lib_common)\.js$/.test(
+        path,
+      )
+    )
+      syntaxRequests.push(path);
+  });
+  await mockMarkdownTranscript(page, () => markdown);
+
+  await page.goto("/");
+  await expect(
+    page.getByRole("heading", { name: "Plain Markdown" }),
+  ).toBeVisible();
+  expect(syntaxRequests).toEqual([]);
+
+  markdown = "```typescript\nconst answer = 42;\n```";
+  await page.reload();
+  const code = page.locator(".markdown-code-block pre code");
+  await expect(code).toContainText("const answer = 42;");
+  await expect(code.locator(".hljs-keyword")).toHaveText("const");
+  expect(syntaxRequests.length).toBeGreaterThan(0);
+});
 
 test("markdown preserves chat line breaks, readable code and contained layouts", async ({
   page,
