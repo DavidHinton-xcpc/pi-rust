@@ -190,9 +190,8 @@ async fn run_timings_preserve_security_validation_and_paging() {
             "complete":true,"cursor":first["cursor"],"scannedBytes":total_bytes,"totalBytes":total_bytes
         })
     );
-    // A session-total lookup needs no entry IDs and must find runs outside
-    // the narrow per-row selection, through the same HTTP contract. It starts
-    // a fresh scan; a cursor belonging to the row scan must be rejected.
+    // A session-total lookup can reuse the scanned history. Its cursor is
+    // distinct from the row cursor.
     assert_eq!(
         post(&url)
             .json(&json!({"cursor":page["cursor"],"all":true}))
@@ -209,9 +208,10 @@ async fn run_timings_preserve_security_validation_and_paging() {
         .unwrap();
     assert_eq!(response.status(), 200);
     let all = response.json::<Value>().await.unwrap();
-    assert_eq!(all["complete"], false);
+    assert_eq!(all["complete"], true);
     assert_ne!(all["cursor"], page["cursor"]);
-    assert_eq!(all["timings"], json!([]));
+    assert_eq!(all["scannedBytes"], page["scannedBytes"]);
+    assert_eq!(all["timings"], page["timings"]);
     let response = post(&url)
         .json(&json!({"cursor":all["cursor"],"all":true}))
         .send()
@@ -232,9 +232,7 @@ async fn run_timings_preserve_security_validation_and_paging() {
             .status(),
         409
     );
-    // The row scan keeps its own cached slot, so the session-total lookup does
-    // not evict it: resuming without a cursor returns the already-complete row
-    // page instead of rescanning the transcript from the first byte.
+    // Both selectors retain their cursors while sharing a complete scan.
     let response = post(&url)
         .json(&json!({"entryIds":["actual"]}))
         .send()
@@ -243,6 +241,7 @@ async fn run_timings_preserve_security_validation_and_paging() {
     assert_eq!(response.status(), 200);
     let row_scan = response.json::<Value>().await.unwrap();
     assert_eq!(row_scan["complete"], true);
+    assert_eq!(row_scan["cursor"], page["cursor"]);
     assert_eq!(row_scan["timings"], page["timings"]);
 
     // The 400-entry boundary is accepted, not rejected by the adapter.

@@ -609,8 +609,9 @@ Each reply includes all currently indexed matches for the current selection,
 not only the newest scan's matches. No-cursor calls reuse a healthy cached index.
 A generation cursor is returned even on complete pages.
 
-The service keeps up to 32 cached scans, keyed by canonical transcript root,
-session ID and selector. Each scan holds up to 20,000 completed timing records
+The service keeps up to 32 cached scans, keyed by canonical transcript root
+and session ID. Row and total requests share that scan and use distinct cursors
+for their projections. Each scan holds up to 20,000 completed timing records
 and 128 active lanes. Only timing/active-run metadata is retained after
 record processing; a bounded incomplete-line scratch buffer may temporarily
 contain JSON content up to the 32 MiB line bound. After each completed line,

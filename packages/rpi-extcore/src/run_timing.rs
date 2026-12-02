@@ -109,13 +109,11 @@ pub(crate) struct RunTimingCache {
     scans: VecDeque<(ScanKey, Scan)>,
 }
 
-/// One cached scan per transcript root, session, and selector. Entry-ID filters
-/// share a slot as batches of one logical lookup. `all` has its own scan.
+/// One cached scan per native transcript root and session.
 #[derive(Clone, PartialEq, Eq, Debug)]
 struct ScanKey {
     root: PathBuf,
     session: String,
-    all: bool,
 }
 fn io_error(e: std::io::Error) -> ServiceError {
     failure(
@@ -176,21 +174,20 @@ impl RunTimingCache {
         } else {
             query.entry_ids.iter().map(String::as_str).collect()
         };
-        // The row and session-total selectors are independent readers over the
-        // same transcript. They must not own one shared scan slot: the footer
-        // polls `all` on every settlement while the transcript asks for visible
-        // entry IDs, and a single slot made each request evict the other
-        // selector's scan, so every call restarted from offset 0.
-        let mut scan = match self.scans.iter().position(|(key, _)| {
-            key.root == canonical_root && key.session == id && key.all == query.all
-        }) {
+        // Both selectors advance the same scan while keeping their cursors
+        // distinct. Changing row selection does not change the row cursor.
+        let cursor_suffix = if query.all { ":all" } else { ":rows" };
+        let mut scan = match self
+            .scans
+            .iter()
+            .position(|(key, _)| key.root == canonical_root && key.session == id)
+        {
             Some(index) => {
                 // A stale client must not evict or promote a healthy newer generation.
-                if query
-                    .cursor
-                    .as_ref()
-                    .is_some_and(|c| c != &self.scans[index].1.generation)
-                {
+                if query.cursor.as_ref().is_some_and(|cursor| {
+                    cursor.strip_suffix(cursor_suffix)
+                        != Some(self.scans[index].1.generation.as_str())
+                }) {
                     return Err(conflict());
                 }
                 self.scans.remove(index).unwrap().1
@@ -318,7 +315,7 @@ impl RunTimingCache {
                 .cloned()
                 .collect(),
             complete: scan.header && scan.offset == total && scan.pending.is_empty(),
-            cursor: Some(scan.generation.clone()),
+            cursor: Some(format!("{}{cursor_suffix}", scan.generation)),
             scanned_bytes: scan.offset,
             total_bytes: total,
         };
@@ -326,7 +323,6 @@ impl RunTimingCache {
             ScanKey {
                 root: canonical_root,
                 session: id.to_owned(),
-                all: query.all,
             },
             scan,
         ));
@@ -701,10 +697,7 @@ mod tests {
         assert_eq!(page.timings.len(), 2);
         assert_eq!(page.timings.iter().map(|t| t.elapsed_ms).sum::<u64>(), 15);
 
-        // The row query still selects by entry ID, and cannot inherit the
-        // broader result set from the session-total scan. It owns its own scan
-        // slot, so the row reader never stops the session-total reader (and
-        // vice versa) from continuing where it left off.
+        // The row query selects by entry ID while reusing the timing index.
         let row = f.query(&mut cache, None, &["newer-answer"]).unwrap();
         assert_eq!(row.timings.len(), 1);
         assert_eq!(row.timings[0].run_id, "newer");
@@ -734,6 +727,53 @@ mod tests {
                 )
                 .unwrap_err()
                 .0,
+            ReplyKind::Conflict
+        );
+    }
+
+    #[test]
+    fn row_and_total_selectors_continue_one_transcript_scan() {
+        let f = Fixture::new(false);
+        f.start("run", "main", 1, "run");
+        f.append(
+            json!({"kind":"entry","type":"message","id":"large","lane":"main",
+            "message":{"role":"assistant","content":"x".repeat(6 * 1024 * 1024)}}),
+        );
+        f.finish("run", "main", 5);
+        let mut cache = RunTimingCache::default();
+        let total_query = RunTimingsQuery {
+            all: true,
+            ..Default::default()
+        };
+        let initial = cache.query(&f.id, &f.root, &total_query).unwrap();
+        assert!(!initial.complete);
+        assert_eq!(initial.scanned_bytes, BYTE_BUDGET as u64);
+
+        let rows = f.query(&mut cache, None, &["large"]).unwrap();
+        assert!(
+            rows.complete,
+            "row lookup scanned {} bytes",
+            rows.scanned_bytes
+        );
+        assert_eq!(rows.timings[0].elapsed_ms, 4);
+        assert_eq!(cache.scans.len(), 1);
+        assert_ne!(rows.cursor, initial.cursor);
+
+        let total = cache
+            .query(
+                &f.id,
+                &f.root,
+                &RunTimingsQuery {
+                    cursor: initial.cursor.clone(),
+                    ..total_query
+                },
+            )
+            .unwrap();
+        assert!(total.complete);
+        assert_eq!(total.cursor, initial.cursor);
+        assert_eq!(total.timings[0].elapsed_ms, rows.timings[0].elapsed_ms);
+        assert_eq!(
+            f.query(&mut cache, total.cursor, &["large"]).unwrap_err().0,
             ReplyKind::Conflict
         );
     }

@@ -101,14 +101,15 @@ pub async fn run_timings(state: &Service, id: String, query: RunTimingsQuery) ->
     let configured = route.configured_dir.clone();
     let reader_id = id.clone();
     let result = tokio::task::spawn_blocking(move || {
-        // Both the permit and cache serialization remain owned by the worker even
-        // when the async request is cancelled.
+        // The worker owns its permit through scanning and reply conversion,
+        // even when the async request is cancelled.
         let _permit = permit;
         let root = crate::run_timing::session_root(&project, configured)?;
         let mut cache = cache
             .lock()
             .map_err(|_| crate::reply::failure(ReplyKind::Internal, "timing cache poisoned"))?;
         let page = cache.query(&reader_id, &root, &query)?;
+        drop(cache);
         serde_json::to_value(page)
             .map_err(|_| crate::reply::failure(ReplyKind::Internal, "timing serialization failed"))
     })
