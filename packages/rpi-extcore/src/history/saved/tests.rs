@@ -1,5 +1,23 @@
 use super::*;
 use serde_json::json;
+
+#[test]
+fn discovery_budget_enforces_entry_limit_and_deadline() {
+    let mut budget = DiscoveryBudget::new();
+    budget.entries = MAX_DISCOVERY_ENTRIES - 1;
+    budget.record(false).unwrap();
+    assert_eq!(
+        budget.record(false).unwrap_err().kind,
+        ResourceErrorKind::LimitExceeded
+    );
+
+    let mut expired = DiscoveryBudget::new();
+    expired.deadline = Instant::now();
+    assert_eq!(
+        expired.check_deadline().unwrap_err().kind,
+        ResourceErrorKind::LimitExceeded
+    );
+}
 #[test]
 fn owner_location_is_exact_bounded_unambiguous_and_header_only() {
     let root = std::env::temp_dir().join(format!("saved-owner-location-{}", uuid::Uuid::new_v4()));

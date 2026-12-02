@@ -53,33 +53,36 @@ pub(crate) fn read_saved_header_from(
 }
 
 pub fn find_saved_session(directory: &Path, id: &str) -> Result<PathBuf, String> {
+    let mut budget = saved::DiscoveryBudget::new();
+    let suffix = format!("_{id}.jsonl");
     let mut found = None;
     let directories = std::fs::read_dir(directory)
         .map_err(|_| "unknown sessionId: no saved native session".to_string())?;
     for entry in directories {
         let entry = entry.map_err(|e| e.to_string())?;
-        if !entry.file_type().map_err(|e| e.to_string())?.is_dir() {
+        let directory = entry.file_type().map_err(|e| e.to_string())?.is_dir();
+        budget.record(directory).map_err(|error| error.message)?;
+        if !directory {
             continue;
         }
         for file in std::fs::read_dir(entry.path()).map_err(|e| e.to_string())? {
+            budget.record(false).map_err(|error| error.message)?;
             let file = file.map_err(|e| e.to_string())?;
-            if !file.file_type().map_err(|e| e.to_string())?.is_file()
-                || !file
-                    .file_name()
-                    .to_string_lossy()
-                    .ends_with(&format!("_{id}.jsonl"))
+            if !file.file_name().to_string_lossy().ends_with(&suffix)
+                || !file.file_type().map_err(|e| e.to_string())?.is_file()
             {
                 continue;
             }
             let path = file.path();
-            // Preserve the existing discovery budget and compatibility with headers
-            // without workspace metadata; stricter metadata consumers opt in above.
+            // Older native headers may omit workspace metadata. Retain the
+            // compatible header budget for callers that need only identity.
             read_saved_header(&path, id, page::MAX_PAGE_BYTES)?;
             if found.replace(path).is_some() {
                 return Err("multiple saved files for sessionId".into());
             }
         }
     }
+    budget.check_deadline().map_err(|error| error.message)?;
     found.ok_or_else(|| "unknown sessionId: no saved native session".into())
 }
 
@@ -163,6 +166,38 @@ mod metadata_tests {
         fn drop(&mut self) {
             let _ = std::fs::remove_file(&self.0);
         }
+    }
+
+    #[test]
+    fn legacy_discovery_requires_a_unique_match_within_the_directory_budget() {
+        let root = tempfile::tempdir().unwrap();
+        let project = root.path().join("project");
+        let archive = root.path().join("archive");
+        std::fs::create_dir(&project).unwrap();
+        std::fs::create_dir(&archive).unwrap();
+        let saved = project.join("time_session.jsonl");
+        std::fs::write(
+            &saved,
+            b"{\"kind\":\"header\",\"version\":4,\"id\":\"session\"}\n",
+        )
+        .unwrap();
+        let duplicate = archive.join("other_session.jsonl");
+        std::fs::copy(&saved, &duplicate).unwrap();
+        assert_eq!(
+            find_saved_session(root.path(), "session").unwrap_err(),
+            "multiple saved files for sessionId"
+        );
+        std::fs::remove_file(duplicate).unwrap();
+
+        for index in 2..saved::MAX_DISCOVERY_DIRECTORIES {
+            std::fs::create_dir(root.path().join(format!("archive-{index}"))).unwrap();
+        }
+        assert_eq!(find_saved_session(root.path(), "session").unwrap(), saved);
+        std::fs::create_dir(root.path().join("one-extra-directory")).unwrap();
+        assert_eq!(
+            find_saved_session(root.path(), "session").unwrap_err(),
+            "saved directory discovery budget exceeded"
+        );
     }
 
     #[test]

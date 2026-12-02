@@ -126,6 +126,11 @@ the transcript. An unknown or missing session returns an error rather than
 silently opening an empty conversation. Sessions created by ACP 0.1.1 and older
 were temporary (`--no-session`) and cannot be restored after their backend exits.
 
+A fresh load or resume locates the saved transcript before starting the native
+host. Discovery considers up to 256 workspace directories and 32,768 other
+entries within the session root, with a cooperative two-second scan budget.
+Exhausting a budget returns a session error even if a candidate was found.
+
 `session/close` stops an attached session and keeps its saved transcript
 available for load or resume. Repeating close succeeds when the service can
 identify a valid saved transcript. An unknown session ID returns `-32602`.

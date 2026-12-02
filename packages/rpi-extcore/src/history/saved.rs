@@ -7,25 +7,66 @@ use std::{
     path::{Path, PathBuf},
     time::{Duration, Instant},
 };
-pub(crate) fn locate(root: &Path, id: &str) -> ResourceResult<PathBuf> {
-    let root = std::fs::canonicalize(root).map_err(ResourceError::unavailable)?;
-    let deadline = Instant::now() + Duration::from_secs(2);
-    let mut entries = 0usize;
-    let mut directories = 0usize;
-    let mut found = None;
-    let mut inspect = |entry: std::fs::DirEntry| -> ResourceResult<()> {
-        entries += 1;
-        if entries > 32768 || Instant::now() >= deadline {
+const MAX_DISCOVERY_ENTRIES: usize = 32_768;
+pub(super) const MAX_DISCOVERY_DIRECTORIES: usize = 256;
+
+pub(super) struct DiscoveryBudget {
+    deadline: Instant,
+    entries: usize,
+    directories: usize,
+}
+
+impl DiscoveryBudget {
+    pub(super) fn new() -> Self {
+        Self {
+            deadline: Instant::now() + Duration::from_secs(2),
+            entries: 0,
+            directories: 0,
+        }
+    }
+
+    pub(super) fn record(&mut self, is_directory: bool) -> ResourceResult<()> {
+        let (count, limit, message) = if is_directory {
+            (
+                &mut self.directories,
+                MAX_DISCOVERY_DIRECTORIES,
+                "saved directory discovery budget exceeded",
+            )
+        } else {
+            (
+                &mut self.entries,
+                MAX_DISCOVERY_ENTRIES,
+                "saved session discovery budget exceeded",
+            )
+        };
+        *count += 1;
+        if *count > limit || Instant::now() >= self.deadline {
+            return Err(ResourceError::new(
+                ResourceErrorKind::LimitExceeded,
+                message,
+            ));
+        }
+        Ok(())
+    }
+
+    pub(super) fn check_deadline(&self) -> ResourceResult<()> {
+        if Instant::now() >= self.deadline {
             return Err(ResourceError::new(
                 ResourceErrorKind::LimitExceeded,
                 "saved session discovery budget exceeded",
             ));
         }
-        if !entry
-            .file_name()
-            .to_string_lossy()
-            .ends_with(&format!("_{id}.jsonl"))
-        {
+        Ok(())
+    }
+}
+
+pub(crate) fn locate(root: &Path, id: &str) -> ResourceResult<PathBuf> {
+    let mut budget = DiscoveryBudget::new();
+    let root = std::fs::canonicalize(root).map_err(ResourceError::unavailable)?;
+    let suffix = format!("_{id}.jsonl");
+    let mut found = None;
+    let mut inspect = |entry: std::fs::DirEntry| -> ResourceResult<()> {
+        if !entry.file_name().to_string_lossy().ends_with(&suffix) {
             return Ok(());
         }
         if !entry
@@ -54,15 +95,12 @@ pub(crate) fn locate(root: &Path, id: &str) -> ResourceResult<PathBuf> {
     };
     for entry in std::fs::read_dir(&root).map_err(ResourceError::unavailable)? {
         let entry = entry.map_err(ResourceError::unavailable)?;
-        let kind = entry.file_type().map_err(ResourceError::unavailable)?;
-        if kind.is_dir() {
-            directories += 1;
-            if directories > 256 || Instant::now() >= deadline {
-                return Err(ResourceError::new(
-                    ResourceErrorKind::LimitExceeded,
-                    "saved directory discovery budget exceeded",
-                ));
-            }
+        let directory = entry
+            .file_type()
+            .map_err(ResourceError::unavailable)?
+            .is_dir();
+        budget.record(directory)?;
+        if directory {
             let path = std::fs::canonicalize(entry.path()).map_err(ResourceError::unavailable)?;
             if !path.starts_with(&root) || path == root {
                 return Err(ResourceError::conflict(
@@ -70,12 +108,14 @@ pub(crate) fn locate(root: &Path, id: &str) -> ResourceResult<PathBuf> {
                 ));
             }
             for file in std::fs::read_dir(path).map_err(ResourceError::unavailable)? {
+                budget.record(false)?;
                 inspect(file.map_err(ResourceError::unavailable)?)?;
             }
         } else {
             inspect(entry)?;
         }
     }
+    budget.check_deadline()?;
     found.ok_or_else(|| ResourceError::conflict("no owner-resolved saved native session"))
 }
 pub(crate) async fn read(

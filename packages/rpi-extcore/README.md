@@ -666,6 +666,12 @@ The partial-record buffer grows in powers of two up to the 32 MiB line limit.
 
 ## Bounded active-branch replay preparation
 
+Saved transcript location uses the shared core limits of 256 workspace
+directories, 32,768 other entries and a cooperative two-second scan budget.
+The search completes within those limits before accepting a unique match.
+The owner-resolved locator and legacy identity lookup keep their existing
+layout and header validation rules.
+
 `history::page::{BranchAnchor, MessagePage, HistoryRead, HistorySpool}` provides
 protocol-neutral replay preparation. `HistoryRead::begin(Arc<HostSession>)` owns
 the existing prompt/run lease until the adapter drops it after replay. It
