@@ -273,7 +273,7 @@ class Model:
 
 
 def transcript(root, sid):
-    paths = list((root / "sessions" / sid).rglob("*.jsonl"))
+    paths = list((root / "sessions" / sid).rglob(f"*_{sid}.jsonl"))
     require(len(paths) == 1 and paths[0].stat().st_size <= LIMIT, "missing/oversized native JSONL")
     return paths[0]
 

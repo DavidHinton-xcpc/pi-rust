@@ -318,7 +318,7 @@ def run(args):
         require(supplied_name == "read" and all(e.get("toolCallId") == raw_id
                 and e.get("toolName") == supplied_name for e in events)
                 and ends[0].get("isError") is False, "raw native phase names/IDs/outcome mismatch")
-        paths = list(raw_root.rglob("*.jsonl"))
+        paths = list(raw_root.rglob(f"*_{raw_sid}.jsonl"))
         require(len(paths) == 1, "raw explicit session root missing/extra transcript")
         state["rawJsonl"] = check_jsonl(paths[0], raw_sid, raw_workspace,
                                        [(raw_id, supplied_name, False, raw_text)])

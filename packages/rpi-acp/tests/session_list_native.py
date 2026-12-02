@@ -500,7 +500,8 @@ def run(args):
 
         # Separate storage root. Header-only fixtures deliberately make NO claim
         # about native creation, model context, message reads or tool execution.
-        template_path = next((root / "sessions" / ids[1]).rglob("*.jsonl"))
+        template_id = ids[1]
+        template_path = next((root / "sessions" / template_id).rglob(f"*_{template_id}.jsonl"))
         with template_path.open(encoding="utf-8") as stream:
             template = json.loads(stream.readline())
         synthetic = root / "synthetic101-header-only-NOT-native-created"
@@ -512,7 +513,8 @@ def run(args):
             created = 1700000000000 + (i // 3) * 1000
             header = dict(template, id=sid, cwd=str(workspaces[i % 2]), createdAt=created)
             # Native encoding for each cwd is taken from an actual native path.
-            source = next((root / "sessions" / ids[1 if i % 2 else 2]).rglob("*.jsonl"))
+            source_id = ids[1 if i % 2 else 2]
+            source = next((root / "sessions" / source_id).rglob(f"*_{source_id}.jsonl"))
             directory = synthetic / sid / source.parent.name
             directory.mkdir(parents=True)
             instant = datetime.datetime.fromtimestamp(created / 1000, datetime.timezone.utc)

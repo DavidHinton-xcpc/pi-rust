@@ -199,7 +199,8 @@ def native_pages(rpi, env, root, logs, path, expected, ids):
 
 
 def run(bridge, rpi, root, logs):
-    from compact_protocol import controls, environment
+    from compact_protocol import environment
+    from restart import replay_updates
     env = environment(root)
     store = root / "sessions"
     env.update(RPI_BIN=rpi, RPI_ACP_SESSION_DIR=str(store),
@@ -213,7 +214,8 @@ def run(bridge, rpi, root, logs):
         uuid.UUID(session_id)
     finally:
         first.close()
-    files = list((store / session_id).rglob("*.jsonl"))
+    # The native progress sidecar is separate from the saved transcript.
+    files = list((store / session_id).rglob(f"*_{session_id}.jsonl"))
     assert len(files) == 1, files
     expected, ids = seed(files[0])  # All processes/readers have stopped here.
     native_pages(rpi, env, root, logs, files[0], expected, ids)
@@ -229,6 +231,7 @@ def run(bridge, rpi, root, logs):
             result, updates = success(peer, method, params)
             assert "configOptions" in result, result
             if method == "session/load":
+                updates = replay_updates(updates, session_id)
                 assert len(updates) == 513, (name, len(updates))
                 texts = []
                 for item in updates:
@@ -240,12 +243,12 @@ def run(bridge, rpi, root, logs):
                     texts.append(update["content"]["text"])
                 assert texts == expected, (name, texts)
             else:
-                assert not controls(updates, session_id)[0], updates
+                assert not replay_updates(updates, session_id), updates
             _, updates = success(peer, "session/resume", params)
-            assert not controls(updates, session_id)[0], ("late or repeated history", updates)
+            assert not replay_updates(updates, session_id), ("late or repeated history", updates)
             for missing in ("rpi-old-1", str(uuid.uuid4())):
                 response, updates = peer.request("session/load", dict(params, sessionId=missing))
-                assert "error" in response and not controls(updates, session_id)[0], (response, updates)
+                assert "error" in response and not replay_updates(updates, session_id), (response, updates)
             # All bytes after the last response are retained by the reader. Once
             # EOF has joined it, there must be no additional replay notifications.
         finally:
@@ -255,7 +258,7 @@ def run(bridge, rpi, root, logs):
             item = peer.output.get_nowait()
             if not isinstance(item, EOFError):
                 remaining.append(item)
-        assert not controls(remaining, session_id)[0], ("updates after final response", remaining)
+        assert not replay_updates(remaining, session_id), ("updates after final response", remaining)
     print("PASS: native v4 fork; 513 active / 19 offbranch; five 128-bounded native pages; "
           "exact oldest-first replay before load response twice across restart; "
           "resume without replay; unknown sessions fail; graceful EOF and joined readers")

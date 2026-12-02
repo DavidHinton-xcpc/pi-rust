@@ -404,7 +404,7 @@ def run(args):
             if frame.get("type") == "agent_settled":
                 require(frame.get("outcome") == "completed", "native did not complete")
                 break
-        paths = list(session_dir.rglob("*.jsonl"))
+        paths = list(session_dir.rglob(f"*_{sid}.jsonl"))
         require(len(paths) == 1, "raw transcript count")
         pages(raw, paths[0])
         raw.client.check()

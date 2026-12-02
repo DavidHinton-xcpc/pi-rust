@@ -162,7 +162,7 @@ def run(bridge, rpi, logs, native_only=False):
         assert len(controls(updates, sid)[1]) == 1, updates
         peer.close()
         peer = None
-        files = list((root / "sessions" / sid).rglob("*.jsonl"))
+        files = list((root / "sessions" / sid).rglob(f"*_{sid}.jsonl"))
         assert len(files) == 1, files
         seed(files[0])
         params = dict(sessionId=sid, cwd=str(root), mcpServers=[])

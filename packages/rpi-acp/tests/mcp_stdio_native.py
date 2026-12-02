@@ -483,7 +483,7 @@ def roundtrip(peer, model, sid, label, mode):
 
 
 def transcript(root, sid):
-    paths = list((root / "sessions" / sid).rglob("*.jsonl"))
+    paths = list((root / "sessions" / sid).rglob(f"*_{sid}.jsonl"))
     assert len(paths) == 1, paths
     entries = [json.loads(line) for line in paths[0].read_text(encoding="utf-8").splitlines()]
     assert entries[0].get("kind") == "header" and entries[0].get("version") == 4, entries[0]
