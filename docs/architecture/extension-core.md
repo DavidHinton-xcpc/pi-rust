@@ -293,6 +293,8 @@ installed-extension qualification, Unix native execution or deployment.
   and persists the final value before releasing its subscription at closure.
   Service shutdown flushes observations still awaiting a registry write and
   retries the latest observation per session retained after a write failure.
+- Run timing requests wait for reader capacity before acquiring session
+  lifecycle admission. The blocking read owns its slot through completion.
   Both include retired hosts that have left the live session map.
   The Local Host socket stays readable after its write half closes. Core
   correlates and publishes authoritative settlements received during this

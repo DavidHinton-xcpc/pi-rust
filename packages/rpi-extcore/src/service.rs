@@ -64,6 +64,18 @@ fn session_start_unavailable() -> (ReplyKind, Value) {
 /// Query persisted native run elapsed metadata without starting a native child.
 /// A conflict invalidates the client's accumulated timings and cursor.
 pub async fn run_timings(state: &Service, id: String, query: RunTimingsQuery) -> ServiceReply {
+    // Waiting for an available reader must leave other session operations free
+    // to take the lifecycle lock. Hold that lock once the read can proceed.
+    let permit = match state.run_timing_workers.clone().acquire_owned().await {
+        Ok(permit) => permit,
+        Err(_) => {
+            return (
+                ReplyKind::Unavailable,
+                json!({"error":"timing reader closed"}),
+            )
+                .into_reply()
+        }
+    };
     let _lifecycle = state.session_lifecycle.lock().await;
     if state.registry.read().await.deletion(&id).is_some() {
         return retirement::deleting_error().into_reply();
@@ -93,16 +105,6 @@ pub async fn run_timings(state: &Service, id: String, query: RunTimingsQuery) ->
         .and_then(|session| session.area_session_dir())
         .or_else(|| state.config.session_dir.clone());
     let cache = state.run_timing_cache.clone();
-    let permit = match state.run_timing_workers.clone().acquire_owned().await {
-        Ok(permit) => permit,
-        Err(_) => {
-            return (
-                ReplyKind::Unavailable,
-                json!({"error":"timing reader closed"}),
-            )
-                .into_reply()
-        }
-    };
     match tokio::task::spawn_blocking(move || {
         // Both the permit and cache serialization remain owned by the worker even
         // when the async request is cancelled.
@@ -2653,6 +2655,54 @@ mod tests {
 #[cfg(test)]
 mod run_timing_service_tests {
     use super::*;
+
+    #[tokio::test]
+    async fn queued_timing_reader_leaves_other_session_lifecycle_operations_available() {
+        let root = tempfile::tempdir().unwrap();
+        let timing_session = uuid::Uuid::new_v4().to_string();
+        let other_session = uuid::Uuid::new_v4().to_string();
+        let registry = root.path().join("registry.json");
+        std::fs::write(
+            &registry,
+            json!({"sessions":[{"sessionId":timing_session},{"sessionId":other_session}]})
+                .to_string(),
+        )
+        .unwrap();
+        let state = Service::new(BackendConfig {
+            project: root.path().to_path_buf(),
+            registry,
+            ..BackendConfig::default()
+        })
+        .unwrap();
+        let workers = state.run_timing_workers.acquire_many(2).await.unwrap();
+        let mut timing = Box::pin(run_timings(
+            &state,
+            timing_session,
+            RunTimingsQuery::default(),
+        ));
+        assert!(futures_util::poll!(&mut timing).is_pending());
+        let mut rename = Box::pin(rename_session(
+            &state,
+            other_session,
+            RenameRequest {
+                title: "Other session".into(),
+            },
+        ));
+        let during_timing_pressure = futures_util::poll!(&mut rename);
+        drop(timing);
+        drop(workers);
+        drop(rename);
+        state.shutdown().await;
+
+        assert!(matches!(
+            during_timing_pressure,
+            std::task::Poll::Ready(ServiceReply {
+                kind: ReplyKind::Success,
+                ..
+            })
+        ));
+    }
+
     #[tokio::test]
     async fn run_timings_reads_known_native_transcripts_without_starting_a_host() {
         let root =
