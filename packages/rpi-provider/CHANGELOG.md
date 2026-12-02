@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+## [0.1.15]
+
+### Added
+
+- Add `/providers` to list supported provider IDs, companies or maintainers, and inference API protocols from an interactive session.
+
 ## [0.1.14]
 
 ### Changed

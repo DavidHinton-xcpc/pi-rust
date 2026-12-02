@@ -2,6 +2,7 @@
 pub mod antigravity;
 pub mod codex;
 pub mod deepseek;
+mod inventory;
 pub mod llama_cpp;
 mod oauth;
 mod opencode_go;
@@ -14,7 +15,9 @@ mod transport;
 /// into, which this crate cannot change. The module keeps the allow off the rest of the crate.
 #[allow(clippy::not_unsafe_ptr_arg_deref)]
 mod entry {
-    use crate::{antigravity, codex, deepseek, llama_cpp, oauth, opencode_go, openrouter, proxy};
+    use crate::{
+        antigravity, codex, deepseek, inventory, llama_cpp, oauth, opencode_go, openrouter, proxy,
+    };
 
     // The shared-image Host provides registration lifecycle hooks. Legacy Hosts
     // still call the standard SDK entrypoint and can use isolated images.
@@ -35,6 +38,6 @@ mod entry {
                 return result;
             }
         }
-        0
+        inventory::register(api)
     });
 }

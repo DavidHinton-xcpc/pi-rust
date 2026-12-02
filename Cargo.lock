@@ -3005,7 +3005,7 @@ dependencies = [
 
 [[package]]
 name = "rpi-provider"
-version = "0.1.14"
+version = "0.1.15"
 dependencies = [
  "async-trait",
  "base64 0.22.1",

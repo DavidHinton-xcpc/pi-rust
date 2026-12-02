@@ -51,6 +51,8 @@ rpi install rpi-provider --github pi-rust/rpi-extension
 
 预编译安装使用 `rpi update` 升级、`rpi uninstall rpi-provider` 卸载。
 
+在交互会话中输入 `/providers`，查看扩展支持的 provider ID、公司或维护方及推理 API 协议。该命令无需登录。
+
 也可以在 `rpi-extension` 仓库根目录链接源码：
 
 ```sh

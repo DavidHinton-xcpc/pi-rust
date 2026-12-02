@@ -438,14 +438,14 @@
     "descriptionZh": "集成 DeepSeek、OpenRouter、OpenCode Go、llama.cpp、Proxy、Antigravity 和 OpenAI Codex，支持浏览器登录。",
     "descriptionEn": "Integrate DeepSeek, OpenRouter, OpenCode Go, llama.cpp, Proxy, Antigravity and OpenAI Codex with browser sign-in support.",
     "description": "Integrate DeepSeek, OpenRouter, OpenCode Go, llama.cpp, Proxy, Antigravity and OpenAI Codex with browser sign-in support.",
-    "version": "0.1.14",
+    "version": "0.1.15",
     "type": "extension",
     "tool": null,
     "inspiredBy": "Provider integrations",
     "sourceDownloadsPerMonth": null,
     "install": "rpi install rpi-provider --github pi-rust/rpi-extension",
     "repository": "https://github.com/pi-rust/rpi-extension",
-    "prebuilt_manifest": "https://github.com/pi-rust/rpi-extension/releases/download/rpi-provider-v0.1.14/rpi-extension.json"
+    "prebuilt_manifest": "https://github.com/pi-rust/rpi-extension/releases/download/rpi-provider-v0.1.15/rpi-extension.json"
   },
   {
     "name": "rpi-web",

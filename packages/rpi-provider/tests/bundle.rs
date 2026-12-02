@@ -96,6 +96,48 @@ async fn one_library_declares_all_provider_catalogs_and_auth_policies() {
 }
 
 #[tokio::test]
+async fn providers_command_lists_the_bundle_and_host_openai_integration() {
+    use rpi_plugin_sdk::{stb_take, StbString, StbStringRef};
+
+    let (session, _) = load();
+    let snapshot = session.snapshot().expect("bundle loaded");
+    let command = snapshot
+        .commands()
+        .iter()
+        .find(|command| command.name == "providers")
+        .expect("/providers registered");
+    let mut out = StbString::empty();
+    let input = StbStringRef::from_str(r#"{"command":"/providers","args":""}"#);
+    let status = (command.handler)(input, &mut out, command.user_data);
+    assert_eq!(status, 0);
+    let text = stb_take!(out, Some(rpi_extensions::host_free_string));
+    let result: serde_json::Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(result["kind"], "message");
+    assert_eq!(result["markdown"], true);
+    let table = result["text"].as_str().unwrap();
+    let rows: Vec<_> = table
+        .lines()
+        .filter(|line| line.starts_with("| `"))
+        .collect();
+    assert_eq!(rows.len(), snapshot.providers().len() + 1);
+    for provider in snapshot.providers() {
+        let prefix = format!("| `{}` | ", provider.provider_id);
+        let suffix = format!(" | `{}` |", provider.api_style);
+        assert!(
+            rows.iter().any(|row| {
+                row.strip_prefix(&prefix)
+                    .and_then(|row| row.strip_suffix(&suffix))
+                    .is_some_and(|company| !company.is_empty())
+            }),
+            "missing provider row for {}",
+            provider.provider_id
+        );
+    }
+    assert!(rows.contains(&"| `openai` | OpenAI | `openai-responses` |"));
+    assert!(table.contains("ChatGPT browser sign-in"));
+}
+
+#[tokio::test]
 async fn oauth_attempt_is_bound_to_its_library_registration() {
     use rpi_extensions::request_oauth;
     use serde_json::json;
