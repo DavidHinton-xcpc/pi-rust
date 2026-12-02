@@ -27,6 +27,39 @@ pub fn saved_session_metadata(path: &Path, id: &str) -> Result<SavedSessionMetad
     Ok(SavedSessionMetadata { cwd: cwd.into() })
 }
 
+/// Reject repeated top-level keys before deserializing a native header.
+pub(crate) fn validate_native_header_keys(line: &[u8]) -> Result<(), serde_json::Error> {
+    use serde::{
+        de::{self, IgnoredAny, MapAccess, Visitor},
+        Deserializer as _,
+    };
+    struct UniqueObjectKeys;
+    impl<'de> Visitor<'de> for UniqueObjectKeys {
+        type Value = ();
+
+        fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            formatter.write_str("a JSON object with unique keys")
+        }
+
+        fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
+        where
+            A: MapAccess<'de>,
+        {
+            let mut keys = HashSet::new();
+            while let Some(key) = map.next_key::<String>()? {
+                if !keys.insert(key) {
+                    return Err(de::Error::custom("duplicate JSON object key"));
+                }
+                map.next_value::<IgnoredAny>()?;
+            }
+            Ok(())
+        }
+    }
+    let mut deserializer = serde_json::Deserializer::from_slice(line);
+    deserializer.deserialize_map(UniqueObjectKeys)?;
+    deserializer.end()
+}
+
 fn read_saved_header(path: &Path, id: &str, limit: usize) -> Result<Value, String> {
     let mut file = std::fs::File::open(path).map_err(|e| e.to_string())?;
     read_saved_header_from(&mut file, id, limit)
@@ -44,6 +77,7 @@ pub(crate) fn read_saved_header_from(
     if line.len() > limit {
         return Err("saved session header exceeds byte budget".into());
     }
+    validate_native_header_keys(line.as_bytes()).map_err(|_| "invalid saved session header")?;
     let header: Value =
         serde_json::from_str(&line).map_err(|_| "invalid saved session header".to_string())?;
     if header["kind"] != "header" || header["version"] != 4 || header["id"] != id {
@@ -229,6 +263,22 @@ mod metadata_tests {
         file.write(&missing);
         assert!(saved_session_metadata(&file.0, "expected").is_err());
         // Retrying after repair has no stale cache/cursor or transcript sidecar.
+        file.write(&header);
+        assert!(saved_session_metadata(&file.0, "expected").is_ok());
+    }
+
+    #[test]
+    fn metadata_rejects_duplicate_native_header_keys() {
+        let file = HeaderFile::new();
+        let header =
+            json!({"kind":"header","version":4,"id":"expected","cwd":"workspace","metadata":{}});
+        let text = header.to_string();
+        let duplicate = format!("{{\"metadata\":{{}},{}\n", &text[1..]);
+        std::fs::write(&file.0, duplicate).unwrap();
+        assert_eq!(
+            saved_session_metadata(&file.0, "expected").unwrap_err(),
+            "invalid saved session header"
+        );
         file.write(&header);
         assert!(saved_session_metadata(&file.0, "expected").is_ok());
     }

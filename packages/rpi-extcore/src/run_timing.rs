@@ -324,12 +324,13 @@ impl Scan {
             bytes += take;
             self.offset += take as u64;
             if self.pending.last() == Some(&b'\n') {
-                let value: Value = serde_json::from_slice(&self.pending)
-                    .map_err(|_| failure(ReplyKind::Unavailable, "invalid native JSONL record"))?;
                 if !self.header {
-                    check_header(&value, id)?;
+                    check_header(&self.pending, id)?;
                     self.header = true;
                 } else {
+                    let value: Value = serde_json::from_slice(&self.pending).map_err(|_| {
+                        failure(ReplyKind::Unavailable, "invalid native JSONL record")
+                    })?;
                     self.record(&value)?;
                 }
                 if self.pending.capacity() > RETAINED_SCRATCH {
@@ -468,7 +469,10 @@ fn visible(m: &Value) -> bool {
         _ => false,
     }
 }
-fn check_header(v: &Value, id: &str) -> Result<(), ServiceError> {
+fn check_header(line: &[u8], id: &str) -> Result<(), ServiceError> {
+    let invalid_header = || failure(ReplyKind::Unavailable, "invalid native header");
+    crate::history::validate_native_header_keys(line).map_err(|_| invalid_header())?;
+    let v: Value = serde_json::from_slice(line).map_err(|_| invalid_header())?;
     if v["kind"] != "header" || v["version"] != 4 || v["id"] != id {
         return Err(failure(
             ReplyKind::Unavailable,
@@ -490,9 +494,7 @@ fn validate_header(file: &mut File, id: &str) -> Result<(), ServiceError> {
             "invalid or oversized native header",
         ));
     }
-    let v = serde_json::from_slice(&line)
-        .map_err(|_| failure(ReplyKind::Unavailable, "invalid native header"))?;
-    check_header(&v, id)
+    check_header(&line, id)
 }
 fn discover(root: &Path, id: &str) -> Result<PathBuf, ServiceError> {
     let legacy_name = format!("{id}.jsonl");
@@ -1242,6 +1244,35 @@ mod tests {
         assert_eq!(page.timings.len(), 1);
         assert_eq!(page.timings[0].lane, "main");
         assert_eq!(page.timings[0].final_entry_id, "a");
+    }
+
+    #[test]
+    fn fresh_and_continued_timing_queries_reject_duplicate_native_header_keys() {
+        let f = Fixture::new(false);
+        let header = format!(
+            "{{\"kind\":\"header\",\"version\":4,\"id\":\"{}\",\"flag\":false,\"test\":false}}\n",
+            f.id
+        );
+        fs::write(&f.path, &header).unwrap();
+        f.append(json!({"kind":"record","type":"fixture","padding":"x".repeat(CHECKPOINT_BYTES)}));
+        let mut cache = RunTimingCache::default();
+        let previous = f.query(&mut cache, None, &[]).unwrap();
+
+        // Keep the header length and saved checkpoint bytes unchanged while the
+        // transcript grows. The continuation must validate the header itself.
+        let duplicate = header.replace("\"test\"", "\"flag\"");
+        fs::OpenOptions::new()
+            .write(true)
+            .open(&f.path)
+            .unwrap()
+            .write_all(duplicate.as_bytes())
+            .unwrap();
+        f.append(json!({"kind":"record","type":"fixture"}));
+        let cursor = previous.cursor.expect("first query retains a cursor");
+        let resumed = f.query(&mut cache, Some(cursor), &[]);
+        let fresh = f.query(&mut RunTimingCache::default(), None, &[]);
+        assert_eq!(resumed.unwrap_err().0, ReplyKind::Unavailable);
+        assert_eq!(fresh.unwrap_err().0, ReplyKind::Unavailable);
     }
 
     #[test]

@@ -318,7 +318,10 @@ async fn bounded_branch_messages(
         let entry: Value =
             serde_json::from_slice(&line).map_err(|e| format!("invalid saved history: {e}"))?;
         if header {
-            if entry["kind"] != "header" || entry["version"] != 4 {
+            if entry["kind"] != "header"
+                || entry["version"] != 4
+                || super::validate_native_header_keys(&line).is_err()
+            {
                 return Err("invalid saved history header".into());
             }
             header = false;

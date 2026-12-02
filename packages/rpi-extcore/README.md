@@ -270,7 +270,8 @@ or installed-extension qualification.
 
 The explicit root contains `UUID/encoded-cwd/timestamp_UUID.jsonl`. Discovery
 validates canonical lowercase UUID, native v4 header identity, creation timestamp,
-filename and encoded absolute recorded cwd. Only the first line (64 KiB including
+filename and encoded absolute recorded cwd. Discovery and saved-session header
+reads reject repeated top-level keys. Only the first line (64 KiB including
 newline) is parsed; reads can include up to 1,023 discarded body bytes of bounded
 read-ahead, charged to actual-read budgets. There are no body/tail parses, native
 processes, writes, registry overlays or credential configuration. Matching

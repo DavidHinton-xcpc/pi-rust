@@ -211,6 +211,19 @@ fn transcript() -> PathBuf {
     path
 }
 #[tokio::test]
+async fn old_host_rejects_duplicate_native_header_keys() {
+    let path = transcript();
+    let original = std::fs::read_to_string(&path).unwrap();
+    let duplicate = original.replacen("\"version\":4", "\"version\":4,\"version\":4", 1);
+    std::fs::write(&path, duplicate).unwrap();
+    let (host, task) = fixture("healthy", false);
+    let read = HistoryRead::begin(host).await.unwrap();
+    let result = read.prepare(Some(&path)).await;
+    task.abort();
+    std::fs::remove_file(path).unwrap();
+    assert_eq!(result.unwrap_err(), "invalid saved history header");
+}
+#[tokio::test]
 async fn old_host_bounded_fallback_reuses_branch_validation() {
     let path = transcript();
     let (host, task) = fixture("healthy", false);
