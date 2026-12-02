@@ -126,6 +126,10 @@ the transcript. An unknown or missing session returns an error rather than
 silently opening an empty conversation. Sessions created by ACP 0.1.1 and older
 were temporary (`--no-session`) and cannot be restored after their backend exits.
 
+`session/close` stops an attached session and keeps its saved transcript
+available for load or resume. Repeating close succeeds when the service can
+identify a valid saved transcript. An unknown session ID returns `-32602`.
+
 Replay is prepared and validated by core before any ACP update is emitted.
 Native paging is at most 128 messages / 8 MiB of serialized reply data per page,
 anchored to a stable leaf, total count and event boundary. A private temporary

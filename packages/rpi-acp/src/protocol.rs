@@ -1676,8 +1676,7 @@ where
                 if method == "session/close" {
                     // Close deliberately preserves the native transcript so a
                     // later load/resume can reopen it. Repeating close is safe.
-                    let saved = crate::history::saved_session(&session_id).is_ok();
-                    if live || saved {
+                    if live || crate::history::saved_session(&session_id).is_ok() {
                         writer.respond(&id, json!({})).await;
                     } else {
                         writer.respond_error(&id, -32602, "unknown sessionId").await;
