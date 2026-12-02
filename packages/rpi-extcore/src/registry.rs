@@ -462,43 +462,35 @@ impl Registry {
 
     /// Replace a non-user title with a generated one.
     pub fn auto_title(&mut self, session_id: &str, title: String) -> Result<bool, String> {
-        let previous = self.entries.clone();
-        let Some(entry) = self
-            .entries
-            .iter_mut()
-            .find(|entry| entry.session_id == session_id)
-        else {
-            return Ok(false);
-        };
-        // A user rename is final. An untitled entry, a prompt placeholder and an
-        // earlier generated name are all replaceable by a newer anchor.
-        if !crate::naming::replaceable(entry.title_source.as_deref()) {
-            return Ok(false);
-        }
-        entry.title = Some(title);
-        entry.title_source = Some(crate::naming::TITLE_SOURCE_AUTO.into());
-        entry.updated_at = unix_ms();
-        if let Err(error) = self.save_result() {
-            self.entries = previous;
-            return Err(error);
-        }
-        Ok(true)
+        self.set_title(session_id, title, crate::naming::TITLE_SOURCE_AUTO)
     }
 
     fn set_title(&mut self, session_id: &str, title: String, source: &str) -> Result<bool, String> {
-        let previous = self.entries.clone();
-        let Some(entry) = self
+        let Some(index) = self
             .entries
-            .iter_mut()
-            .find(|entry| entry.session_id == session_id)
+            .iter()
+            .position(|entry| entry.session_id == session_id)
         else {
             return Ok(false);
         };
+        let entry = &mut self.entries[index];
+        // A user rename is final. An untitled entry, a prompt placeholder and an
+        // earlier generated name are all replaceable by a newer anchor.
+        if source == crate::naming::TITLE_SOURCE_AUTO
+            && !crate::naming::replaceable(entry.title_source.as_deref())
+        {
+            return Ok(false);
+        }
+        let previous = entry.clone();
         entry.title = Some(title);
-        entry.title_source = Some(source.to_string());
+        entry.title_source = Some(source.into());
         entry.updated_at = unix_ms();
+        // Area entries are excluded from the serialized registry.
+        if self.attached.contains(session_id) {
+            return Ok(true);
+        }
         if let Err(error) = self.save_result() {
-            self.entries = previous;
+            self.entries[index] = previous;
             return Err(error);
         }
         Ok(true)
@@ -863,6 +855,56 @@ mod tests {
         assert!(registry.remove("a").unwrap());
         assert!(!registry.remove("a").unwrap());
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn attached_titles_do_not_require_writing_the_registry() {
+        let dir = std::env::temp_dir().join(format!("rpi-area-title-{}", uuid::Uuid::new_v4()));
+        let path = dir.join("sessions.json");
+        let mut registry = Registry::load(path.clone()).unwrap();
+        let entry = RegistryEntry {
+            session_id: "saved".into(),
+            project_id: None,
+            title: Some("Saved title".into()),
+            title_source: None,
+            parent_session_id: None,
+            fork_entry_id: None,
+            relation: None,
+            created_at: 1,
+            updated_at: 1,
+            last_turn_ended_at: None,
+        };
+        registry.upsert(entry.clone()).unwrap();
+        registry
+            .attach(RegistryEntry {
+                session_id: "area".into(),
+                title: None,
+                ..entry
+            })
+            .unwrap();
+        let saved_bytes = std::fs::read(&path).unwrap();
+        std::fs::create_dir(path.with_extension("json.tmp")).unwrap();
+
+        let generated = registry.auto_title("area", "Generated".into());
+        let renamed = registry.rename("area", "My area".into());
+        let preserve_rename = registry.auto_title("area", "Another title".into());
+        let failed_durable_rename = registry.rename("saved", "Unsaved".into());
+        let current_bytes = std::fs::read(&path).unwrap();
+        std::fs::remove_dir_all(dir).unwrap();
+
+        assert_eq!(generated, Ok(true));
+        assert_eq!(renamed, Ok(true));
+        assert_eq!(preserve_rename, Ok(false));
+        assert_eq!(
+            registry.get("area").unwrap().title.as_deref(),
+            Some("My area")
+        );
+        assert!(failed_durable_rename.is_err());
+        assert_eq!(
+            registry.get("saved").unwrap().title.as_deref(),
+            Some("Saved title")
+        );
+        assert_eq!(current_bytes, saved_bytes);
     }
 
     #[test]

@@ -272,6 +272,8 @@ installed-extension qualification, Unix native execution or deployment.
 - Prompt-based naming anchors use a successful native acknowledgement. A
   rejected prompt leaves the first naming opportunity available. A registry
   write failure after acceptance leaves the native command response intact.
+  Explicit and generated titles for attached native Areas live in the current
+  service registry in memory. The persisted registry contains standalone sessions.
 - Subscribe before sending an operation whose events you need, or before
   taking a replay boundary. Core publishes the projected state, replay entry
   and live event in sequence order after acquiring both guards. Cancellation
