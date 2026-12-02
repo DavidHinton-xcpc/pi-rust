@@ -247,10 +247,10 @@ impl HistoryRead {
                 let path = saved.ok_or("saved transcript required for old host")?;
                 let state = self.command("get_state", json!({})).await?;
                 let leaf = optional_id(&state, "leafId")?;
-                let messages = bounded_branch_messages(path, leaf.as_deref(), self).await?;
+                let mut messages = bounded_branch_messages(path, leaf.as_deref(), self).await?;
                 // Stack newest windows first; pop preserves native oldest-first order.
-                let mut end = messages.len();
-                while end > 0 {
+                while !messages.is_empty() {
+                    let end = messages.len();
                     let mut start = end;
                     let mut bytes = 2;
                     while start > 0 && end - start < MAX_PAGE_MESSAGES {
@@ -266,7 +266,7 @@ impl HistoryRead {
                     }
                     spool.push(&messages[start..end])?;
                     self.check()?;
-                    end = start;
+                    messages.truncate(start);
                 }
                 let final_state = self.command("get_state", json!({})).await?;
                 if optional_id(&final_state, "leafId")? != leaf {
@@ -349,7 +349,7 @@ async fn bounded_branch_messages(
         return Err("missing saved history header".into());
     }
     read.check()?;
-    let result = super::branch_messages_from_entries(&entries, leaf)?;
+    let result = super::take_branch_messages(entries, leaf)?;
     read.check()?;
     Ok(result)
 }

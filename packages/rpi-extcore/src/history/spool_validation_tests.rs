@@ -73,13 +73,35 @@ fn corrupt_spool_lengths_fail_without_truncation_or_underflow() {
 
 #[test]
 fn fallback_identity_comes_from_entry_key_not_nested_provider_fields() {
-    let entries = HashMap::from([(
-        "native-entry".to_owned(),
-        json!({"type":"message","parentId":null,
-        "message":{"role":"assistant","content":"same", "entryId":"not-native", "responseId":"provider"}}),
-    )]);
-    let messages =
-        super::super::branch_messages_from_entries(&entries, Some("native-entry")).unwrap();
+    let entries = HashMap::from([
+        (
+            "native-entry".to_owned(),
+            json!({"type":"message","parentId":null,
+            "message":{"role":"assistant","content":"same", "entryId":"not-native", "responseId":"provider"}}),
+        ),
+        (
+            "marker".to_owned(),
+            json!({"type":"label","parentId":"native-entry"}),
+        ),
+        (
+            "leaf".to_owned(),
+            json!({"type":"message","parentId":"marker","message":{"role":"user"}}),
+        ),
+        (
+            "off-branch".to_owned(),
+            json!({"type":"message","parentId":"native-entry"}),
+        ),
+    ]);
+    let messages = super::super::branch_messages_from_entries(&entries, Some("leaf")).unwrap();
     assert_eq!(messages[0]["entryId"], "native-entry");
     assert_eq!(messages[0]["responseId"], "provider");
+    assert_eq!(messages[1]["entryId"], "leaf");
+    assert_eq!(
+        super::super::take_branch_messages(entries.clone(), Some("leaf")).unwrap(),
+        messages
+    );
+    assert_eq!(
+        super::super::take_branch_messages(entries, Some("off-branch")).unwrap_err(),
+        "invalid saved session message"
+    );
 }

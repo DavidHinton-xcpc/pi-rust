@@ -702,10 +702,10 @@ Only hosts lacking the capability use the saved native transcript fallback.
 The actual open file is read with limit-plus-one reads: **64 MiB per file** and
 **8 MiB per JSONL line**, including line delimiters. This path reuses the native
 branch validator, checks the leaf before/after reading, then builds the same
-bounded spool. Its in-memory parsed entries/messages are bounded by that file
-limit; it never calls the old unbounded file helper. These are history-layer
-limits, not a new global native RPC frame-size limit or hostile-filesystem
-sandbox. The native transcript remains the sole persisted source of truth.
+bounded spool. It moves active-branch messages out of the parsed entries and
+releases each window after spooling. The fallback's parsed data is bounded by the
+transcript file limit. These limits apply to history preparation. The native
+transcript remains the sole persisted source of truth.
 
 ## Optional paginated message queries
 

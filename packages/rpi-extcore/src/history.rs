@@ -1,7 +1,7 @@
 //! Read native transcript branches without projecting a client protocol.
 pub mod page;
 pub(crate) mod saved;
-use serde_json::{json, Value};
+use serde_json::Value;
 use std::{
     collections::{HashMap, HashSet},
     io::{BufRead, BufReader, Read},
@@ -140,14 +140,43 @@ pub fn branch_messages(path: &Path, leaf: Option<&str>) -> Result<Vec<Value>, St
             }
         }
     }
-    branch_messages_from_entries(&entries, leaf)
+    take_branch_messages(entries, leaf)
 }
 
 pub fn branch_messages_from_entries<'a>(
     entries: &'a HashMap<String, Value>,
-    mut leaf: Option<&'a str>,
+    leaf: Option<&'a str>,
 ) -> Result<Vec<Value>, String> {
-    let mut path = Vec::new();
+    branch_message_ids(entries, leaf)?
+        .into_iter()
+        .map(|id| with_entry_id(entries[id]["message"].clone(), id.to_owned()))
+        .collect()
+}
+
+fn take_branch_messages(
+    mut entries: HashMap<String, Value>,
+    leaf: Option<&str>,
+) -> Result<Vec<Value>, String> {
+    let ids: Vec<_> = branch_message_ids(&entries, leaf)?
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
+    ids.into_iter()
+        .map(|id| {
+            let mut entry = entries.remove(&id).expect("validated branch message entry");
+            let message = entry
+                .get_mut("message")
+                .ok_or("invalid saved session message")?;
+            with_entry_id(message.take(), id)
+        })
+        .collect()
+}
+
+fn branch_message_ids<'a>(
+    entries: &'a HashMap<String, Value>,
+    mut leaf: Option<&'a str>,
+) -> Result<Vec<&'a str>, String> {
+    let mut ids = Vec::new();
     let mut visited = HashSet::new();
     while let Some(id) = leaf {
         if !visited.insert(id) {
@@ -156,23 +185,23 @@ pub fn branch_messages_from_entries<'a>(
         let entry = entries
             .get(id)
             .ok_or("saved session history is missing a branch entry")?;
-        path.push((id, entry));
+        if entry["type"] == "message" {
+            ids.push(id);
+        }
         leaf = entry["parentId"].as_str();
     }
-    let mut updates = Vec::new();
-    for (id, entry) in path.into_iter().rev() {
-        if entry["type"] == "message" {
-            let mut message = entry["message"].clone();
-            let fields = message
-                .as_object_mut()
-                .ok_or("invalid saved session message")?;
-            // Identity belongs to the native entry, never to a provider field
-            // or a value embedded inside message content.
-            fields.insert("entryId".into(), json!(id));
-            updates.push(message);
-        }
-    }
-    Ok(updates)
+    ids.reverse();
+    Ok(ids)
+}
+
+fn with_entry_id(mut message: Value, id: String) -> Result<Value, String> {
+    let fields = message
+        .as_object_mut()
+        .ok_or("invalid saved session message")?;
+    // Identity belongs to the native entry, never to a provider field
+    // or a value embedded inside message content.
+    fields.insert("entryId".into(), Value::String(id));
+    Ok(message)
 }
 
 #[cfg(test)]
