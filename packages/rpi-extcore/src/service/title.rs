@@ -18,13 +18,51 @@ use crate::naming::{
     self, Anchor, CompactionProbe, CompactionSummary, TitleGenerator, TitleRequest,
     TITLE_SOURCE_PROMPT,
 };
-use std::sync::atomic::Ordering;
+use std::sync::{atomic::Ordering, Mutex as StdMutex};
 
 const MAX_TITLE_JOBS: usize = 16;
 
 struct TitleFlight {
     sessions: Arc<std::sync::Mutex<std::collections::HashSet<String>>>,
     id: String,
+}
+
+#[derive(Default)]
+pub(super) struct CompactionWatch {
+    probe: Option<CompactionProbe>,
+    last_used: Option<Arc<StdMutex<Option<String>>>>,
+}
+
+impl CompactionWatch {
+    fn anchor(&mut self, summary: CompactionSummary) -> CompactionAnchor {
+        let last_used = self.last_used.get_or_insert_with(Default::default);
+        CompactionAnchor {
+            summary,
+            last_used: Arc::clone(last_used),
+        }
+    }
+}
+
+struct CompactionAnchor {
+    summary: CompactionSummary,
+    last_used: Arc<StdMutex<Option<String>>>,
+}
+
+impl CompactionAnchor {
+    fn was_used(&self) -> bool {
+        self.last_used
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .as_deref()
+            == Some(self.summary.entry_id.as_str())
+    }
+
+    fn mark_used(&self) {
+        *self
+            .last_used
+            .lock()
+            .unwrap_or_else(|error| error.into_inner()) = Some(self.summary.entry_id.clone());
+    }
 }
 
 impl Drop for TitleFlight {
@@ -72,11 +110,11 @@ impl Service {
     /// Detect a compaction that this live host just committed and schedule the
     /// compaction anchor. `attached_ms` is when the host watcher started: an
     /// older entry belongs to the restored transcript, not to a new anchor.
-    pub(crate) async fn note_compaction_anchor(
+    pub(super) async fn note_compaction_anchor(
         &self,
         id: &str,
         attached_ms: i64,
-        probe: &mut Option<CompactionProbe>,
+        watch: &mut CompactionWatch,
     ) {
         if self.title_generator.is_none() || self.closing.load(std::sync::atomic::Ordering::Acquire)
         {
@@ -99,13 +137,20 @@ impl Service {
         let Ok(project) = project_by_id(self, &project_id).await else {
             return;
         };
-        let Some(summary) = self.compaction_summary(&project, id, probe).await else {
+        let Some(summary) = self
+            .compaction_summary(&project, id, &mut watch.probe)
+            .await
+        else {
             return;
         };
         if summary.timestamp < attached_ms {
             return;
         }
-        self.spawn_title_name_with(id, Anchor::Compaction, "", Some(summary))
+        let candidate = watch.anchor(summary);
+        if candidate.was_used() {
+            return;
+        }
+        self.spawn_title_name_with(id, Anchor::Compaction, "", Some(candidate))
             .await;
     }
 
@@ -117,7 +162,7 @@ impl Service {
         id: &str,
         anchor: Anchor,
         prompt: &str,
-        compaction: Option<CompactionSummary>,
+        compaction: Option<CompactionAnchor>,
     ) {
         let (Some(generator), Some(owner)) = (self.title_generator.clone(), self.owner.get())
         else {
@@ -148,15 +193,6 @@ impl Service {
             sessions: self.title_in_flight.clone(),
             id: id.to_owned(),
         };
-        if let Some(candidate) = &compaction {
-            let seen = self
-                .title_named_compactions
-                .lock()
-                .unwrap_or_else(|error| error.into_inner());
-            if seen.contains(&candidate.entry_id) {
-                return;
-            }
-        }
         let prompt = naming::clamp(prompt, naming::PROMPT_CHARS);
         let workers = self.title_workers.clone();
         let mut stop = self.title_stop.subscribe();
@@ -201,7 +237,7 @@ impl Service {
         id: &str,
         anchor: Anchor,
         prompt: &str,
-        compaction: Option<CompactionSummary>,
+        compaction: Option<CompactionAnchor>,
     ) -> Option<TitleRequest> {
         let is_fork = {
             let registry = self.registry.read().await;
@@ -219,7 +255,11 @@ impl Service {
         let session = self.live_session(id).await;
         let (provider, model, prompt, context) = match anchor {
             Anchor::Compaction => {
-                let summary = compaction?;
+                let candidate = compaction?;
+                if candidate.was_used() {
+                    return None;
+                }
+                let summary = &candidate.summary;
                 // Native verifies that the pinned compaction remains on the
                 // selected branch and reads the user prompt as of that entry.
                 let (leaf, prompts) =
@@ -229,17 +269,7 @@ impl Service {
                     return None;
                 }
                 let prompt = prompts.into_iter().next()?;
-                let mut seen = self
-                    .title_named_compactions
-                    .lock()
-                    .unwrap_or_else(|error| error.into_inner());
-                if !seen.insert(summary.entry_id.clone()) {
-                    return None;
-                }
-                if seen.len() > 1024 {
-                    seen.clear();
-                    seen.insert(summary.entry_id);
-                }
+                candidate.mark_used();
                 (
                     None,
                     None,

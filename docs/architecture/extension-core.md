@@ -265,6 +265,7 @@ installed-extension qualification, Unix native execution or deployment.
   marker per job. It asks native for the last user request at the compaction
   entry. Native verifies that this entry remains on the selected branch, so a
   later user request cannot change the naming input.
+  A live settlement watcher remembers its own last used compaction ID.
 - Acceptance acknowledges a command; `agent_end` does not complete a run. `agent_settled` determines the outcome. Reconcile cumulative/final text snapshots before responding to clients.
 - Prompt-based naming anchors use a successful native acknowledgement. A
   rejected prompt leaves the first naming opportunity available. A registry

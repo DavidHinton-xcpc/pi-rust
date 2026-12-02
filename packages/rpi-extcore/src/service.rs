@@ -218,8 +218,6 @@ pub struct Service {
     /// Session ids with a naming call in flight, so a burst of anchors cannot
     /// queue several children whose answers would replace each other.
     title_in_flight: Arc<std::sync::Mutex<std::collections::HashSet<String>>>,
-    /// Compaction entry ids already used as a naming anchor.
-    title_named_compactions: Arc<std::sync::Mutex<std::collections::HashSet<String>>>,
 }
 impl Service {
     pub fn new(
@@ -322,9 +320,6 @@ impl Service {
             title_stop: tokio::sync::watch::channel(false).0,
             title_tasks: Arc::new(Mutex::new(tokio::task::JoinSet::new())),
             title_in_flight: Arc::new(std::sync::Mutex::new(std::collections::HashSet::new())),
-            title_named_compactions: Arc::new(std::sync::Mutex::new(
-                std::collections::HashSet::new(),
-            )),
         });
         let _ = service.owner.set(Arc::downgrade(&service));
         Ok(service)
@@ -496,7 +491,7 @@ impl Service {
         let watchers = Arc::clone(&self.turn_end_watchers);
         tokio::spawn(async move {
             let mut persisted = None;
-            let mut compaction_probe = None;
+            let mut compaction_watch = title::CompactionWatch::default();
             loop {
                 let observation = *observations.borrow_and_update();
                 if let Some(ended_at) = observation.ended_at.filter(|time| Some(*time) != persisted)
@@ -516,7 +511,7 @@ impl Service {
                     // both anchors and never invents a third trigger.
                     if let Some(state) = owner.as_ref().and_then(|owner| owner.upgrade()) {
                         state
-                            .note_compaction_anchor(&session_id, attached_ms, &mut compaction_probe)
+                            .note_compaction_anchor(&session_id, attached_ms, &mut compaction_watch)
                             .await;
                     }
                 }
