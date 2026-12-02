@@ -59,15 +59,15 @@ impl Projects {
         let mut entries = configured;
         for item in &saved {
             if let Ok(mut project) = Project::new(&item.path) {
-                if project.root.starts_with(&root) {
-                    if let Some(existing) = entries.iter_mut().find(|p| p.id == project.id) {
-                        existing.name = item.name.clone();
-                        existing.archived = item.archived;
-                    } else {
-                        project.name = item.name.clone();
-                        project.archived = item.archived;
-                        entries.push(project);
-                    }
+                // Configured roots already have admission. The managed-root
+                // check applies when loading an additional project.
+                if let Some(existing) = entries.iter_mut().find(|p| p.root == project.root) {
+                    existing.name = item.name.clone();
+                    existing.archived = item.archived;
+                } else if project.root.starts_with(&root) {
+                    project.name = item.name.clone();
+                    project.archived = item.archived;
+                    entries.push(project);
                 }
             }
         }
@@ -275,6 +275,41 @@ mod tests {
         assert!(Projects::load(Vec::new(), temp.join("projects"), file).is_err());
         std::fs::remove_dir_all(temp).unwrap();
     }
+    #[tokio::test]
+    async fn configured_projects_restore_metadata_outside_the_managed_root() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("managed");
+        let file = temp.path().join("projects.json");
+        let configured_path = temp.path().join("configured");
+        let removed_path = temp.path().join("previously-configured");
+        std::fs::create_dir(&configured_path).unwrap();
+        std::fs::create_dir(&removed_path).unwrap();
+        let configured = Project::new(&configured_path).unwrap();
+        let removed = Project::new(&removed_path).unwrap();
+
+        let mut store = Projects::load(
+            vec![configured.clone(), removed.clone()],
+            root.clone(),
+            file.clone(),
+        )
+        .unwrap();
+        store
+            .rename(&configured.id, "Configured display name")
+            .await
+            .unwrap();
+        store.set_archived(&configured.id, true).await.unwrap();
+        store
+            .rename(&removed.id, "Previous display name")
+            .await
+            .unwrap();
+
+        let loaded = Projects::load(vec![configured.clone()], root, file).unwrap();
+        assert_eq!(loaded.entries.len(), 1);
+        assert_eq!(loaded.entries[0].id, configured.id);
+        assert_eq!(loaded.entries[0].name, "Configured display name");
+        assert!(loaded.entries[0].archived);
+    }
+
     #[tokio::test]
     async fn project_names_can_be_renamed_without_moving_the_directory() {
         let temp =

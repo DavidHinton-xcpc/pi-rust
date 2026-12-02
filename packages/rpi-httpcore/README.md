@@ -79,6 +79,9 @@ project. Worktree paths retain whitespace when reported by Git 2.36 or later.
 Older Git uses line-based discovery for ordinary paths.
 Readers can access existing projects during Git initialization. A new project
 enters the catalog after initialization and persistence succeed.
+Saved names and archive states are restored for explicitly configured projects,
+including paths outside the managed root. Additional projects restored from
+the catalog must be within the managed root.
 
 ## Project uploads
 
