@@ -74,8 +74,7 @@ export async function lookupProjectPath(
   while (
     queue.length > 0 &&
     listed < maxDirs &&
-    matches.length < maxCandidates &&
-    byName.length < maxCandidates
+    matches.length < maxCandidates
   ) {
     const next = queue.shift()!;
     const key = `${next.root ?? ""}\u0000${next.path}`;
@@ -97,9 +96,10 @@ export async function lookupProjectPath(
         const found: ProjectFileMatch = next.root
           ? { path, root: next.root }
           : { path };
-        if (path.endsWith(suffix)) matches.push(found);
+        if (path === target || path.endsWith(suffix)) matches.push(found);
         else if (
-          path.endsWith(nameSuffix) &&
+          byName.length < maxCandidates &&
+          (path === basename || path.endsWith(nameSuffix)) &&
           !byName.some((item) => item.path === path && item.root === next.root)
         )
           byName.push(found);
