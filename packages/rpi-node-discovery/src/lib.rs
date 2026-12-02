@@ -6,12 +6,12 @@
 
 #![forbid(unsafe_code)]
 
-use std::{collections::HashSet, future::Future, pin::Pin, time::Duration};
+use std::{collections::BTreeMap, future::Future, pin::Pin, time::Duration};
 
 use mdns_sd::{ResolvedService, ServiceDaemon, ServiceEvent, ServiceInfo};
 use rpi_node_core::{
     DiscoveryObservation, DiscoverySource, NodeError, NodeErrorCode, NodeIdentity, NodeTransport,
-    DISCOVERY_PATH, PROTOCOL, VERSION,
+    DISCOVERY_PATH, MAX_DISCOVERY_OBSERVATIONS, PROTOCOL, VERSION,
 };
 use tokio::sync::Mutex;
 
@@ -38,17 +38,46 @@ pub const DEFAULT_MDNS_DISCOVERY_TIMEOUT: Duration = Duration::from_secs(2);
 /// advertisements should remain visible.
 pub struct MdnsDiscoveryProvider {
     daemon: ServiceDaemon,
-    receiver: Mutex<mdns_sd::Receiver<ServiceEvent>>,
+    browse: Mutex<Option<BrowseState>>,
     timeout: Duration,
 }
 
+struct BrowseState {
+    receiver: mdns_sd::Receiver<ServiceEvent>,
+    observations: BTreeMap<String, DiscoveryObservation>,
+}
+
+impl BrowseState {
+    fn observe(&mut self, event: ServiceEvent) {
+        match event {
+            ServiceEvent::ServiceResolved(service) => {
+                let name = service.fullname.to_ascii_lowercase();
+                if self.observations.len() == MAX_DISCOVERY_OBSERVATIONS
+                    && !self.observations.contains_key(&name)
+                {
+                    return;
+                }
+                if let Some(observation) = observation_from_service(&service) {
+                    self.observations.insert(name, observation);
+                } else {
+                    self.observations.remove(&name);
+                }
+            }
+            ServiceEvent::ServiceRemoved(_, name) => {
+                self.observations.remove(&name.to_ascii_lowercase());
+            }
+            _ => {}
+        }
+    }
+}
+
 impl MdnsDiscoveryProvider {
-    /// Starts a standard-port mDNS daemon and begins browsing `_rpi-node`.
+    /// Starts a standard-port mDNS daemon for browsing and advertising.
     pub fn new() -> Result<Self, NodeError> {
         Self::with_timeout(DEFAULT_MDNS_DISCOVERY_TIMEOUT)
     }
 
-    /// Starts a browser with an explicit response collection timeout.
+    /// Starts a daemon with an explicit discovery request timeout.
     pub fn with_timeout(timeout: Duration) -> Result<Self, NodeError> {
         if timeout.is_zero() {
             return Err(NodeError::new(
@@ -62,16 +91,9 @@ impl MdnsDiscoveryProvider {
                 format!("cannot start mDNS daemon: {error}"),
             )
         })?;
-        let receiver = daemon.browse(MDNS_SERVICE_TYPE).map_err(|error| {
-            let _ = daemon.shutdown();
-            NodeError::new(
-                NodeErrorCode::Unavailable,
-                format!("cannot browse mDNS node service: {error}"),
-            )
-        })?;
         Ok(Self {
             daemon,
-            receiver: Mutex::new(receiver),
+            browse: Mutex::new(None),
             timeout,
         })
     }
@@ -167,34 +189,47 @@ impl DiscoveryProvider for MdnsDiscoveryProvider {
                 ));
             }
 
-            let deadline = tokio::time::Instant::now() + self.timeout;
-            let receiver = self.receiver.lock().await;
-            let mut observations = Vec::new();
-            let mut seen = HashSet::new();
-            loop {
-                let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
-                if remaining.is_zero() {
-                    break;
-                }
-                let event = match tokio::time::timeout(remaining, receiver.recv_async()).await {
-                    Ok(Ok(event)) => event,
-                    Ok(Err(_)) => {
-                        return Err(NodeError::new(
+            let deadline = tokio::time::Instant::now()
+                .checked_add(self.timeout)
+                .ok_or_else(|| {
+                    NodeError::new(NodeErrorCode::InvalidInput, "mDNS timeout is too large")
+                })?;
+            let Ok(mut browse) = tokio::time::timeout_at(deadline, self.browse.lock()).await else {
+                return Ok(Vec::new());
+            };
+            let state = match &mut *browse {
+                Some(state) => state,
+                None => {
+                    let receiver = self.daemon.browse(MDNS_SERVICE_TYPE).map_err(|error| {
+                        NodeError::new(
                             NodeErrorCode::Unavailable,
-                            "mDNS browse channel closed",
-                        ));
-                    }
-                    Err(_) => break,
-                };
-                if let ServiceEvent::ServiceResolved(service) = event {
-                    if let Some(observation) = observation_from_service(&service) {
-                        if seen.insert(service.fullname.clone()) {
-                            observations.push(observation);
-                        }
-                    }
+                            format!("cannot browse mDNS node service: {error}"),
+                        )
+                    })?;
+                    browse.insert(BrowseState {
+                        receiver,
+                        observations: BTreeMap::new(),
+                    })
                 }
+            };
+            // Resolution events describe changes. Keep the current observations
+            // across calls and remove services when the daemon withdraws them.
+            while tokio::time::Instant::now() < deadline {
+                let event =
+                    match tokio::time::timeout_at(deadline, state.receiver.recv_async()).await {
+                        Ok(Ok(event)) => event,
+                        Ok(Err(_)) => {
+                            *browse = None;
+                            return Err(NodeError::new(
+                                NodeErrorCode::Unavailable,
+                                "mDNS browse channel closed",
+                            ));
+                        }
+                        Err(_) => break,
+                    };
+                state.observe(event);
             }
-            Ok(observations)
+            Ok(state.observations.values().cloned().collect())
         })
     }
 }
@@ -287,7 +322,8 @@ fn instance_name(node_id: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::instance_name;
+    use super::*;
+    use mdns_sd::IfKind;
 
     #[test]
     fn instance_name_is_short_and_dns_safe() {
@@ -297,5 +333,47 @@ mod tests {
         assert!(name
             .chars()
             .all(|character| { character.is_ascii_alphanumeric() || character == '-' }));
+    }
+
+    #[test]
+    #[ignore = "requires IPv4 multicast on loopback"]
+    fn repeated_discovery_keeps_live_services_and_drops_withdrawn_services() {
+        let port = {
+            let socket = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+            socket.local_addr().unwrap().port()
+        };
+        let daemon = ServiceDaemon::new_with_port(port).unwrap();
+        daemon.disable_interface(IfKind::All).unwrap();
+        daemon.enable_interface(IfKind::LoopbackV4).unwrap();
+        let provider = MdnsDiscoveryProvider {
+            browse: Mutex::new(None),
+            daemon,
+            timeout: Duration::from_secs(2),
+        };
+        let identity = NodeIdentity {
+            node_id: "fixture-node-1".into(),
+            owner_epoch: "fixture-epoch".into(),
+        };
+        let advertisement = provider.publish_http(&identity, 18097).unwrap();
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(async {
+                let first = provider.discover(MDNS_SERVICE_TYPE).await.unwrap();
+                let second = provider.discover(MDNS_SERVICE_TYPE).await.unwrap();
+                eprintln!("first={} second={}", first.len(), second.len());
+                assert!(first
+                    .iter()
+                    .any(|item| item.identity.as_ref() == Some(&identity)));
+                assert!(second
+                    .iter()
+                    .any(|item| item.identity.as_ref() == Some(&identity)));
+                advertisement.stop().unwrap();
+                let withdrawn = provider.discover(MDNS_SERVICE_TYPE).await.unwrap();
+                assert!(!withdrawn
+                    .iter()
+                    .any(|item| item.identity.as_ref() == Some(&identity)));
+            });
     }
 }
