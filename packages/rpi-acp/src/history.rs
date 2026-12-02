@@ -91,14 +91,19 @@ impl Replay {
     pub(crate) async fn prepare(
         session: &crate::session::Session,
         id: &str,
+        saved: Option<&Path>,
     ) -> Result<Self, String> {
         let read = session.history_read().await?;
-        let saved = if read.supports_pages() {
-            None
-        } else {
-            Some(saved_session(id)?)
+        let discovered;
+        let saved = match (read.supports_pages(), saved) {
+            (true, _) => None,
+            (false, Some(path)) => Some(path),
+            (false, None) => {
+                discovered = saved_session(id)?;
+                Some(discovered.as_path())
+            }
         };
-        let mut spool = read.prepare(saved.as_deref()).await?;
+        let mut spool = read.prepare(saved).await?;
         // Validate the complete disk spool before any client-visible chunk.
         // The neutral walk is page bounded and leaves the replay cursor intact.
         spool.validate(|message| {

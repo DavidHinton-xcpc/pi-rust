@@ -19,12 +19,19 @@ def backend():
     def emit(value):
         print(json.dumps(value), flush=True)
     emit(dict(type="ready", protocol="rpi", supportedCommands=[] if scenario == "old" else ["get_messages"]))
+    populated_workspace_dirs = False
     for line in sys.stdin:
         command = json.loads(line)
         kind = command["type"]
         with (root / "requests.jsonl").open("a") as log:
             log.write(json.dumps(command) + "\n")
         if kind == "get_state":
+            if scenario == "old" and not populated_workspace_dirs:
+                # The fresh load has already passed the initial discovery.
+                directory = root / "sessions" / session_id
+                for index in range(257):
+                    (directory / f"unrelated-{index}").mkdir()
+                populated_workspace_dirs = True
             data = dict(sessionId=session_id, leafId="512")
         elif kind == "get_messages":
             assert scenario != "old"
@@ -81,6 +88,10 @@ def run(bridge):
                 assert "result" in response, response
                 chunks = [u["params"]["update"]["content"]["text"] for u in updates if u.get("method") == "session/update"]
                 assert chunks == [str(i) for i in range(513)], (scenario, len(chunks))
+                if scenario == "old":
+                    # Later attached loads use their own independent discovery.
+                    for workspace in directory.parent.glob("unrelated-*"):
+                        workspace.rmdir()
                 before = (root / "requests.jsonl").read_text().count('"type": "get_messages"')
                 response, updates = client.request("session/resume", params)
                 assert "result" in response and not updates, (response, updates)

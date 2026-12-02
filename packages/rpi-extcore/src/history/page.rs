@@ -246,8 +246,11 @@ impl HistoryRead {
             } else {
                 let path = saved.ok_or("saved transcript required for old host")?;
                 let state = self.command("get_state", json!({})).await?;
+                let session_id =
+                    optional_id(&state, "sessionId")?.ok_or("missing native history session ID")?;
                 let leaf = optional_id(&state, "leafId")?;
-                let mut messages = bounded_branch_messages(path, leaf.as_deref(), self).await?;
+                let mut messages =
+                    bounded_branch_messages(path, &session_id, leaf.as_deref(), self).await?;
                 // Stack newest windows first; pop preserves native oldest-first order.
                 while !messages.is_empty() {
                     let end = messages.len();
@@ -269,6 +272,9 @@ impl HistoryRead {
                     messages.truncate(start);
                 }
                 let final_state = self.command("get_state", json!({})).await?;
+                if final_state["sessionId"] != session_id {
+                    return Err("history session changed".into());
+                }
                 if optional_id(&final_state, "leafId")? != leaf {
                     return Err("history branch changed".into());
                 }
@@ -286,6 +292,7 @@ impl HistoryRead {
 /// validator remains authoritative for duplicate/missing entries and cycles.
 async fn bounded_branch_messages(
     path: &Path,
+    session_id: &str,
     leaf: Option<&str>,
     read: &HistoryRead,
 ) -> Result<Vec<Value>, String> {
@@ -320,6 +327,7 @@ async fn bounded_branch_messages(
         if header {
             if entry["kind"] != "header"
                 || entry["version"] != 4
+                || entry["id"] != session_id
                 || super::validate_native_header_keys(&line).is_err()
             {
                 return Err("invalid saved history header".into());

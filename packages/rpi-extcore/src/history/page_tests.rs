@@ -72,7 +72,14 @@ fn fixture(scenario: &'static str, pages: bool) -> (Arc<HostSession>, tokio::tas
             }
             let data = if request["type"] == "get_state" {
                 assert!(!pages, "bad page replies must not trigger fallback");
-                json!({"leafId":if scenario=="changed-fallback" && calls>1 {"other"} else {"b"}})
+                json!({
+                    "sessionId": if scenario == "changed-session" && calls > 1 {
+                        "different-session"
+                    } else {
+                        "saved-session"
+                    },
+                    "leafId": if scenario == "changed-fallback" && calls > 1 { "other" } else { "b" },
+                })
             } else {
                 assert_eq!(request["type"], "get_messages");
                 let end = request["beforeId"]
@@ -205,7 +212,7 @@ async fn spool_budgets_privacy_and_cancellation_cleanup() {
 fn transcript() -> PathBuf {
     let path =
         std::env::temp_dir().join(format!("history-fallback-{}.jsonl", uuid::Uuid::new_v4()));
-    std::fs::write(&path,concat!("{\"kind\":\"header\",\"version\":4}\n",
+    std::fs::write(&path,concat!("{\"kind\":\"header\",\"version\":4,\"id\":\"saved-session\"}\n",
         "{\"kind\":\"entry\",\"id\":\"a\",\"parentId\":null,\"type\":\"message\",\"message\":{\"role\":\"user\",\"content\":\"first\"}}\n",
         "{\"kind\":\"entry\",\"id\":\"b\",\"parentId\":\"a\",\"type\":\"message\",\"message\":{\"role\":\"assistant\",\"content\":\"last\"}}\n")).unwrap();
     path
@@ -224,6 +231,20 @@ async fn old_host_rejects_duplicate_native_header_keys() {
     assert_eq!(result.unwrap_err(), "invalid saved history header");
 }
 #[tokio::test]
+async fn old_host_rejects_a_transcript_for_a_different_session() {
+    let path = transcript();
+    let original = std::fs::read_to_string(&path).unwrap();
+    let different_session = original.replacen("saved-session", "different-session", 1);
+    std::fs::write(&path, different_session).unwrap();
+    let (host, task) = fixture("healthy", false);
+    let read = HistoryRead::begin(host).await.unwrap();
+    let result = read.prepare(Some(&path)).await;
+    task.abort();
+    std::fs::remove_file(path).unwrap();
+    assert_eq!(result.unwrap_err(), "invalid saved history header");
+}
+
+#[tokio::test]
 async fn old_host_bounded_fallback_reuses_branch_validation() {
     let path = transcript();
     let (host, task) = fixture("healthy", false);
@@ -232,13 +253,13 @@ async fn old_host_bounded_fallback_reuses_branch_validation() {
     let messages = spool.pop().unwrap().unwrap();
     assert_eq!(messages[0]["content"], "first");
     assert_eq!(messages[1]["content"], "last");
-    for content in ["{bad json}","{\"kind\":\"header\",\"version\":4}\n{\"kind\":\"entry\",\"id\":\"b\",\"parentId\":\"b\"}\n"] {
+    for content in ["{bad json}","{\"kind\":\"header\",\"version\":4,\"id\":\"saved-session\"}\n{\"kind\":\"entry\",\"id\":\"b\",\"parentId\":\"b\"}\n"] {
         std::fs::write(&path,content).unwrap(); assert!(read.prepare(Some(&path)).await.is_err());
     }
     std::fs::write(&path, vec![b'x'; MAX_PAGE_BYTES + 1]).unwrap();
     assert!(read.prepare(Some(&path)).await.is_err());
     let mut file = std::fs::File::create(&path).unwrap();
-    file.write_all(b"{\"kind\":\"header\",\"version\":4}\n")
+    file.write_all(b"{\"kind\":\"header\",\"version\":4,\"id\":\"saved-session\"}\n")
         .unwrap();
     let mut blank_lines = vec![b' '; 1024 * 1024];
     *blank_lines.last_mut().unwrap() = b'\n';
@@ -254,13 +275,14 @@ async fn old_host_bounded_fallback_reuses_branch_validation() {
     task.abort();
     std::fs::remove_file(path).unwrap();
     let path = transcript();
-    let (host, task) = fixture("changed-fallback", false);
-    let read = HistoryRead::begin(host).await.unwrap();
-    assert!(read
-        .prepare(Some(&path))
-        .await
-        .unwrap_err()
-        .contains("branch changed"));
-    task.abort();
+    for (scenario, expected) in [
+        ("changed-fallback", "history branch changed"),
+        ("changed-session", "history session changed"),
+    ] {
+        let (host, task) = fixture(scenario, false);
+        let read = HistoryRead::begin(host).await.unwrap();
+        assert_eq!(read.prepare(Some(&path)).await.unwrap_err(), expected);
+        task.abort();
+    }
     std::fs::remove_file(path).unwrap();
 }

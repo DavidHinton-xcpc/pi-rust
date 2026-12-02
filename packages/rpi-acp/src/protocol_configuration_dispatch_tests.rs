@@ -238,7 +238,7 @@ fn assert_update(frame: &Value, id: &str, model: &str, thinking: &str) {
 #[tokio::test]
 async fn history_replay_reports_a_disconnected_client() {
     let fixture = NativeFixture::new(SESSION_ID.into()).await;
-    let mut replay = crate::history::Replay::prepare(&fixture.session, SESSION_ID)
+    let mut replay = crate::history::Replay::prepare(&fixture.session, SESSION_ID, None)
         .await
         .unwrap();
     let (output, client) = tokio::io::duplex(4096);

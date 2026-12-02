@@ -701,7 +701,8 @@ for native paging, not the full transcript or a growing spool-offset index.
 Only hosts lacking the capability use the saved native transcript fallback.
 The actual open file is read with limit-plus-one reads: **64 MiB per file** and
 **8 MiB per JSONL line**, including line delimiters. This path reuses the native
-branch validator, checks the leaf before/after reading, then builds the same
+branch validator, checks the file's session ID against the native state, and
+checks that the native session ID and leaf stay stable while building the same
 bounded spool. It moves active-branch messages out of the parsed entries and
 releases each window after spooling. The fallback's parsed data is bounded by the
 transcript file limit. These limits apply to history preparation. The native

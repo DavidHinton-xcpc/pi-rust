@@ -150,8 +150,10 @@ RPC limited to 15 seconds or the remaining budget. Before replay emission, ACP
 also requests a non-consuming, one-page-at-a-time core validation walk with a
 separate 30-second budget. These are two bounded phases, not one aggregate
 30-second load deadline. Old hosts that do not
-advertise `get_messages` instead use a genuinely bounded native-file read
-(64 MiB total, 8 MiB per line); malformed advertised paging never falls back.
+advertise `get_messages` instead use a bounded native-file read
+(64 MiB total, 8 MiB per line). A fresh load reuses the transcript path selected
+for native startup and checks its header against the native session ID.
+Malformed advertised paging fails the load.
 Oversized, incomplete or changing histories return a session error, not
 truncated success. An already attached backend survives replay errors while
 the ACP connection remains open. A failed replay write stops further replay

@@ -1419,23 +1419,22 @@ where
                 let opened = if let Some(session) = existing {
                     prepare_session_tools(&session, session_id, cwd, servers)
                         .await
-                        .map(|state| (session, state))
+                        .map(|state| (session, state, None))
                 } else {
                     match crate::history::saved_session(session_id) {
-                        Ok(path) => {
-                            open(
-                                session_id.to_owned(),
-                                cwd,
-                                Some(path),
-                                servers.unwrap_or_default(),
-                            )
-                            .await
-                        }
+                        Ok(path) => open(
+                            session_id.to_owned(),
+                            cwd,
+                            Some(path.clone()),
+                            servers.unwrap_or_default(),
+                        )
+                        .await
+                        .map(|(session, state)| (session, state, Some(path))),
                         Err(error) => Err(error),
                     }
                 };
                 match opened {
-                    Ok((session, state)) => {
+                    Ok((session, state, saved)) => {
                         if let Err(error) = session.configure_file_io(&writer, session_id).await {
                             if !sessions.lock().await.contains_key(session_id) {
                                 session.kill().await;
@@ -1455,7 +1454,7 @@ where
                             }
                         };
                         let updates = if method == "session/load" {
-                            crate::history::Replay::prepare(&session, session_id)
+                            crate::history::Replay::prepare(&session, session_id, saved.as_deref())
                                 .await
                                 .map(Some)
                         } else {
