@@ -1,5 +1,6 @@
 import { expect, test } from "@playwright/test";
 import type { Project } from "../src/api";
+import { lookupProjectPath } from "../src/fileLookup";
 import { inlineFileLink, projectFileLink } from "../src/messageLinks";
 import { projectImageSource } from "../src/projectImages";
 import { previewParams, readPreviewLink } from "../src/previewLink";
@@ -90,4 +91,37 @@ test("a chat message without a base keeps project-root resolution", () => {
     path: "src/main.ts",
   });
   expect(projectFileLink("../src/main.ts", project)).toBeNull();
+});
+
+test("canceling preview lookup aborts the directory read and skips remaining roots", async () => {
+  const originalFetch = globalThis.fetch;
+  const controller = new AbortController();
+  const options = { signal: controller.signal, roots: project.worktrees };
+  const requests: Array<AbortSignal | null | undefined> = [];
+  let finishDirectory!: (response: Response) => void;
+  const directory = new Promise<Response>((resolve) => {
+    finishDirectory = resolve;
+  });
+  globalThis.fetch = async (_input, init) => {
+    requests.push(init?.signal);
+    return requests.length === 1
+      ? directory
+      : new Response(null, { status: 503 });
+  };
+  try {
+    const lookup = lookupProjectPath(project.id, "docs/missing.md", options);
+    expect(requests).toHaveLength(1);
+    controller.abort();
+    finishDirectory(new Response(null, { status: 503 }));
+    await expect(lookup).resolves.toEqual({ match: null, candidates: [] });
+    expect(requests[0]?.aborted).toBe(true);
+    expect(requests).toHaveLength(1);
+
+    await expect(
+      lookupProjectPath(project.id, "docs/missing.md", options),
+    ).resolves.toEqual({ match: null, candidates: [] });
+    expect(requests).toHaveLength(1);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
 });

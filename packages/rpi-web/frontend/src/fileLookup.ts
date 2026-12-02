@@ -1,4 +1,4 @@
-import { api } from "./api";
+import { api, type FileEntry } from "./api";
 
 /** Directories that never hold a message-linked source file and are expensive. */
 const SKIPPED = new Set([
@@ -49,7 +49,12 @@ export async function lookupProjectPath(
   } = {},
 ): Promise<ProjectPathLookup> {
   const target = wanted.replace(/\\/g, "/").replace(/^(?:\.\/)+/, "");
-  if (!target || target.startsWith("/") || target.split("/").includes(".."))
+  if (
+    options.signal?.aborted ||
+    !target ||
+    target.startsWith("/") ||
+    target.split("/").includes("..")
+  )
     return { match: null, candidates: [] };
   const suffix = `/${target}`;
   // A message can name the wrong directory (`src/x.pdf` for `docs/x.pdf`), so
@@ -77,11 +82,13 @@ export async function lookupProjectPath(
     if (seen.has(key)) continue;
     seen.add(key);
     listed += 1;
-    let entries;
+    let entries: FileEntry[];
     try {
-      entries = (await api.files(projectId, next.path, next.root)).entries ?? [];
+      entries =
+        (await api.files(projectId, next.path, next.root, options.signal))
+          .entries ?? [];
     } catch {
-      continue;
+      entries = [];
     }
     if (options.signal?.aborted) return { match: null, candidates: [] };
     for (const entry of entries) {

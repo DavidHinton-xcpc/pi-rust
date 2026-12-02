@@ -883,11 +883,17 @@ export const api = {
       method: "POST",
       body: JSON.stringify({ sessionIds, patch: metadata }),
     }),
-  files: (projectId: string, path = "", root?: string) => {
+  files: (
+    projectId: string,
+    path = "",
+    root?: string,
+    signal?: AbortSignal,
+  ) => {
     const query = new URLSearchParams({ path });
     if (root) query.set("root", root);
     return request<{ path: string; entries: FileEntry[] }>(
       `/projects/${projectId}/files?${query}`,
+      { signal },
     );
   },
   /** `root` selects a linked worktree; it defaults to the project root. */
