@@ -377,6 +377,10 @@ identity matching, presentation coalescing and wire error handling.
 | `workspace`, `process` | Scoped file/Git access and background native processes |
 | `reply`, `protocol` | Neutral operation outcomes and the existing native command contract |
 
+Project catalog saves flush an exclusive staging file in the destination
+directory before replacing the catalog. A failed save cleans up its staging
+file and leaves the previous catalog available.
+
 ## Session-owned MCP tools (stdio and Streamable HTTP)
 
 `external_tools::ToolServer::{Stdio, Http}` contains `StdioToolServer` or
