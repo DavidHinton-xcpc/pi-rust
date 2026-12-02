@@ -75,7 +75,7 @@ crates.io 发布并创建各包标签，入口是
 | [rpi-acp](packages/rpi-acp/README.md) | 接入 ACP 客户端，包括 Zed 与 Open WebUI Computer |
 | [rpi-ui-adapter](packages/rpi-ui-adapter/README.md) | 通过 `--webui=openwebui` 直接对接 Open WebUI |
 | [rpi-node-core](packages/rpi-node-core/README.md) | 协议中立的节点身份、发现与能力契约 |
-| [rpi-node](packages/rpi-node/README.md) | 用 `rpi --node` 运行本地发现节点，并在 Rust 中复用节点生命周期与发现 API |
+| [rpi-node](packages/rpi-node/README.md) | 用 `rpi --node` 启动本地发现、托管本机节点服务，并在 Rust 中复用节点 API |
 | [rpi-edit-diagnostics](packages/rpi-edit-diagnostics/README.md) | 用精确匹配与编译器风格失败报告替换 `edit` |
 
 持久化工作流状态由原生宿主负责；各扩展不提供第二套持久化运行时。

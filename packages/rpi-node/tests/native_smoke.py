@@ -44,6 +44,75 @@ def check_node(command, cwd, env, *, interrupt=False):
             raise
 
 
+def check_service(command, root, env, ready):
+    fixture = root / "local node service"
+    fixture.write_text("""#!/usr/bin/env python3
+import os
+from pathlib import Path
+import sys
+import time
+
+assert sys.argv[1:] == ["--rpi-node-service"]
+assert "RPI_NODE_SERVICE_EXECUTABLE" not in os.environ
+assert sys.stdin.readline() == "a9" * 32 + "\\n"
+mode = os.environ["NODE_FIXTURE_MODE"]
+if mode == "crash":
+    sys.exit(3)
+if mode == "oversized":
+    print("x" * (1024 * 1024), flush=True)
+elif mode != "starting":
+    print(Path("service-ready.json").read_text(), flush=True)
+assert not sys.stdin.read()
+if mode == "unresponsive":
+    time.sleep(60)
+Path("service-stopped").touch()
+""")
+    fixture.chmod(0o700)
+    ready = {**ready, "nodeId": "service-owned-id", "ownerEpoch": "service-owned-epoch"}
+    (root / "service-ready.json").write_text(json.dumps(ready))
+    command = [*command, "--node=service"]
+    env = {**env, "RPI_NODE_SERVICE_EXECUTABLE": str(fixture)}
+    marker = {"type": "node_service", "protocol": "rpi-node", "version": 1}
+    stopped = root / "service-stopped"
+
+    for mode in ("ready", "interrupt", "starting", "crash", "oversized", "unresponsive"):
+        stopped.unlink(missing_ok=True)
+        with subprocess.Popen(command, cwd=root, env={**env, "NODE_FIXTURE_MODE": mode},
+                              text=True, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                              stderr=subprocess.PIPE) as process:
+            try:
+                process.stdin.write("a9" * 32 + "\n")
+                process.stdin.flush()
+                assert read_frame(process) == marker
+                if mode in ("ready", "interrupt", "unresponsive"):
+                    assert read_frame(process) == ready
+                    assert process.poll() is None
+                if mode == "interrupt":
+                    process.send_signal(signal.SIGINT)
+                    process.wait(timeout=15)
+                if mode in ("ready", "interrupt", "starting", "unresponsive"):
+                    process.stdin.close()
+                    process.stdin = None
+                process.wait(timeout=18)
+                output, errors = process.communicate(timeout=5)
+                assert output == "", output
+                assert "a9" * 32 not in errors
+                assert process.returncode == (0 if mode in ("ready", "interrupt", "starting") else 1), errors
+                assert stopped.exists() == (mode not in ("crash", "unresponsive")), errors
+                if mode == "unresponsive":
+                    assert "shutdown timed out" in errors, errors
+            finally:
+                if process.poll() is None:
+                    process.kill()
+                    process.wait(timeout=5)
+    for path in ("", fixture.name):
+        invalid = subprocess.run(command, cwd=root, env={**env, "RPI_NODE_SERVICE_EXECUTABLE": path},
+                                 stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=15)
+        assert invalid.returncode == 1, invalid
+        assert not invalid.stdout and "requires an absolute" in invalid.stderr, invalid
+    print("PASS native service handoff, readiness relay, cancellation, and failure cleanup")
+
+
 def main():
     rpi, extension = (str(Path(arg).resolve(strict=True)) for arg in sys.argv[1:])
     with tempfile.TemporaryDirectory(prefix="rpi-node-smoke-") as temporary:
@@ -75,6 +144,8 @@ def main():
         assert invalid.returncode == 2, invalid
         assert not invalid.stdout and "unknown node mode" in invalid.stderr, invalid
         print("PASS native Node extension help, readiness, stable identity, shutdown, and invalid mode")
+        if os.name == "posix":
+            check_service(command, root, env, first)
 
 
 if __name__ == "__main__":

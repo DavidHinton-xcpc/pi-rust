@@ -1,6 +1,6 @@
 [package]
 name = "rpi-node"
-version = "0.1.2"
+version = "0.1.3"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
@@ -16,7 +16,7 @@ crate-type = ["cdylib", "rlib"]
 
 [features]
 default = ["plugin"]
-plugin = ["dep:futures-util", "dep:libc", "dep:rpi-plugin-sdk", "dep:rpi-stdio", "tokio/macros"]
+plugin = ["dep:futures-util", "dep:libc", "dep:rpi-plugin-sdk", "dep:rpi-stdio", "tokio/macros", "tokio/process"]
 
 [package.metadata.rpi.prebuilt]
 supported-targets = [

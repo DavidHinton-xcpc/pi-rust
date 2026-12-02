@@ -16,13 +16,34 @@ rpi --node=help
 The built-in discovery node emits one validated `node_ready` JSONL frame on
 stdout and runs until piped stdin closes or the host stops. In a terminal, use
 Ctrl+C to stop. Diagnostics go to stderr.
-Its manifest advertises stdio discovery with an empty capability list. The
-plugin opens no network listeners and exposes no Work, tool, or agent RPC.
-Each start generates a fresh owner epoch and reuses the node ID stored in
+Its manifest advertises stdio discovery with an empty capability list.
+Each discovery start generates a fresh owner epoch and reuses the node ID stored in
 `~/.rpi/agent/node/identity.json`. Set `RPI_CODING_AGENT_DIR` to an absolute
 path to choose another agent directory. The normal rpi model setup applies.
 Run other service modes such as `--http`, `--mcp`, and `--acp` in separate
 processes because the node claims exclusive stdio.
+
+## Supervised local services
+
+Desktop launchers can invoke `rpi --node=service` with an absolute path to a
+trusted, installed service executable in `RPI_NODE_SERVICE_EXECUTABLE`. The
+launcher sends a single 64-character hexadecimal control token followed by a
+newline on piped stdin and keeps the pipe open for the service lifetime.
+`rpi-node` starts the executable with `--rpi-node-service` and passes the token
+through a private stdin pipe.
+
+The supervisor writes a `node_service` frame with protocol `rpi-node` and
+version `1` after handing off the token. The service writes one `node_ready`
+frame once its listeners and state are ready. The supervisor validates the
+frame and forwards the service's identity, bindings and capabilities. The
+service owns those listeners and must use stderr for diagnostics. It should
+release its listeners, state and any children when stdin closes.
+
+On launcher EOF or host shutdown, the supervisor closes the service's stdin
+and waits up to 11 seconds before terminating and reaping the service
+process. Startup without a valid ready frame and unexpected service exit
+return a nonzero status. RpiWork uses this mode to expose its existing
+workspace and sharing controls through its private loopback interface.
 
 ## Rust API
 
@@ -67,4 +88,5 @@ an explicit hostname.
 
 Build the library with `cargo build --locked -p rpi-node --lib`. Run
 `python3 packages/rpi-node/tests/native_smoke.py <rpi> <library>` to verify the
-real host's flag handling, readiness, stable identity and EOF shutdown.
+real host's flag handling, readiness, stable identity and EOF shutdown. On
+Unix this also exercises service handoff, readiness relay and cleanup.

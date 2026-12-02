@@ -17,9 +17,19 @@ use std::thread;
 use std::time::Duration;
 use tokio::{io::AsyncWriteExt, sync::watch};
 
+mod service;
+
 const FLAG: &str = "node";
-const USAGE: &str = "Usage: rpi --node[=discovery|help]\nEmit a node_ready frame for the local discovery node and wait for stdin to close.\n";
+const USAGE: &str = "Usage: rpi --node[=discovery|service|help]\n\
+Default: report discovery readiness on stdout and wait for stdin to close.\n\
+Service: supervise the local executable in RPI_NODE_SERVICE_EXECUTABLE.\n";
 const OTHER_SERVICES: &[&str] = &["acp", "http", "mcp", "webserver", "web", "server", "webui"];
+
+enum Mode {
+    Discovery,
+    Service,
+    Help,
+}
 
 #[derive(Clone, Copy)]
 struct Host(PluginApi);
@@ -98,10 +108,13 @@ fn start_owner(token: usize) -> i32 {
             return 0;
         }
     }
-    let help = match &owner.mode {
-        Value::Bool(true) => false,
-        Value::String(mode) if mode.eq_ignore_ascii_case("help") => true,
-        Value::String(mode) if mode == "discovery" || mode.eq_ignore_ascii_case("true") => false,
+    let mode = match &owner.mode {
+        Value::Bool(true) => Mode::Discovery,
+        Value::String(mode) if mode.eq_ignore_ascii_case("help") => Mode::Help,
+        Value::String(mode) if mode == "discovery" || mode.eq_ignore_ascii_case("true") => {
+            Mode::Discovery
+        }
+        Value::String(mode) if mode == "service" => Mode::Service,
         _ => {
             eprintln!("[rpi-node] unknown node mode. Use --node=help for usage.");
             host.finish(2);
@@ -111,7 +124,7 @@ fn start_owner(token: usize) -> i32 {
     match thread::Builder::new()
         .name("rpi-node".into())
         .spawn(move || {
-            let result = run_worker(help, stop);
+            let result = run_worker(mode, stop);
             if let Err(error) = &result {
                 eprintln!("[rpi-node] {error}");
             }
@@ -128,7 +141,7 @@ fn start_owner(token: usize) -> i32 {
 
 type WorkerError = Box<dyn std::error::Error>;
 
-fn run_worker(help: bool, mut stop: watch::Receiver<bool>) -> Result<(), WorkerError> {
+fn run_worker(mode: Mode, mut stop: watch::Receiver<bool>) -> Result<(), WorkerError> {
     if *stop.borrow() {
         return Ok(());
     }
@@ -136,8 +149,10 @@ fn run_worker(help: bool, mut stop: watch::Receiver<bool>) -> Result<(), WorkerE
         .enable_all()
         .build()?;
     runtime.block_on(async {
-        if help {
-            return write_stdout(USAGE, &mut stop).await;
+        match mode {
+            Mode::Help => return write_stdout(USAGE, &mut stop).await,
+            Mode::Service => return service::run(&mut stop).await,
+            Mode::Discovery => {}
         }
         let identity = NodeIdentityStore::new(identity_path()?).load_or_create()?;
         let node = NodeHost::start(&DiscoveryNode, identity).await?;
@@ -164,18 +179,23 @@ fn identity_path() -> Result<PathBuf, NodeError> {
 
 async fn serve(node: &NodeHost, stop: &mut watch::Receiver<bool>) -> Result<(), WorkerError> {
     write_stdout(&node.ready_line()?, stop).await?;
+    if *stop.borrow() {
+        return Ok(());
+    }
+    tokio::select! {
+        biased;
+        _ = stop.changed() => Ok(()),
+        result = wait_for_stdin_close() => result,
+    }
+}
+
+async fn wait_for_stdin_close() -> Result<(), WorkerError> {
     // The SDK can poll Windows pipes and files, while a console read can block.
     #[cfg(windows)]
     if std::io::IsTerminal::is_terminal(&std::io::stdin()) {
-        if !*stop.borrow() {
-            let _ = stop.changed().await;
-        }
-        return Ok(());
+        return std::future::pending().await;
     }
     loop {
-        if *stop.borrow() {
-            return Ok(());
-        }
         // This transport carries readiness only. Discard each bounded poll's
         // input so partial lines cannot accumulate while awaiting EOF.
         match StdinLines::default().poll_line() {
@@ -190,10 +210,7 @@ async fn serve(node: &NodeHost, stop: &mut watch::Receiver<bool>) -> Result<(), 
             Err(error) if error.kind() == std::io::ErrorKind::Unsupported => return Ok(()),
             Err(error) => return Err(error.into()),
         }
-        tokio::select! {
-            _ = stop.changed() => return Ok(()),
-            () = tokio::time::sleep(Duration::from_millis(25)) => {}
-        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
     }
 }
 
@@ -323,7 +340,7 @@ fn register(api: &PluginApi) -> i32 {
     if let Some(register_flag) = api.register_flag {
         if register_flag(
             StbStringRef::from_str(FLAG),
-            StbStringRef::from_str("Run the local node discovery service on stdio"),
+            StbStringRef::from_str("Run local node discovery or supervise a node service"),
         ) != 0
         {
             return 1;

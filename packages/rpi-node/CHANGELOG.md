@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.3](https://github.com/pi-rust/rpi-extension/compare/rpi-node-v0.1.2...rpi-node-v0.1.3) - 2026-12-02
+
+### Added
+
+- Supervise a local node service with `rpi --node=service`, relay its validated readiness frame and wait for the service to shut down.
+
+## [0.1.2](https://github.com/pi-rust/rpi-extension/compare/rpi-node-v0.1.1...rpi-node-v0.1.2) - 2026-12-01
+
 ### Added
 
 - Installable native plugin that registers `rpi --node` and emits a stdio discovery frame.
