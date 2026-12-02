@@ -307,13 +307,14 @@ impl Registry {
 
     pub fn upsert(&mut self, entry: RegistryEntry) -> Result<(), String> {
         let attached = self.attached.contains(&entry.session_id);
-        let previous = self.entries.clone();
-        match self
+        let previous = match self
             .entries
             .iter_mut()
-            .find(|existing| existing.session_id == entry.session_id)
+            .enumerate()
+            .find(|(_, existing)| existing.session_id == entry.session_id)
         {
-            Some(existing) => {
+            Some((index, existing)) => {
+                let previous = (!attached).then(|| (index, existing.clone()));
                 if entry.project_id.is_some() {
                     existing.project_id = entry.project_id;
                 }
@@ -332,14 +333,22 @@ impl Registry {
                 }
                 existing.updated_at = existing.updated_at.max(entry.updated_at);
                 Self::merge_last_turn_ended_at(existing, entry.last_turn_ended_at);
+                previous
             }
-            None => self.entries.push(entry),
-        }
+            None => {
+                self.entries.push(entry);
+                None
+            }
+        };
         if attached {
             return Ok(());
         }
         if let Err(error) = self.save_result() {
-            self.entries = previous;
+            if let Some((index, entry)) = previous {
+                self.entries[index] = entry;
+            } else {
+                self.entries.pop();
+            }
             return Err(error);
         }
         Ok(())
@@ -1094,6 +1103,15 @@ mod tests {
         assert!(registry
             .update_preferences("kept", Some(false), Some(true), None)
             .is_err());
+        assert!(registry
+            .upsert(RegistryEntry {
+                title: Some("Uncommitted replacement".into()),
+                title_source: Some("user".into()),
+                updated_at: 9,
+                last_turn_ended_at: Some(8),
+                ..entry.clone()
+            })
+            .is_err());
         let mut other = entry;
         other.session_id = "unsaved".into();
         assert!(registry.upsert(other).is_err());
@@ -1102,6 +1120,10 @@ mod tests {
             registry.get("kept").unwrap().title.as_deref(),
             Some("Original")
         );
+        let kept = registry.get("kept").unwrap();
+        assert_eq!(kept.title_source, None);
+        assert_eq!(kept.updated_at, 1);
+        assert_eq!(kept.last_turn_ended_at, None);
         assert!(registry.preferences("kept").pinned);
         assert!(!registry.preferences("kept").archived);
         assert_eq!(Registry::load(path).unwrap().entries().len(), 1);
