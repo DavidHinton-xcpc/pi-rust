@@ -1101,8 +1101,9 @@ progress for two seconds after EOF, the whole connection closes and any partial
 frame is abandoned. Closing a session still gives its prompt up to 30 seconds to
 settle. After forcing native cleanup, the adapter gives the prompt task up to
 two more seconds to finish writing before closing an unresponsive connection.
-Both the standalone bridge and the embedded extension use cancellable pipe
-writes on Unix and Windows.
+Connection shutdown runs up to eight native session cleanup tasks at a time
+and joins them before returning. Both the standalone bridge and the embedded
+extension use cancellable pipe writes on Unix and Windows.
 
 ## Manual smoke test
 ```powershell

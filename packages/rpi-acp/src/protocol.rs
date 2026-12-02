@@ -1800,10 +1800,18 @@ where
         task.abort();
         let _ = task.await;
     }
-    // Client closed stdin or host requested shutdown.
-    for (_, session) in sessions.lock().await.drain() {
-        session.kill().await;
+    // Client closed stdin or host requested shutdown. Each session owns its
+    // native child. Bound the concurrent stops and join them before returning.
+    const NATIVE_SHUTDOWN_WORKERS: usize = 8;
+    let sessions = std::mem::take(&mut *sessions.lock().await);
+    let mut shutdowns = tokio::task::JoinSet::new();
+    for session in sessions.into_values() {
+        if shutdowns.len() == NATIVE_SHUTDOWN_WORKERS {
+            let _ = shutdowns.join_next().await;
+        }
+        shutdowns.spawn(async move { session.kill().await });
     }
+    while shutdowns.join_next().await.is_some() {}
     // The owned ingress sends its actual outcome, independently of queue
     // capacity. A closed Writer must not turn a real read/overflow error into
     // normal EOF (or log exit 0). Closing above also wakes an idle ingress.
