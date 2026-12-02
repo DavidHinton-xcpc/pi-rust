@@ -64,8 +64,8 @@ fn session_start_unavailable() -> (ReplyKind, Value) {
 /// Query persisted native run elapsed metadata without starting a native child.
 /// A conflict invalidates the client's accumulated timings and cursor.
 pub async fn run_timings(state: &Service, id: String, query: RunTimingsQuery) -> ServiceReply {
-    // Waiting for an available reader must leave other session operations free
-    // to take the lifecycle lock. Hold that lock once the read can proceed.
+    // Neither waiting for reader capacity nor scanning the transcript should
+    // block lifecycle changes to other sessions.
     let permit = match state.run_timing_workers.clone().acquire_owned().await {
         Ok(permit) => permit,
         Err(_) => {
@@ -76,7 +76,7 @@ pub async fn run_timings(state: &Service, id: String, query: RunTimingsQuery) ->
                 .into_reply()
         }
     };
-    let _lifecycle = state.session_lifecycle.lock().await;
+    let lifecycle = state.session_lifecycle.lock().await;
     if state.registry.read().await.deletion(&id).is_some() {
         return retirement::deleting_error().into_reply();
     }
@@ -90,38 +90,102 @@ pub async fn run_timings(state: &Service, id: String, query: RunTimingsQuery) ->
     if let Err(error) = query.validate() {
         return error.into_reply();
     }
-    if state.registry.read().await.get(&id).is_none()
-        && !state.sessions.read().await.contains_key(&id)
-    {
-        return (ReplyKind::NotFound, json!({"error":"unknown session"})).into_reply();
-    }
-    let project = match session_project(state, &id).await {
-        Ok(project) => project,
-        Err(error) => return (ReplyKind::Unavailable, json!({"error":error})).into_reply(),
+    let route = match run_timing_route(state, &id).await {
+        Ok(route) => route,
+        Err(error) => return error.into_reply(),
     };
-    let configured = state
-        .live_session(&id)
-        .await
-        .and_then(|session| session.area_session_dir())
-        .or_else(|| state.config.session_dir.clone());
+    drop(lifecycle);
+
     let cache = state.run_timing_cache.clone();
-    match tokio::task::spawn_blocking(move || {
+    let project = route.project_root.clone();
+    let configured = route.configured_dir.clone();
+    let reader_id = id.clone();
+    let result = tokio::task::spawn_blocking(move || {
         // Both the permit and cache serialization remain owned by the worker even
         // when the async request is cancelled.
         let _permit = permit;
-        let root = crate::run_timing::session_root(&project.root, configured)?;
+        let root = crate::run_timing::session_root(&project, configured)?;
         let mut cache = cache
             .lock()
             .map_err(|_| crate::reply::failure(ReplyKind::Internal, "timing cache poisoned"))?;
-        let page = cache.query(&id, &root, &query)?;
+        let page = cache.query(&reader_id, &root, &query)?;
         serde_json::to_value(page)
             .map_err(|_| crate::reply::failure(ReplyKind::Internal, "timing serialization failed"))
     })
-    .await
-    {
+    .await;
+
+    let _lifecycle = state.session_lifecycle.lock().await;
+    match run_timing_route(state, &id).await {
+        Ok(current) if current == route => {}
+        Ok(_) => {
+            return crate::reply::failure(
+                ReplyKind::Conflict,
+                "session timing source changed; retry without a cursor",
+            )
+            .into_reply();
+        }
+        Err(error) => return error.into_reply(),
+    }
+    match result {
         Ok(result) => result.into_reply(),
         Err(_) => (ReplyKind::Internal, json!({"error":"timing reader failed"})).into_reply(),
     }
+}
+
+#[derive(PartialEq, Eq)]
+struct RunTimingRoute {
+    project_id: String,
+    project_root: PathBuf,
+    configured_dir: Option<PathBuf>,
+    created_at: Option<u64>,
+    host_epoch: Option<uuid::Uuid>,
+}
+
+/// The caller holds the lifecycle lock while capturing or comparing the route.
+async fn run_timing_route(state: &Service, id: &str) -> ServiceResult<RunTimingRoute> {
+    let (project_id, configured_dir, created_at, host_epoch) = {
+        let sessions = state.sessions.read().await;
+        let registry = state.registry.read().await;
+        if registry.deletion(id).is_some() {
+            return Err(retirement::deleting_error());
+        }
+        let entry = registry.get(id);
+        let host = sessions.get(id);
+        if entry.is_none() && host.is_none() {
+            return Err(crate::reply::failure(
+                ReplyKind::NotFound,
+                "unknown session",
+            ));
+        }
+        let project_id = entry
+            .and_then(|entry| entry.project_id.as_deref())
+            .unwrap_or(&state.default_project_id)
+            .to_owned();
+        let configured_dir = host
+            .and_then(|host| host.area_session_dir())
+            .or_else(|| state.config.session_dir.clone());
+        // Standalone hosts may restart while their durable transcript stays
+        // the same. Attached Areas and live-only sessions depend on the host.
+        let host_epoch = host
+            .filter(|host| entry.is_none() || host.is_shared_area())
+            .map(|host| host.event_epoch());
+        (
+            project_id,
+            configured_dir,
+            entry.map(|entry| entry.created_at),
+            host_epoch,
+        )
+    };
+    let project = remembered_project(state, &project_id)
+        .await
+        .map_err(|error| crate::reply::failure(ReplyKind::Unavailable, &error))?;
+    Ok(RunTimingRoute {
+        project_id,
+        project_root: project.root,
+        configured_dir,
+        created_at,
+        host_epoch,
+    })
 }
 
 #[derive(Clone)]
@@ -790,6 +854,10 @@ async fn session_project(state: &Service, id: &str) -> Result<Project, String> {
         .unwrap_or(&state.default_project_id)
         .to_owned();
     drop(registry);
+    remembered_project(state, &project_id).await
+}
+
+async fn remembered_project(state: &Service, project_id: &str) -> Result<Project, String> {
     state
         .projects
         .read()
@@ -2655,6 +2723,87 @@ mod tests {
 #[cfg(test)]
 mod run_timing_service_tests {
     use super::*;
+
+    #[tokio::test]
+    async fn admitted_timing_reader_allows_other_session_changes_and_revalidates_the_source() {
+        let root = tempfile::tempdir().unwrap();
+        let timing_session = uuid::Uuid::new_v4().to_string();
+        let other_session = uuid::Uuid::new_v4().to_string();
+        let registry = root.path().join("registry.json");
+        std::fs::write(
+            &registry,
+            json!({"sessions":[{"sessionId":timing_session},{"sessionId":other_session}]})
+                .to_string(),
+        )
+        .unwrap();
+        std::fs::write(
+            root.path().join(format!("{timing_session}.jsonl")),
+            format!(
+                "{}\n",
+                json!({"kind":"header","version":4,"id":timing_session})
+            ),
+        )
+        .unwrap();
+        let state = Service::new(BackendConfig {
+            project: root.path().to_path_buf(),
+            registry,
+            session_dir: Some(root.path().into()),
+            ..BackendConfig::default()
+        })
+        .unwrap();
+        let mut timing = Box::pin(run_timings(
+            &state,
+            timing_session.clone(),
+            RunTimingsQuery::default(),
+        ));
+        let during_read = {
+            let _cache = state.run_timing_cache.lock().unwrap();
+            assert!(futures_util::poll!(&mut timing).is_pending());
+            assert_eq!(state.run_timing_workers.available_permits(), 1);
+            let mut rename = Box::pin(rename_session(
+                &state,
+                other_session,
+                RenameRequest {
+                    title: "Other session".into(),
+                },
+            ));
+            futures_util::poll!(&mut rename)
+        };
+        assert!(
+            matches!(
+                during_read,
+                std::task::Poll::Ready(ServiceReply {
+                    kind: ReplyKind::Success,
+                    ..
+                })
+            ),
+            "{during_read:?}"
+        );
+        assert_eq!(timing.await.kind, ReplyKind::Success);
+
+        let mut timing = Box::pin(run_timings(
+            &state,
+            timing_session.clone(),
+            RunTimingsQuery::default(),
+        ));
+        {
+            let _cache = state.run_timing_cache.lock().unwrap();
+            assert!(futures_util::poll!(&mut timing).is_pending());
+            let _lifecycle = state.session_lifecycle.try_lock().unwrap();
+            let mut registry = state.registry.try_write().unwrap();
+            let mut replacement = registry.get(&timing_session).unwrap().clone();
+            replacement.created_at += 1;
+            assert!(registry.remove(&timing_session).unwrap());
+            registry.upsert(replacement).unwrap();
+        }
+        let stale = timing.await;
+        assert_eq!(stale.kind, ReplyKind::Conflict);
+        assert_eq!(
+            stale.value["error"],
+            "session timing source changed; retry without a cursor"
+        );
+        state.shutdown().await;
+    }
 
     #[tokio::test]
     async fn queued_timing_reader_leaves_other_session_lifecycle_operations_available() {

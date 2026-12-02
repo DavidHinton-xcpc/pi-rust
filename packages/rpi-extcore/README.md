@@ -609,18 +609,21 @@ Each reply includes all currently indexed matches for the current selection,
 not only the newest scan's matches. No-cursor calls reuse a healthy cached index.
 A generation cursor is returned even on complete pages.
 
-The service owns a 16-session LRU, at most 20,000 completed timing records per
-session and 128 active lanes. Only timing/active-run metadata is retained after
+The service keeps up to 32 cached scans, keyed by canonical transcript root,
+session ID and selector. Each scan holds up to 20,000 completed timing records
+and 128 active lanes. Only timing/active-run metadata is retained after
 record processing; a bounded incomplete-line scratch buffer may temporarily
 contain JSON content up to the 32 MiB line bound. After each completed line,
 scratch capacity above 64 KiB is released; partial lines remain intact across
 continuations. No message/tool body is written to disk. Two blocking
 worker permits are held inside worker closures through cancellation; one cache
-mutex serializes scans (including reads of the same file). Metadata capacity,
+mutex serializes scans. Session lifecycle admission covers routing and result
+validation. File reads run outside that admission. Metadata capacity,
 oversized lines and discovery caps return `LimitExceeded`, never silent eviction
 of individual timing records or a fake complete result.
 
-Resolution uses the known session's registered project, explicit
+Resolution uses the known session's registered project. Attached Areas use
+their native transcript directory. Standalone sessions use explicit
 `BackendConfig.session_dir`, then native user `settings.json`'s `sessionDir`,
 then `RPI_CODING_AGENT_SESSION_DIR`, then `<project>/.rpi/sessions`. Relative
 roots are project-relative. User settings are read with a 1 MiB bound; settings
@@ -635,7 +638,8 @@ are not traversed. No filesystem path is accepted from the query/session ID.
 Error mapping: `InvalidInput` for invalid requests; `NotFound` for unknown
 service sessions; `Unavailable` for missing/unsupported native storage or bad
 headers/JSON; `AccessDenied` for scope escapes; `Conflict` for stale/evicted or
-invalid cursors, duplicate transcripts, truncation or detected replacement.
+invalid cursors, duplicate transcripts, truncation or detected replacement,
+and changes to the session's timing source during a read.
 **On Conflict, clients must clear accumulated timings and cursor and retry
 without a cursor.** A stale cursor is rejected without removing or promoting a
 healthy cached generation in the LRU. Once a cursor matches (or is absent), scan

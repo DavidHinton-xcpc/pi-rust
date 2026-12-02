@@ -15,7 +15,6 @@ const RECORD_BUDGET: usize = 4096;
 const MAX_LINE: usize = 32 * 1024 * 1024;
 const RETAINED_SCRATCH: usize = 64 * 1024;
 const MAX_TIMINGS: usize = 20_000;
-/// Scans are keyed by `(session, selector)`, so the bound is per scan slot.
 const MAX_SCANS: usize = 32;
 const MAX_LANES: usize = 128;
 
@@ -106,11 +105,11 @@ pub(crate) struct RunTimingCache {
     scans: VecDeque<(ScanKey, Scan)>,
 }
 
-/// One cached scan per `(session, selector)` pair. Entry-ID filters still share
-/// a single slot per session because they are bounded batches of one logical
-/// row lookup; `all` is a different result set and needs its own scan.
+/// One cached scan per transcript root, session, and selector. Entry-ID filters
+/// share a slot as batches of one logical lookup. `all` has its own scan.
 #[derive(Clone, PartialEq, Eq, Debug)]
 struct ScanKey {
+    root: PathBuf,
     session: String,
     all: bool,
 }
@@ -141,6 +140,7 @@ impl RunTimingCache {
         query: &RunTimingsQuery,
     ) -> Result<RunTimingsPage, ServiceError> {
         query.validate()?;
+        let canonical_root = fs::canonicalize(root).map_err(io_error)?;
         // `all` is the session-total lookup: entry selection is intentionally
         // ignored so runs outside a bounded transcript window still count.
         let selected: HashSet<_> = if query.all {
@@ -153,11 +153,9 @@ impl RunTimingCache {
         // polls `all` on every settlement while the transcript asks for visible
         // entry IDs, and a single slot made each request evict the other
         // selector's scan, so every call restarted from offset 0.
-        let mut scan = match self
-            .scans
-            .iter()
-            .position(|(key, _)| key.session == id && key.all == query.all)
-        {
+        let mut scan = match self.scans.iter().position(|(key, _)| {
+            key.root == canonical_root && key.session == id && key.all == query.all
+        }) {
             Some(index) => {
                 // A stale client must not evict or promote a healthy newer generation.
                 if query
@@ -173,7 +171,7 @@ impl RunTimingCache {
                 if query.cursor.is_some() {
                     return Err(conflict());
                 }
-                let path = discover(root, id)?;
+                let path = discover(&canonical_root, id)?;
                 let m = fs::metadata(&path).map_err(io_error)?;
                 Scan {
                     path,
@@ -192,7 +190,6 @@ impl RunTimingCache {
         };
         // Once the cursor matches, errors invalidate the affected cached scan.
         // File changes must still invalidate it, unlike a stale-client rejection.
-        let canonical_root = fs::canonicalize(root).map_err(io_error)?;
         let canonical = fs::canonicalize(&scan.path).map_err(io_error)?;
         if !canonical.starts_with(&canonical_root) {
             return Err(failure(
@@ -290,6 +287,7 @@ impl RunTimingCache {
         };
         self.scans.push_back((
             ScanKey {
+                root: canonical_root,
                 session: id.to_owned(),
                 all: query.all,
             },
@@ -424,8 +422,7 @@ fn validate_header(file: &mut File, id: &str) -> Result<(), ServiceError> {
     check_header(&v, id)
 }
 fn discover(root: &Path, id: &str) -> Result<PathBuf, ServiceError> {
-    let root = fs::canonicalize(root).map_err(io_error)?;
-    let mut dirs = VecDeque::from([(root.clone(), 0)]);
+    let mut dirs = VecDeque::from([(root.to_owned(), 0)]);
     let mut count = 0;
     let mut found = None;
     while let Some((dir, depth)) = dirs.pop_front() {
@@ -445,7 +442,7 @@ fn discover(root: &Path, id: &str) -> Result<PathBuf, ServiceError> {
                 continue;
             }
             let path = fs::canonicalize(entry.path()).map_err(io_error)?;
-            if !path.starts_with(&root) {
+            if !path.starts_with(root) {
                 return Err(failure(
                     ReplyKind::AccessDenied,
                     "transcript escapes session root",
@@ -594,6 +591,30 @@ mod tests {
             let _ = fs::remove_dir_all(&self.root);
         }
     }
+    #[test]
+    fn transcript_roots_for_the_same_session_keep_independent_cursors() {
+        let original = Fixture::new(false);
+        let relocated = tempfile::tempdir().unwrap();
+        fs::copy(
+            &original.path,
+            relocated.path().join(original.path.file_name().unwrap()),
+        )
+        .unwrap();
+        let mut cache = RunTimingCache::default();
+        let initial = original.query(&mut cache, None, &[]).unwrap();
+        let current = cache
+            .query(&original.id, relocated.path(), &RunTimingsQuery::default())
+            .unwrap();
+        assert_ne!(initial.cursor, current.cursor);
+        assert_eq!(
+            original
+                .query(&mut cache, initial.cursor.clone(), &[])
+                .unwrap()
+                .cursor,
+            initial.cursor,
+        );
+    }
+
     #[test]
     fn all_runs_query_is_not_limited_by_visible_entry_ids() {
         let f = Fixture::new(false);

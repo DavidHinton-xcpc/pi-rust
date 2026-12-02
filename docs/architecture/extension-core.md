@@ -295,6 +295,9 @@ installed-extension qualification, Unix native execution or deployment.
   retries the latest observation per session retained after a write failure.
 - Run timing requests wait for reader capacity before acquiring session
   lifecycle admission. The blocking read owns its slot through completion.
+  Session lifecycle admission covers routing and revalidation around the scan.
+  A changed session source invalidates the result and its cursor. Scans for
+  different native transcript roots maintain independent cursors.
   Both include retired hosts that have left the live session map.
   The Local Host socket stays readable after its write half closes. Core
   correlates and publishes authoritative settlements received during this
