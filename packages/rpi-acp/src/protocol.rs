@@ -282,9 +282,12 @@ impl Writer {
 
     /// Send a JSON-RPC notification (no `id`).
     pub async fn notify(&self, method: &str, params: Value) {
-        let _ = self
-            .write(&json!({"jsonrpc": "2.0", "method": method, "params": params}))
-            .await;
+        let _ = self.notify_checked(method, params).await;
+    }
+
+    pub(crate) async fn notify_checked(&self, method: &str, params: Value) -> std::io::Result<()> {
+        self.write(&json!({"jsonrpc": "2.0", "method": method, "params": params}))
+            .await
     }
 
     /// Send an agent → client request and await its response. Resolves to the

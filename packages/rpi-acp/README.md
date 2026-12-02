@@ -153,7 +153,9 @@ separate 30-second budget. These are two bounded phases, not one aggregate
 advertise `get_messages` instead use a genuinely bounded native-file read
 (64 MiB total, 8 MiB per line); malformed advertised paging never falls back.
 Oversized, incomplete or changing histories return a session error, not
-truncated success. An already attached backend survives replay errors.
+truncated success. An already attached backend survives replay errors while
+the ACP connection remains open. A failed replay write stops further replay
+and ends the ACP connection.
 `session/resume` does not request pages or perform adapter/core transcript reads
 for replay; native still restores its own context. See the
 [core history contract](../rpi-extcore/README.md#bounded-active-branch-replay-preparation)

@@ -236,6 +236,24 @@ fn assert_update(frame: &Value, id: &str, model: &str, thinking: &str) {
 }
 
 #[tokio::test]
+async fn history_replay_reports_a_disconnected_client() {
+    let fixture = NativeFixture::new(SESSION_ID.into()).await;
+    let mut replay = crate::history::Replay::prepare(&fixture.session, SESSION_ID)
+        .await
+        .unwrap();
+    let (output, client) = tokio::io::duplex(4096);
+    let writer = Writer::with_output(output);
+    drop(client);
+
+    let result = replay.emit(&writer, SESSION_ID).await;
+    assert!(writer.closed.load(Ordering::Acquire));
+    assert!(
+        result.is_err(),
+        "closing the output must fail history replay"
+    );
+}
+
+#[tokio::test]
 async fn dispatcher_load_resume_rebase_and_keep_live_updates_without_prompt() {
     let fixture = NativeFixture::new(SESSION_ID.into()).await;
     let sessions = Arc::new(Mutex::new(HashMap::from([(

@@ -127,8 +127,9 @@ impl Replay {
             for message in messages {
                 for update in message_updates(&message) {
                     writer
-                        .notify("session/update", json!({"sessionId":id,"update":update}))
-                        .await;
+                        .notify_checked("session/update", json!({"sessionId":id,"update":update}))
+                        .await
+                        .map_err(|error| format!("cannot send history update: {error}"))?;
                 }
             }
         }
