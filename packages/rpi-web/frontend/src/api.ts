@@ -537,10 +537,10 @@ export class ApiError extends Error {
 }
 
 /**
- * Read resilience for flaky links (#301): idempotent GET requests get a
- * response timeout and a small backoff retry. Mutating requests are never
- * retried — the host has no request deduplication, so replaying a POST could
- * append a duplicate prompt or queue entry.
+ * Idempotent GET requests have a timeout that covers the response body and
+ * a small backoff between retries.
+ * Mutating requests are never retried because replaying a POST could append a
+ * duplicate prompt or queue entry.
  */
 const READ_TIMEOUT_MS = 30_000;
 const READ_RETRY_ATTEMPTS = 3;
@@ -548,11 +548,11 @@ const READ_RETRY_BASE_DELAY_MS = 300;
 /** A 20 MiB attachment over a slow phone link must not hang the composer. */
 const UPLOAD_TIMEOUT_MS = 120_000;
 
-async function fetchOnce(
+async function requestOnce<T>(
   path: string,
   init: RequestInit | undefined,
   timeoutMs: number | undefined,
-): Promise<Response> {
+): Promise<T> {
   const controller = new AbortController();
   const onOuterAbort = () => controller.abort();
   init?.signal?.addEventListener("abort", onOuterAbort, { once: true });
@@ -562,7 +562,7 @@ async function fetchOnce(
       : setTimeout(() => controller.abort(), timeoutMs);
   try {
     if (init?.signal?.aborted) throw new DOMException("Aborted", "AbortError");
-    return await fetch(`/api/v1${path}`, {
+    const response = await fetch(`/api/v1${path}`, {
       ...init,
       signal: controller.signal,
       headers: {
@@ -573,6 +573,24 @@ async function fetchOnce(
         ...init?.headers,
       },
     });
+    if (response.status === 204) return undefined as T;
+    const value: unknown = await response.json().catch((cause) => {
+      if (init?.signal?.aborted || (response.ok && controller.signal.aborted)) {
+        throw cause;
+      }
+      return null;
+    });
+    if (!response.ok) {
+      const error = value as { error?: unknown; code?: unknown } | null;
+      throw new ApiError(
+        typeof error?.error === "string"
+          ? error.error
+          : `HTTP ${response.status}`,
+        response.status,
+        typeof error?.code === "string" ? error.code : undefined,
+      );
+    }
+    return value as T;
   } finally {
     if (timer !== undefined) clearTimeout(timer);
     init?.signal?.removeEventListener("abort", onOuterAbort);
@@ -580,9 +598,8 @@ async function fetchOnce(
 }
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
-  // Only reads are retried, and only on transport failures (`fetch` rejects
-  // before any server answer, including the read timeout). An `ApiError` is a
-  // definitive server answer; a caller abort must surface immediately.
+  // Retry reads on transport failures and timeouts. An ApiError is a
+  // definitive server answer, and caller cancellation ends the request.
   const read = !init?.method || init.method.toUpperCase() === "GET";
   const attempts = read ? READ_RETRY_ATTEMPTS : 1;
   let lastCause: unknown = null;
@@ -594,27 +611,11 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
       if (init?.signal?.aborted) throw lastCause;
     }
     try {
-      const response = await fetchOnce(
+      return await requestOnce<T>(
         path,
         init,
         read ? READ_TIMEOUT_MS : undefined,
       );
-      if (response.status === 204) return undefined as T;
-      const value: unknown = await response.json().catch((cause) => {
-        if (init?.signal?.aborted) throw cause;
-        return null;
-      });
-      if (!response.ok) {
-        const error = value as { error?: unknown; code?: unknown } | null;
-        throw new ApiError(
-          typeof error?.error === "string"
-            ? error.error
-            : `HTTP ${response.status}`,
-          response.status,
-          typeof error?.code === "string" ? error.code : undefined,
-        );
-      }
-      return value as T;
     } catch (cause) {
       if (init?.signal?.aborted || cause instanceof ApiError) throw cause;
       lastCause = cause;
