@@ -15,6 +15,8 @@ struct FakeTitles {
     reply: Option<String>,
     requests: Mutex<Vec<TitleRequest>>,
     notify: tokio::sync::Notify,
+    hold: AtomicBool,
+    release: tokio::sync::Semaphore,
 }
 
 impl FakeTitles {
@@ -23,6 +25,8 @@ impl FakeTitles {
             reply: reply.map(str::to_owned),
             requests: Mutex::new(Vec::new()),
             notify: tokio::sync::Notify::new(),
+            hold: AtomicBool::new(false),
+            release: tokio::sync::Semaphore::new(0),
         })
     }
     fn requests(&self) -> Vec<TitleRequest> {
@@ -50,6 +54,9 @@ impl TitleGenerator for FakeTitles {
         Box::pin(async move {
             self.requests.lock().unwrap().push(request);
             self.notify.notify_waiters();
+            if self.hold.load(Ordering::Relaxed) {
+                self.release.acquire().await.ok()?.forget();
+            }
             self.reply.clone()
         })
     }
@@ -84,7 +91,11 @@ async fn background_naming_bounds_waiting_jobs_and_prompt_material() {
             .unwrap();
         fixture
             .service
-            .spawn_title_name(&id, super::Anchor::FirstPrompt, &prompt)
+            .test_register_host(&id, fixture.host.clone())
+            .await;
+        fixture
+            .service
+            .spawn_title_name(&id, &fixture.host, super::Anchor::FirstPrompt, &prompt)
             .await;
     }
     let queued = fixture.service.title_in_flight.lock().unwrap().len();
@@ -94,10 +105,16 @@ async fn background_naming_bounds_waiting_jobs_and_prompt_material() {
     fixture.service.drain_title_tasks().await;
     fixture
         .service
-        .spawn_title_name(SESSION, super::Anchor::FirstPrompt, "After the queue drained")
+        .spawn_title_name(
+            SESSION,
+            &fixture.host,
+            super::Anchor::FirstPrompt,
+            "After the queue drained",
+        )
         .await;
     fixture.titles.wait_for_requests(queued + 1).await;
     let last_prompt = fixture.titles.requests().pop().unwrap().prompt;
+    fixture.service.sessions.write().await.retain(|id, _| id == SESSION);
     fixture.cleanup().await;
 
     let longest_prompt = requests
@@ -110,6 +127,74 @@ async fn background_naming_bounds_waiting_jobs_and_prompt_material() {
         (16, 16, crate::naming::PROMPT_CHARS + 1)
     );
     assert_eq!(last_prompt, "After the queue drained");
+}
+
+#[tokio::test]
+async fn queued_naming_does_not_read_the_replacement_host() {
+    let fixture = Fixture::new(Some("Old title"), true, json!({"messages":[]})).await;
+    let replacement = Fixture::new(None, false, json!({"messages":[]})).await;
+    let workers = fixture.service.title_workers.acquire_many(2).await.unwrap();
+    fixture.prompt("Prompt accepted by the original host").await;
+    fixture
+        .service
+        .test_register_host(SESSION, replacement.host.clone())
+        .await;
+    drop(workers);
+    fixture.service.drain_title_tasks().await;
+
+    let title = fixture.title().await;
+    let title_requests = fixture.titles.requests().len();
+    let replacement_reads = replacement.native.lock().unwrap().len();
+    fixture.cleanup().await;
+    replacement.cleanup().await;
+
+    assert_eq!((title_requests, replacement_reads), (0, 0));
+    assert_eq!(title.0.as_deref(), Some("Prompt accepted by the original host"));
+}
+
+#[tokio::test]
+async fn closing_the_original_host_cancels_its_active_naming() {
+    let fixture = Fixture::new(Some("Old title"), true, json!({"messages":[]})).await;
+    fixture.titles.hold.store(true, Ordering::Relaxed);
+    fixture.prompt("Keep the accepted prompt title").await;
+    fixture.titles.wait_for_requests(1).await;
+    assert_eq!(fixture.titles.requests().len(), 1);
+    fixture.host.shutdown().await;
+
+    let stopped = tokio::time::timeout(
+        Duration::from_secs(1),
+        fixture.service.drain_title_tasks(),
+    )
+    .await
+    .is_ok();
+    fixture.titles.release.add_permits(1);
+    fixture.service.drain_title_tasks().await;
+    let title = fixture.title().await;
+    fixture.cleanup().await;
+
+    assert!(stopped, "closing the native host left the naming worker active");
+    assert_eq!(title.0.as_deref(), Some("Keep the accepted prompt title"));
+}
+
+#[tokio::test]
+async fn a_title_generated_by_a_replaced_host_is_discarded() {
+    let fixture = Fixture::new(Some("Old title"), true, json!({"messages":[]})).await;
+    let replacement = Fixture::new(None, false, json!({"messages":[]})).await;
+    fixture.titles.hold.store(true, Ordering::Relaxed);
+    fixture.prompt("Keep this prompt title").await;
+    fixture.titles.wait_for_requests(1).await;
+    assert_eq!(fixture.titles.requests().len(), 1);
+    fixture
+        .service
+        .test_register_host(SESSION, replacement.host.clone())
+        .await;
+    fixture.titles.release.add_permits(1);
+    fixture.service.drain_title_tasks().await;
+
+    let title = fixture.title().await;
+    fixture.cleanup().await;
+    replacement.cleanup().await;
+    assert_eq!(title.0.as_deref(), Some("Keep this prompt title"));
 }
 
 #[tokio::test]
@@ -157,6 +242,7 @@ async fn shutdown_cancels_active_naming_and_prevents_queued_requests() {
         ..Default::default()
     })
     .unwrap();
+    let mut fixtures = Vec::new();
     for id in [
         SESSION,
         "22222222-2222-4222-8222-222222222222",
@@ -179,9 +265,12 @@ async fn shutdown_cancels_active_naming_and_prevents_queued_requests() {
                 last_turn_ended_at: None,
             })
             .unwrap();
+        let fixture = Fixture::new(None, false, json!({"messages":[]})).await;
+        service.test_register_host(id, fixture.host.clone()).await;
         service
-            .spawn_title_name(id, super::Anchor::FirstPrompt, "Path cleanup")
+            .spawn_title_name(id, &fixture.host, super::Anchor::FirstPrompt, "Path cleanup")
             .await;
+        fixtures.push(fixture);
     }
     tokio::time::timeout(
         std::time::Duration::from_secs(2),
@@ -205,6 +294,9 @@ async fn shutdown_cancels_active_naming_and_prevents_queued_requests() {
         "queued naming started during shutdown"
     );
     assert!(service.title_in_flight.lock().unwrap().is_empty());
+    for fixture in fixtures {
+        fixture.cleanup().await;
+    }
 }
 
 struct Fixture {
@@ -526,9 +618,10 @@ async fn a_user_rename_is_never_replaced_by_a_later_anchor() {
     )
     .unwrap();
     let mut watch = super::CompactionWatch::default();
+    let origin = Arc::downgrade(&fixture.host);
     fixture
         .service
-        .note_compaction_anchor(SESSION, i64::MIN, &mut watch)
+        .note_compaction_anchor(SESSION, i64::MIN, &origin, &mut watch)
         .await;
     assert!(
         watch.probe.is_none(),
@@ -696,14 +789,15 @@ async fn compaction_names_from_the_last_user_request_and_the_summary() {
     )
     .unwrap();
     let mut watch = super::CompactionWatch::default();
+    let origin = Arc::downgrade(&fixture.host);
     *fixture.native_leaf.lock().unwrap() = Some("different-leaf".into());
-    fixture.service.note_compaction_anchor(SESSION, now - 1, &mut watch).await;
+    fixture.service.note_compaction_anchor(SESSION, now - 1, &origin, &mut watch).await;
     fixture.service.drain_title_tasks().await;
     assert!(fixture.titles.requests().is_empty());
 
     // Naming can wait in the worker queue until after a later prompt commits.
     *fixture.native_leaf.lock().unwrap() = Some("u3".into());
-    fixture.service.note_compaction_anchor(SESSION, now - 1, &mut watch).await;
+    fixture.service.note_compaction_anchor(SESSION, now - 1, &origin, &mut watch).await;
 
     fixture.titles.wait_for_requests(1).await;
     let requests = fixture.titles.requests();
@@ -749,13 +843,13 @@ async fn a_live_session_does_not_rename_again_after_many_other_compactions() {
         timestamp: 1,
     };
     *original.native_leaf.lock().unwrap() = Some("original-compaction".into());
-    assert!(original.service.prepare_title(SESSION, super::Anchor::Compaction, "", Some(original_watch.anchor(summary("original-compaction")))).await.is_some());
+    assert!(original.service.prepare_title(SESSION, &original.host, super::Anchor::Compaction, "", Some(original_watch.anchor(summary("original-compaction")))).await.is_some());
     for number in 0..1024 {
         let id = format!("other-compaction-{number}");
         *other.native_leaf.lock().unwrap() = Some(id.clone());
-        assert!(original.service.prepare_title(other_id, super::Anchor::Compaction, "", Some(other_watch.anchor(summary(&id)))).await.is_some());
+        assert!(original.service.prepare_title(other_id, &other.host, super::Anchor::Compaction, "", Some(other_watch.anchor(summary(&id)))).await.is_some());
     }
-    let repeated = original.service.prepare_title(SESSION, super::Anchor::Compaction, "", Some(original_watch.anchor(summary("original-compaction")))).await;
+    let repeated = original.service.prepare_title(SESSION, &original.host, super::Anchor::Compaction, "", Some(original_watch.anchor(summary("original-compaction")))).await;
     original.cleanup().await;
     other.cleanup().await;
     assert!(repeated.is_none(), "a compaction already used to name a still-live session was admitted again");

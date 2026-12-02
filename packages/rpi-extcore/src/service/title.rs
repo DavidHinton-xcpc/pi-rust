@@ -18,7 +18,7 @@ use crate::naming::{
     self, Anchor, CompactionProbe, CompactionSummary, TitleGenerator, TitleRequest,
     TITLE_SOURCE_PROMPT,
 };
-use std::sync::{atomic::Ordering, Mutex as StdMutex};
+use std::sync::{atomic::Ordering, Mutex as StdMutex, Weak};
 
 const MAX_TITLE_JOBS: usize = 16;
 
@@ -114,6 +114,7 @@ impl Service {
         &self,
         id: &str,
         attached_ms: i64,
+        origin: &Weak<HostSession>,
         watch: &mut CompactionWatch,
     ) {
         if self.title_generator.is_none() || self.closing.load(std::sync::atomic::Ordering::Acquire)
@@ -150,8 +151,10 @@ impl Service {
         if candidate.was_used() {
             return;
         }
-        self.spawn_title_name_with(id, Anchor::Compaction, "", Some(candidate))
-            .await;
+        if let Some(host) = origin.upgrade() {
+            self.spawn_title_name_with(id, &host, Anchor::Compaction, "", Some(candidate))
+                .await;
+        }
     }
 
     /// Schedule a generated name. Dropped silently when naming is off, the
@@ -160,6 +163,7 @@ impl Service {
     async fn spawn_title_name_with(
         &self,
         id: &str,
+        host: &HostSession,
         anchor: Anchor,
         prompt: &str,
         compaction: Option<CompactionAnchor>,
@@ -168,7 +172,8 @@ impl Service {
         else {
             return;
         };
-        if self.closing.load(Ordering::Acquire) {
+        let mut host_closed = host.closed_receiver();
+        if self.closing.load(Ordering::Acquire) || *host_closed.borrow() {
             return;
         }
         let mut tasks = self.title_tasks.lock().await;
@@ -195,11 +200,19 @@ impl Service {
         };
         let prompt = naming::clamp(prompt, naming::PROMPT_CHARS);
         let workers = self.title_workers.clone();
-        let mut stop = self.title_stop.subscribe();
+        let epoch = host.event_epoch();
+        let mut service_stop = self.title_stop.subscribe();
         tasks.spawn(async move {
+            let stopping = async {
+                tokio::select! {
+                    _ = naming::wait_for_title_stop(&mut service_stop) => {},
+                    _ = naming::wait_for_title_stop(&mut host_closed) => {},
+                }
+            };
+            tokio::pin!(stopping);
             let _permit = tokio::select! {
                 biased;
-                _ = naming::wait_for_title_stop(&mut stop) => return,
+                _ = &mut stopping => return,
                 permit = workers.acquire_owned() => match permit {
                     Ok(permit) => permit,
                     Err(_) => return,
@@ -208,23 +221,49 @@ impl Service {
             // Keep only a weak service reference during the model call.
             let request = {
                 let Some(state) = owner.upgrade() else { return };
+                let Some(host) = state
+                    .live_session(&flight.id)
+                    .await
+                    .filter(|host| host.event_epoch() == epoch)
+                else {
+                    return;
+                };
                 state
-                    .prepare_title(&flight.id, anchor, &prompt, compaction)
+                    .prepare_title(&flight.id, &host, anchor, &prompt, compaction)
                     .await
             };
             let Some(request) = request else { return };
-            let Some(title) = generator.suggest_until(request, stop).await else {
+            let (cancel, signal) = tokio::sync::watch::channel(false);
+            let mut suggestion = generator.suggest_until(request, signal);
+            let title = tokio::select! {
+                biased;
+                _ = &mut stopping => {
+                    cancel.send_replace(true);
+                    // Keep the worker slot until the generator has cleaned up.
+                    let _ = suggestion.await;
+                    return;
+                }
+                title = &mut suggestion => title,
+            };
+            let Some(title) = title else {
                 return;
             };
             if let Some(state) = owner.upgrade() {
-                state.store_generated_title(&flight.id, title).await;
+                state.store_generated_title(&flight.id, epoch, title).await;
             }
         });
     }
 
     /// Schedule a name from a user-prompt anchor.
-    pub(crate) async fn spawn_title_name(&self, id: &str, anchor: Anchor, prompt: &str) {
-        self.spawn_title_name_with(id, anchor, prompt, None).await;
+    pub(super) async fn spawn_title_name(
+        &self,
+        id: &str,
+        host: &HostSession,
+        anchor: Anchor,
+        prompt: &str,
+    ) {
+        self.spawn_title_name_with(id, host, anchor, prompt, None)
+            .await;
     }
 
     pub(super) async fn drain_title_tasks(&self) {
@@ -235,6 +274,7 @@ impl Service {
     async fn prepare_title(
         &self,
         id: &str,
+        session: &HostSession,
         anchor: Anchor,
         prompt: &str,
         compaction: Option<CompactionAnchor>,
@@ -252,7 +292,6 @@ impl Service {
                 .is_some_and(|relation| matches!(relation, "fork" | "clone"))
         };
         let project = session_project(self, id).await.ok()?;
-        let session = self.live_session(id).await;
         let (provider, model, prompt, context) = match anchor {
             Anchor::Compaction => {
                 let candidate = compaction?;
@@ -263,8 +302,7 @@ impl Service {
                 // Native verifies that the pinned compaction remains on the
                 // selected branch and reads the user prompt as of that entry.
                 let (leaf, prompts) =
-                    naming::recent_user_context(session.as_ref()?, "", 1, Some(&summary.entry_id))
-                        .await?;
+                    naming::recent_user_context(session, "", 1, Some(&summary.entry_id)).await?;
                 if leaf.as_deref() != Some(summary.entry_id.as_str()) {
                     return None;
                 }
@@ -281,10 +319,7 @@ impl Service {
                 if prompt.trim().is_empty() {
                     return None;
                 }
-                let native_state = match session.as_ref() {
-                    Some(session) => naming::session_naming_state(session).await,
-                    None => None,
-                };
+                let native_state = naming::session_naming_state(session).await;
                 let leaf = native_state
                     .as_ref()
                     .and_then(|state| state["leafId"].as_str())
@@ -293,18 +328,17 @@ impl Service {
                     .as_ref()
                     .map(naming::binding_from_state)
                     .unwrap_or_default();
-                let context = match session.as_ref().filter(|_| is_fork) {
-                    Some(session) => {
-                        naming::fork_naming_context(
-                            project.root.clone(),
-                            self.config.session_dir.clone(),
-                            id.to_owned(),
-                            session,
-                            leaf,
-                        )
-                        .await
-                    }
-                    None => None,
+                let context = if is_fork {
+                    naming::fork_naming_context(
+                        project.root.clone(),
+                        self.config.session_dir.clone(),
+                        id.to_owned(),
+                        session,
+                        leaf,
+                    )
+                    .await
+                } else {
+                    None
                 };
                 (provider, model, prompt.to_owned(), context)
             }
@@ -319,13 +353,19 @@ impl Service {
         })
     }
 
-    async fn store_generated_title(&self, id: &str, title: String) {
+    async fn store_generated_title(&self, id: &str, epoch: uuid::Uuid, title: String) {
         let title = title.trim();
         if title.is_empty() {
             return;
         }
+        // Pin the session map through the registry commit so a replacement
+        // cannot appear between checking ownership and writing the title.
+        let sessions = self.sessions.read().await;
+        let Some(host) = sessions.get(id).filter(|host| host.event_epoch() == epoch) else {
+            return;
+        };
         let mut registry = self.registry.write().await;
-        if self.closing.load(Ordering::Acquire) {
+        if self.closing.load(Ordering::Acquire) || *host.closed_receiver().borrow() {
             return;
         }
         if let Err(error) =

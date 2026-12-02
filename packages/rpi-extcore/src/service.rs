@@ -511,7 +511,12 @@ impl Service {
                     // both anchors and never invents a third trigger.
                     if let Some(state) = owner.as_ref().and_then(|owner| owner.upgrade()) {
                         state
-                            .note_compaction_anchor(&session_id, attached_ms, &mut compaction_watch)
+                            .note_compaction_anchor(
+                                &session_id,
+                                attached_ms,
+                                &identity,
+                                &mut compaction_watch,
+                            )
                             .await;
                     }
                 }
@@ -1848,7 +1853,7 @@ pub async fn command(state: &Service, id: String, command: ApiCommand) -> (Reply
         Ok(response) => {
             if let Some((anchor, prompt)) = anchor {
                 // Only a host that accepted the prompt starts a naming call.
-                state.spawn_title_name(&id, anchor, prompt).await;
+                state.spawn_title_name(&id, &session, anchor, prompt).await;
             }
             (ReplyKind::Success, response)
         }

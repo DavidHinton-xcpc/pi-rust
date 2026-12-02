@@ -246,10 +246,12 @@ installed-extension qualification, Unix native execution or deployment.
   the registry write lock before publishing a newly prepared host. A refused
   candidate is stopped or detached, and native retains ownership of transcript
   files created during startup.
-- Optional automatic session naming begins stopping when service shutdown
-  starts. Queued naming calls are discarded and the service waits for active
-  naming work to finish cleanup before returning. The native naming worker
-  owns its child and piped I/O through completion, timeout and cancellation.
+- Optional automatic session naming is bound to the native host that accepted
+  the prompt or settled the compaction. Host closure discards queued work and
+  cancels active generation. Results are stored only while the original host
+  is still current. On service shutdown, the service waits for active naming
+  work to finish cleanup before returning. The native naming worker owns its
+  child and piped I/O through completion, timeout and cancellation.
 - Automatic naming keeps up to 16 jobs, including at most two active workers.
   A queued prompt retains up to 2,000 characters and a truncation marker.
   When capacity is reached, the session keeps its existing or fallback title.

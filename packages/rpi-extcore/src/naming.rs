@@ -86,8 +86,8 @@ pub trait TitleGenerator: Send + Sync {
         request: TitleRequest,
     ) -> Pin<Box<dyn Future<Output = Option<String>> + Send + 'a>>;
 
-    /// Stop on service shutdown. Generators with owned resources can override
-    /// this method to finish cleanup before returning.
+    /// Stop when the naming job is cancelled. Generators with owned resources
+    /// can override this method to finish cleanup before returning.
     fn suggest_until<'a>(
         &'a self,
         request: TitleRequest,
