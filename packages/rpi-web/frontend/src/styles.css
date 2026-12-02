@@ -1404,6 +1404,30 @@ code {
   flex-direction: column;
   gap: 10px;
 }
+/* Footer readout toggles stay folded behind their section row until opened. */
+.footer-metric-collapse {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.footer-metric-summary {
+  cursor: pointer;
+  list-style: none;
+}
+.footer-metric-summary::-webkit-details-marker {
+  display: none;
+}
+.footer-metric-summary::after {
+  content: "›";
+  flex: none;
+  font-size: 14px;
+  color: var(--muted);
+  transform: rotate(90deg);
+  transition: transform 0.15s;
+}
+.footer-metric-collapse[open] .footer-metric-summary::after {
+  transform: rotate(-90deg);
+}
 .update-targets {
   display: grid;
   gap: 8px;

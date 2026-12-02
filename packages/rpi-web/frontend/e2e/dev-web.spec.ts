@@ -19453,6 +19453,13 @@ test("settings hide a footer readout without touching the values or the details 
   await page.keyboard.press("Control+,");
   const settings = page.getByRole("dialog");
   await expect(settings).toBeVisible();
+  // The readout toggles fold behind their section row until opened.
+  const summary = settings.locator(".footer-metric-summary");
+  await expect(summary).toBeVisible();
+  await expect(
+    settings.getByRole("checkbox", { name: "Cache hit", exact: true }),
+  ).toHaveCount(0);
+  await summary.click();
   const cache = settings.getByRole("checkbox", {
     name: "Cache hit",
     exact: true,

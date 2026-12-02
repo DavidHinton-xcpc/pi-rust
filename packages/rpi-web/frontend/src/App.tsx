@@ -6779,45 +6779,47 @@ export default function App() {
               </div>
             </div>
             <div className="footer-metric-settings">
-              <div className="settings-row">
-                <div className="settings-row-label">
-                  <label>{t("footerMetrics")}</label>
-                  <span className="settings-row-hint">
-                    {t("footerMetricsHint")}
-                  </span>
-                </div>
-              </div>
-              {FOOTER_METRICS.map((metric) => (
-                <div className="settings-row" key={metric}>
+              <details className="footer-metric-collapse">
+                <summary className="settings-row footer-metric-summary">
                   <div className="settings-row-label">
-                    <label htmlFor={`settings-footer-${metric}`}>
-                      {t(
-                        metric === "cache"
-                          ? "cacheHit"
-                          : metric === "context"
-                            ? "context"
-                            : "sessionWork",
-                      )}
-                    </label>
+                    <label>{t("footerMetrics")}</label>
+                    <span className="settings-row-hint">
+                      {t("footerMetricsHint")}
+                    </span>
                   </div>
-                  <span className="settings-switch">
-                    <input
-                      id={`settings-footer-${metric}`}
-                      type="checkbox"
-                      checked={footerMetrics.includes(metric)}
-                      onChange={(event) =>
-                        setFooterMetrics((previous) =>
-                          normalizeFooterMetrics(
-                            event.target.checked
-                              ? [...previous, metric]
-                              : previous.filter((item) => item !== metric),
-                          ),
-                        )
-                      }
-                    />
-                  </span>
-                </div>
-              ))}
+                </summary>
+                {FOOTER_METRICS.map((metric) => (
+                  <div className="settings-row" key={metric}>
+                    <div className="settings-row-label">
+                      <label htmlFor={`settings-footer-${metric}`}>
+                        {t(
+                          metric === "cache"
+                            ? "cacheHit"
+                            : metric === "context"
+                              ? "context"
+                              : "sessionWork",
+                        )}
+                      </label>
+                    </div>
+                    <span className="settings-switch">
+                      <input
+                        id={`settings-footer-${metric}`}
+                        type="checkbox"
+                        checked={footerMetrics.includes(metric)}
+                        onChange={(event) =>
+                          setFooterMetrics((previous) =>
+                            normalizeFooterMetrics(
+                              event.target.checked
+                                ? [...previous, metric]
+                                : previous.filter((item) => item !== metric),
+                            ),
+                          )
+                        }
+                      />
+                    </span>
+                  </div>
+                ))}
+              </details>
             </div>
             {capabilities?.autoName !== undefined && (
               <p className="form-hint">
