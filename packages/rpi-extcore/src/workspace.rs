@@ -254,15 +254,11 @@ pub async fn files_at(project: &Project, root: &str, relative: &str) -> Reply {
             ));
         }
     }
-    entries.sort_by(|a, b| {
+    entries.sort_by_cached_key(|entry| {
         (
-            a["kind"] != "directory",
-            a["name"].as_str().unwrap_or("").to_lowercase(),
+            entry["kind"] != "directory",
+            entry["name"].as_str().unwrap_or("").to_lowercase(),
         )
-            .cmp(&(
-                b["kind"] != "directory",
-                b["name"].as_str().unwrap_or("").to_lowercase(),
-            ))
     });
     Ok(json!({"path":relative,"entries":entries}))
 }
@@ -310,7 +306,7 @@ pub async fn child_directories(
             ));
         }
     }
-    folders.sort_by_key(|a| a.0.to_lowercase());
+    folders.sort_by_cached_key(|folder| folder.0.to_lowercase());
     Ok(folders)
 }
 
@@ -850,6 +846,26 @@ mod tests {
         path
     }
     const PNG: &[u8] = include_bytes!("../tests/fixtures/project-image.png");
+
+    #[tokio::test]
+    async fn project_files_list_directories_first_and_sort_names_case_insensitively() {
+        let temp = tempfile::tempdir().unwrap();
+        for name in ["Zebra", "beta"] {
+            std::fs::create_dir(temp.path().join(name)).unwrap();
+        }
+        for name in ["Cherry.txt", "apple.txt"] {
+            std::fs::write(temp.path().join(name), b"content").unwrap();
+        }
+        let project = Project::new(temp.path()).unwrap();
+        let listing = files(&project, "").await.unwrap();
+        let names: Vec<_> = listing["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|entry| entry["name"].as_str().unwrap())
+            .collect();
+        assert_eq!(names, ["beta", "Zebra", "apple.txt", "Cherry.txt"]);
+    }
 
     #[tokio::test]
     async fn folder_browsing_lists_directories_below_a_canonical_root() {
