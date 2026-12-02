@@ -99,6 +99,7 @@ import { useHistoricalMessages } from "./useHistoricalMessages";
 import { AskCard } from "./AskCard";
 import { askInfo, isAskTool } from "./ask";
 import { DelegationCard } from "./DelegationCard";
+import { latestMessageStats, messageContext } from "./messageStats";
 import {
   delegationInfo,
   isDelegationTool,
@@ -117,6 +118,7 @@ import {
   type StopRunResult,
   type AuthProviderStatus,
   type Capabilities,
+  type ContextUsage,
   type HistoryResponse,
   type ModelDescriptor,
   type Project,
@@ -571,18 +573,6 @@ function normalizeRuntimeStats(value: unknown): RuntimeState["stats"] {
   return record as unknown as RuntimeState["stats"];
 }
 
-function usageNumber(value: unknown, keys: string[]): number {
-  if (!value || typeof value !== "object") return 0;
-  const record = value as Record<string, unknown>;
-  for (const key of keys) {
-    const candidate = record[key];
-    if (typeof candidate === "number" && Number.isFinite(candidate)) {
-      return candidate;
-    }
-  }
-  return 0;
-}
-
 function inputTokenCount(stats: RuntimeState["stats"]) {
   const input = statNumber(stats, ["inputTokens", "input", "promptTokens"]);
   if (input != null) return input;
@@ -636,38 +626,6 @@ function cacheHitRatio(stats: RuntimeState["stats"]): number | null {
   const input = inputTokenCount(stats);
   const total = uncached != null ? cached + uncached : (input ?? 0);
   return total > 0 ? cached / total : null;
-}
-
-/** Native message usage keeps cache reads/writes separate from uncached input. */
-function latestMessageStats(messages: unknown[]): RuntimeState["stats"] {
-  for (const message of [...messages].reverse()) {
-    if (!message || typeof message !== "object") continue;
-    if (roleOf(message) !== "assistant") continue;
-    const usage = (message as Record<string, unknown>).usage;
-    const input = usageNumber(usage, ["input", "inputTokens", "promptTokens"]);
-    const output = usageNumber(usage, [
-      "output",
-      "outputTokens",
-      "completionTokens",
-    ]);
-    const cached = usageNumber(usage, ["cacheRead", "cachedTokens"]);
-    const written = usageNumber(usage, ["cacheWrite"]);
-    const total =
-      usageNumber(usage, ["totalTokens"]) || input + output + cached + written;
-    if (total <= 0) continue;
-    const cost = (usage as Record<string, unknown>).cost;
-    return {
-      messageCount: 1,
-      inputTokens: input + cached + written,
-      outputTokens: output,
-      cachedTokens: cached,
-      uncachedTokens: input + written,
-      totalTokens: total,
-      cacheHitRatio: null,
-      costTotal: typeof cost === "number" ? cost : usageNumber(cost, ["total"]),
-    };
-  }
-  return null;
 }
 
 /** One line of a provider error, for a transcript row. */
@@ -1670,6 +1628,25 @@ export default function App() {
   const [forkPending, setForkPending] = useState(false);
   const forkInFlight = useRef(false);
   const [models, setModels] = useState<ModelDescriptor[]>([]);
+  const activeModel = useMemo(
+    () =>
+      runtime?.modelId
+        ? models.find(
+            (entry) =>
+              entry.id === runtime.modelId &&
+              entry.provider === runtime.provider,
+          )
+        : undefined,
+    [models, runtime?.modelId, runtime?.provider],
+  );
+  // Hosts without a native context estimate still expose per-message usage:
+  // derive the readout from the last assistant message instead of showing "—".
+  const displayContext =
+    runtime?.context ??
+    messageContext(
+      messageStats?.sessionId === sessionId ? messageStats.stats : null,
+      activeModel?.contextWindow ?? null,
+    );
   const [levels, setLevels] = useState<string[]>([]);
   const [modelPending, setModelPending] = useState(false);
   const [, setModelPreferenceRevision] = useState(0);
@@ -5833,8 +5810,8 @@ export default function App() {
         <div className="stat-row">
           <span>{t("context")}</span>
           <strong>
-            {runtime?.context
-              ? `${runtime.context.percent}% / ${formatTokens(runtime.context.window)}`
+            {displayContext
+              ? `${displayContext.percent}% / ${formatTokens(displayContext.window)}`
               : "—"}
           </strong>
         </div>
@@ -8187,13 +8164,13 @@ export default function App() {
                   {footerMetrics.includes("context") && (
                     <span
                       className="composer-metric"
-                      title={`${t("context")}: ${runtime?.context ? `${formatTokens(runtime.context.tokens)} / ${formatTokens(runtime.context.window)} (${runtime.context.percent}%)` : "—"}`}
-                      aria-label={`${t("context")}: ${runtime?.context ? `${formatTokens(runtime.context.tokens)} / ${formatTokens(runtime.context.window)}` : "—"}`}
+                      title={`${t("context")}: ${displayContext ? `${formatTokens(displayContext.tokens)} / ${formatTokens(displayContext.window)} (${displayContext.percent}%)` : "—"}`}
+                      aria-label={`${t("context")}: ${displayContext ? `${formatTokens(displayContext.tokens)} / ${formatTokens(displayContext.window)}` : "—"}`}
                     >
                       <Gauge size={12} aria-hidden="true" />
                       <strong>
-                        {runtime?.context
-                          ? `${formatTokens(runtime.context.tokens)} / ${formatTokens(runtime.context.window)}`
+                        {displayContext
+                          ? `${formatTokens(displayContext.tokens)} / ${formatTokens(displayContext.window)}`
                           : "—"}
                       </strong>
                     </span>
@@ -8310,6 +8287,7 @@ export default function App() {
               rows={rows}
               historyData={historyData}
               displayStats={displayStats}
+              context={displayContext}
               details={inspectorDetails}
               trace={
                 traceHidden ? null : (
@@ -9881,6 +9859,7 @@ function SessionDetailsPanel({
   language,
   sessionId,
   runtime,
+  context: contextProp,
   project,
   supported,
   capabilities,
@@ -9897,6 +9876,7 @@ function SessionDetailsPanel({
   language: Language;
   sessionId: string;
   runtime: RuntimeState | null;
+  context?: ContextUsage | null;
   project: Project | null;
   supported: Set<string>;
   capabilities: Capabilities | null;
@@ -9913,7 +9893,7 @@ function SessionDetailsPanel({
   const zh = language === "zh";
   const t = (key: MessageKey, values?: Record<string, string | number>) =>
     translate(language, key, values);
-  const context = runtime?.context ?? null;
+  const context = contextProp ?? runtime?.context ?? null;
   const modelId = runtime?.modelId ?? null;
   const provider = runtime?.provider ?? null;
   const level = normalizeLevel(runtime?.thinkingLevel);
