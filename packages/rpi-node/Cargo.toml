@@ -16,7 +16,7 @@ crate-type = ["cdylib", "rlib"]
 
 [features]
 default = ["plugin"]
-plugin = ["dep:futures-util", "dep:libc", "dep:rpi-plugin-sdk", "dep:rpi-stdio", "tokio/macros", "tokio/process"]
+plugin = ["dep:futures-util", "dep:rpi-plugin-sdk", "dep:rpi-stdio", "tokio/macros", "tokio/process"]
 
 [package.metadata.rpi.prebuilt]
 supported-targets = [
@@ -42,7 +42,7 @@ tokio = { version = "1", features = ["sync", "time"] }
 uuid = { version = "1", features = ["v4"] }
 
 [target.'cfg(unix)'.dependencies]
-libc = { version = "0.2", optional = true }
+libc = "0.2"
 
 [dev-dependencies]
 futures-util = { version = "0.3", default-features = false }

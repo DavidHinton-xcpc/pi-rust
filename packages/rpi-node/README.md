@@ -18,8 +18,9 @@ stdout and runs until piped stdin closes or the host stops. In a terminal, use
 Ctrl+C to stop. Diagnostics go to stderr.
 Its manifest advertises stdio discovery with an empty capability list.
 Each discovery start generates a fresh owner epoch and reuses the node ID stored in
-`~/.rpi/agent/node/identity.json`. Set `RPI_CODING_AGENT_DIR` to an absolute
-path to choose another agent directory. The normal rpi model setup applies.
+`~/.rpi/agent/node/identity.json`. The identity must be a regular JSON file of
+at most 4 KiB. Set `RPI_CODING_AGENT_DIR` to an absolute path to choose another
+agent directory. The normal rpi model setup applies.
 Run other service modes such as `--http`, `--mcp`, and `--acp` in separate
 processes because the node claims exclusive stdio.
 

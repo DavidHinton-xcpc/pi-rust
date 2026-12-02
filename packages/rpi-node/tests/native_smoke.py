@@ -143,6 +143,16 @@ def main():
         assert first["ownerEpoch"] != second["ownerEpoch"]
         if os.name == "posix":
             check_node([*command, "--node"], root, env, interrupt=True)
+            bad_agent = root / "agent-with-fifo"
+            (bad_agent / "node").mkdir(parents=True)
+            os.mkfifo(bad_agent / "node" / "identity.json")
+            invalid_identity = subprocess.run(
+                [*command, "--node"], cwd=root,
+                env={**env, "RPI_CODING_AGENT_DIR": str(bad_agent)}, input="",
+                capture_output=True, text=True, timeout=5,
+            )
+            assert invalid_identity.returncode == 1 and not invalid_identity.stdout, invalid_identity
+            assert "stored node identity must be a regular file" in invalid_identity.stderr, invalid_identity
         assert json.loads((agent / "node" / "identity.json").read_text())["node_id"] == first["nodeId"]
         redirected = subprocess.run([*command, "--node"], cwd=root, env=env, stdin=subprocess.DEVNULL,
                                     capture_output=True, text=True, timeout=20)

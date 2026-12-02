@@ -325,6 +325,8 @@ struct StoredNodeIdentity {
     node_id: String,
 }
 
+const MAX_STORED_IDENTITY_BYTES: u64 = 4 * 1024;
+
 /// File-backed stable node identity with a fresh owner epoch for every start.
 ///
 /// The file contains only the stable node id. The owner epoch is intentionally
@@ -358,17 +360,44 @@ impl NodeIdentityStore {
     }
 
     fn read_node_id(&self) -> Result<Option<String>, NodeError> {
-        let contents = match std::fs::read_to_string(&self.path) {
-            Ok(contents) => contents,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-            Err(error) => {
-                return Err(NodeError::new(
-                    NodeErrorCode::Unavailable,
-                    format!("cannot read node identity: {error}"),
-                ));
-            }
+        use std::io::Read;
+
+        let read_error = |error| {
+            NodeError::new(
+                NodeErrorCode::Unavailable,
+                format!("cannot read node identity: {error}"),
+            )
         };
-        let stored: StoredNodeIdentity = serde_json::from_str(&contents).map_err(|_| {
+        let mut options = std::fs::OpenOptions::new();
+        options.read(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            // Validate the opened file without waiting for a FIFO writer.
+            options.custom_flags(libc::O_NONBLOCK);
+        }
+        let file = match options.open(&self.path) {
+            Ok(file) => file,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(read_error(error)),
+        };
+        if !file.metadata().map_err(read_error)?.is_file() {
+            return Err(NodeError::new(
+                NodeErrorCode::InvalidInput,
+                "stored node identity must be a regular file",
+            ));
+        }
+        let mut contents = Vec::new();
+        file.take(MAX_STORED_IDENTITY_BYTES + 1)
+            .read_to_end(&mut contents)
+            .map_err(read_error)?;
+        if contents.len() as u64 > MAX_STORED_IDENTITY_BYTES {
+            return Err(NodeError::new(
+                NodeErrorCode::LimitExceeded,
+                "stored node identity exceeds the 4 KiB limit",
+            ));
+        }
+        let stored: StoredNodeIdentity = serde_json::from_slice(&contents).map_err(|_| {
             NodeError::new(NodeErrorCode::InvalidInput, "invalid stored node identity")
         })?;
         Ok(Some(stored.node_id))
@@ -805,5 +834,23 @@ mod tests {
         assert_eq!(first.node_id, second.node_id);
         assert_ne!(first.owner_epoch, second.owner_epoch);
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn identity_store_bounds_the_regular_file_read() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("identity.json");
+        let identity = br#"{"node_id":"saved-node"}"#;
+        let mut contents = identity.to_vec();
+        contents.resize(MAX_STORED_IDENTITY_BYTES as usize, b' ');
+        let store = NodeIdentityStore::new(&path);
+        std::fs::write(&path, &contents).unwrap();
+        assert_eq!(store.load_or_create().unwrap().node_id, "saved-node");
+        contents.push(b' ');
+        std::fs::write(&path, &contents).unwrap();
+        assert_eq!(
+            store.load_or_create().unwrap_err().code,
+            NodeErrorCode::LimitExceeded
+        );
     }
 }

@@ -49,18 +49,23 @@ consumers without making their schemas part of Node Core.
 
 ## Native `rpi --node` plugin integration
 
-The plugin claims stdio only for an active `--node` invocation. On
-`SessionStart`, its worker loads the stable `node_id`, creates a fresh
-`owner_epoch`, starts the selected `NodeExtension` with `NodeHost::start` and
-writes `NodeHost::ready_line()` as the first stdout frame. Stdin EOF or host
-shutdown closes the node. The plugin joins the worker before unload and reports
+The plugin claims stdio for an active `--node` invocation. In discovery mode,
+its `SessionStart` worker loads the stable `node_id` from a bounded regular
+identity file, creates a fresh `owner_epoch`, starts the built-in
+`NodeExtension` with `NodeHost::start` and writes `NodeHost::ready_line()` as
+the first stdout frame.
+
+In service mode, the worker hands the launcher's control token to a separately
+installed executable over stdin. It emits `node_service` after that handoff and
+forwards the executable's validated `node_ready` frame. The executable owns
+the advertised node and its listeners. Stdin EOF or host shutdown closes the
+active node or service. The plugin joins the worker before unload and reports
 its exit through the host's stdio lifecycle action.
 
-The initial CLI selects the built-in discovery node and advertises its stdio
-readiness binding. Domain implementations can call `NodeHost::start_with_adapters`
-to route requests through the validated query/mutate/subscribe methods. When a
-node exposes A2A, MCP, ACP or HTTP, those adapters share its extension instance
-and owner epoch. An HTTP adapter that publishes mDNS discovery owns the listener,
+Domain implementations can call `NodeHost::start_with_adapters` to route
+requests through the validated query/mutate/subscribe methods. When a node
+exposes A2A, MCP, ACP or HTTP, those adapters share its extension instance and
+owner epoch. An HTTP adapter that publishes mDNS discovery owns the listener,
 its advertisement and their cleanup.
 
 ## Identity and lifecycle
