@@ -130,7 +130,15 @@ impl StderrCapture {
         Self { tail, worker }
     }
 
-    pub(super) async fn failure(mut self, error: String, child: &child::NativeChild) -> String {
+    pub(super) async fn failure(self, error: String, child: &child::NativeChild) -> String {
+        self.failure_with_cleanup(error, child).await.0
+    }
+
+    pub(super) async fn failure_with_cleanup(
+        mut self,
+        error: String,
+        child: &child::NativeChild,
+    ) -> (String, bool) {
         let cleanup = child.stop_checked().await;
         // Startup-failure reporting has its own drain budget even when child
         // exit is unconfirmed. Cancelling this async reader closes only the
@@ -154,7 +162,7 @@ impl StderrCapture {
             .filter(|c| !c.is_control() || matches!(c, '\n' | '\t'))
             .collect();
         let mut message = format!("{error} ({})", child.description());
-        if let Err(cleanup) = cleanup {
+        if let Err(cleanup) = &cleanup {
             message.push_str(&format!(
                 "; cleanup not confirmed: {cleanup}; reopen remains blocked"
             ));
@@ -163,6 +171,6 @@ impl StderrCapture {
             message.push_str("; native stderr (bounded tail): ");
             message.push_str(diagnostic.trim());
         }
-        message
+        (message, cleanup.is_ok())
     }
 }

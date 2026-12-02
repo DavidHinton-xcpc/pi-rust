@@ -603,6 +603,61 @@ exit 1
     }
 
     #[tokio::test]
+    async fn area_attachment_prefers_native_host_and_accepts_the_legacy_preview() {
+        const ID: &str = "00000000-0000-4000-8000-000000000001";
+        for (accepted, expected) in [
+            ("--native-host=test", "--native-host=test\n"),
+            ("--host=test", "--native-host=test\n--host=test\n"),
+        ] {
+            let f = Fixture::new(&format!(
+                r#"
+printf '%s\n' "$1" >> calls
+if [ "$1" = '{accepted}' ]; then
+    printf '{{"type":"ready","protocol":"rpi","sessionId":"{ID}","hostId":"{ID}","sharedHostArea":"test","sessionPath":"%s/{ID}.jsonl"}}\n' "$PWD"
+else
+    printf '{{"type":"ready","protocol":"rpi","sessionId":"{ID}"}}\n'
+fi
+while IFS= read -r line; do
+    case "$line" in *'"type":"stop"'*) exit 0;; esac
+done
+"#,
+            ));
+            let service = f.service().await;
+            let result = service.attach_host_area("test").await;
+            let attached = service.live_session(ID).await.is_some();
+            service.shutdown().await;
+            assert_eq!(result, Ok(()));
+            assert!(attached);
+            assert_eq!(
+                std::fs::read_to_string(f.root.join("calls")).unwrap(),
+                expected
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn malformed_area_ready_does_not_retry_the_legacy_preview() {
+        const ID: &str = "00000000-0000-4000-8000-000000000001";
+        let f = Fixture::new(&format!(
+            r#"
+printf '%s\n' "$1" >> calls
+printf '{{"type":"ready","protocol":"rpi","sessionId":"{ID}","sharedHostArea":"test"}}\n'
+while IFS= read -r line; do
+    case "$line" in *'"type":"stop"'*) exit 0;; esac
+done
+"#,
+        ));
+        let service = f.service().await;
+        let result = service.attach_host_area("").await;
+        service.shutdown().await;
+        assert!(result.unwrap_err().contains("did not report a Host id"));
+        assert_eq!(
+            std::fs::read_to_string(f.root.join("calls")).unwrap(),
+            "--native-host\n"
+        );
+    }
+
+    #[tokio::test]
     async fn service_shutdown_refuses_an_area_attachment_before_publication() {
         const ID: &str = "00000000-0000-4000-8000-000000000001";
         let f = Fixture::new(&format!(

@@ -40,7 +40,7 @@ Runtime: `browser → rpi --webserver (extension) or rpi-web (standalone) → rp
 
 ### Shared Host areas on macOS
 
-Shared Host is opt-in. By default Web opens ordinary RPC sessions. Start Web from the same workspace as `rpi --host` with `rpi-web --host-area` or `rpi --webserver --host-area`. Web joins the native default area and lists its existing Session. To join a named area, add its name after `--host-area`. Either entry can start the area first. The configured `rpiBin` must support `rpi --host`.
+Shared Host is opt-in. By default Web opens ordinary RPC sessions. Start Web from the same workspace as `rpi --native-host` with `rpi-web --host-area` or `rpi --webserver --host-area`. Web joins the native default area and lists its existing Session. To join a named area, add its name after `--host-area`. Either entry can start the area first. Web also supports older native previews that used `rpi --host` for area attachment.
 
 In `web.json`, set `"hostArea": true` for the native default, `"hostArea": "work"` for a named area, or `"hostArea": false` for ordinary Web sessions. The setting follows the existing Web configuration precedence.
 

@@ -373,6 +373,32 @@ pub struct SessionOptions {
     pub resources: Option<crate::resources::ResourceStartup>,
 }
 
+enum TransportStartError {
+    Failed(String),
+    AreaFlagUnsupported(String),
+}
+
+impl From<String> for TransportStartError {
+    fn from(message: String) -> Self {
+        Self::Failed(message)
+    }
+}
+
+impl From<&str> for TransportStartError {
+    fn from(message: &str) -> Self {
+        Self::Failed(message.to_owned())
+    }
+}
+
+impl From<TransportStartError> for String {
+    fn from(error: TransportStartError) -> Self {
+        match error {
+            TransportStartError::Failed(message)
+            | TransportStartError::AreaFlagUnsupported(message) => message,
+        }
+    }
+}
+
 /// Why a session could not be safely retired without interrupting native work.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum IdleCloseError {
@@ -841,11 +867,15 @@ impl HostSession {
         fork_cut: Option<&str>,
     ) -> Result<Arc<Self>, String> {
         let reopening = options.saved_session.is_some();
-        Self::spawn_transport(options, fork_cut, None, reopening).await
+        Self::spawn_transport(options, fork_cut, None, reopening)
+            .await
+            .map_err(Into::into)
     }
 
     pub(crate) async fn reopen_options(options: SessionOptions) -> Result<Arc<Self>, String> {
-        Self::spawn_transport(options, None, None, true).await
+        Self::spawn_transport(options, None, None, true)
+            .await
+            .map_err(Into::into)
     }
 
     #[cfg(unix)]
@@ -867,34 +897,38 @@ impl HostSession {
         timings_dir: PathBuf,
         area: &str,
     ) -> Result<Arc<Self>, String> {
-        Self::spawn_transport(
-            SessionOptions {
-                executable,
-                project,
-                session_id: String::new(),
-                session_dir: None,
-                saved_session: None,
-                fork_source: None,
-                timings_dir,
-                model: None,
-                provider: None,
-                permission_gate: false,
-                bypass: false,
-                resources: None,
-            },
-            None,
-            Some(area),
-            false,
-        )
-        .await
+        let options = SessionOptions {
+            executable,
+            project,
+            session_id: String::new(),
+            session_dir: None,
+            saved_session: None,
+            fork_source: None,
+            timings_dir,
+            model: None,
+            provider: None,
+            permission_gate: false,
+            bypass: false,
+            resources: None,
+        };
+        match Self::spawn_transport(options.clone(), None, Some((area, "--native-host")), false)
+            .await
+        {
+            Err(TransportStartError::AreaFlagUnsupported(_)) => {
+                Self::spawn_transport(options, None, Some((area, "--host")), false)
+                    .await
+                    .map_err(Into::into)
+            }
+            result => result.map_err(Into::into),
+        }
     }
 
     async fn spawn_transport(
         mut options: SessionOptions,
         fork_cut: Option<&str>,
-        area: Option<&str>,
+        area: Option<(&str, &str)>,
         reopening: bool,
-    ) -> Result<Arc<Self>, String> {
+    ) -> Result<Arc<Self>, TransportStartError> {
         let launch_guard = if area.is_none() {
             Some(startup::LaunchGuard::acquire(&options)?)
         } else {
@@ -902,10 +936,11 @@ impl HostSession {
         };
         let resource_file = resources::StartupFile::prepare(&options).await?;
         let mut command = crate::process::background_command(&options.executable);
-        if let Some(area) = area {
-            command.arg("--host");
-            if !area.is_empty() {
-                command.arg(area);
+        if let Some((name, flag)) = area {
+            if name.is_empty() {
+                command.arg(flag);
+            } else {
+                command.arg(format!("{flag}={name}"));
             }
         }
         command.arg("--mode").arg("rpc");
@@ -1002,21 +1037,23 @@ impl HostSession {
         };
         let mut ready = match read_ready(&mut reader, timeout).await {
             Ok(ready) => ready,
-            Err(error) => return Err(diagnostics.failure(error, &child_owner).await),
+            Err(error) => return Err(diagnostics.failure(error, &child_owner).await.into()),
         };
-        if area.is_some() {
-            // An installed native that predates `rpi --host` ignores the
-            // unknown flag and answers as an ordinary RPC child. Without this
-            // check the join would sit on the long area deadline and then
-            // attach a session that no Host owns, so name the real problem and
-            // stop as soon as the ready frame proves the bridge is absent.
-            if ready["sharedHostArea"].as_str().is_none() {
-                return Err(diagnostics
-                    .failure(
-                        "the configured native rpi does not support `rpi --host`; upgrade it, or start Web without --host-area".into(),
+        if let Some((_, flag)) = area {
+            // Old native CLI versions may ignore an unknown flag and start
+            // ordinary RPC. Only retry after confirming that child has stopped.
+            if ready.get("sharedHostArea").is_none() {
+                let (message, stopped) = diagnostics
+                    .failure_with_cleanup(
+                        format!("the configured native rpi did not attach an area with `rpi {flag}`; upgrade it, or start Web without --host-area"),
                         &child_owner,
                     )
-                    .await);
+                    .await;
+                return Err(if stopped {
+                    TransportStartError::AreaFlagUnsupported(message)
+                } else {
+                    message.into()
+                });
             }
             let Some(id) = ready["sessionId"]
                 .as_str()
@@ -1027,7 +1064,8 @@ impl HostSession {
                         "native area bridge did not report a Session id".into(),
                         &child_owner,
                     )
-                    .await);
+                    .await
+                    .into());
             };
             if ready["hostId"]
                 .as_str()
@@ -1039,7 +1077,8 @@ impl HostSession {
                         "native area bridge did not report a Host id".into(),
                         &child_owner,
                     )
-                    .await);
+                    .await
+                    .into());
             }
             if !ready["sharedHostArea"]
                 .as_str()
@@ -1050,7 +1089,8 @@ impl HostSession {
                         "native area bridge did not report an area name".into(),
                         &child_owner,
                     )
-                    .await);
+                    .await
+                    .into());
             }
             options.session_id = id.into();
             let transcript_path = ready
@@ -1073,10 +1113,13 @@ impl HostSession {
                         "native area bridge did not report its transcript path".into(),
                         &child_owner,
                     )
-                    .await);
+                    .await
+                    .into());
             }
         }
-        Self::start_rpc(options, ready, reader, stdin, Some(child_owner), None).await
+        Self::start_rpc(options, ready, reader, stdin, Some(child_owner), None)
+            .await
+            .map_err(Into::into)
     }
 
     async fn start_rpc(
