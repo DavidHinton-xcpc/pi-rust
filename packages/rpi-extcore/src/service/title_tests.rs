@@ -289,9 +289,29 @@ impl Fixture {
                     Some("prompt") => json!({"accepted": true}),
                     Some("get_state") => json!({"leafId": *leaf.lock().unwrap()}),
                     Some("get_message_summaries") => {
-                        let mut page = summaries.clone();
-                        page["leafId"] = json!(*leaf.lock().unwrap());
-                        page
+                        let current = leaf.lock().unwrap().clone();
+                        if let Some(pinned) = request["leafId"]
+                            .as_str()
+                            .filter(|pinned| Some(*pinned) != current.as_deref())
+                        {
+                            let Some(messages) = current
+                                .as_deref()
+                                .and_then(|id| summaries["ancestorPreviews"][id].get(pinned))
+                            else {
+                                let _ = replies.send(json!({
+                                    "type":"response",
+                                    "id":request["id"],
+                                    "success":false,
+                                    "error":"branch_changed: snapshot leaf is no longer on the selected branch"
+                                }));
+                                continue;
+                            };
+                            json!({"leafId":pinned,"messages":messages})
+                        } else {
+                            let mut page = summaries.clone();
+                            page["leafId"] = json!(current);
+                            page
+                        }
                     }
                     _ => json!({}),
                 };
@@ -639,10 +659,12 @@ async fn compaction_names_from_the_last_user_request_and_the_summary() {
     let fixture = Fixture::new(
         Some("Compacted name"),
         true,
-        json!({"messages":[
-            {"entryId":"u1","role":"user","preview":"Design the schema","timestamp":1,"hasImages":false},
-            {"entryId":"u2","role":"user","preview":"Fix the OAuth login redirect loop","timestamp":2,"hasImages":false}
-        ]}),
+        json!({
+            "messages":[{"entryId":"u3","role":"user","preview":"Plan a different project"}],
+            "ancestorPreviews":{"u3":{"c1":[
+                {"entryId":"u2","role":"user","preview":"Fix the OAuth login redirect loop"}
+            ]}}
+        }),
     )
     .await;
     // The compaction entry was written just now, so its settlement is a naming
@@ -663,9 +685,10 @@ async fn compaction_names_from_the_last_user_request_and_the_summary() {
     std::fs::write(
         root.join("cwd").join(format!("2026_{SESSION}.jsonl")),
         format!(
-            "{}\n{}\n",
+            "{}\n{}\n{}\n",
             json!({"kind":"header","version":4,"id":SESSION,"createdAt":0,"cwd":"."}),
-            json!({"kind":"entry","type":"compaction","id":"c1","seq":1,"timestamp":now,"summary":"GOAL: ship the schema","retainedTail":[],"tokensBefore":3})
+            json!({"kind":"entry","type":"compaction","id":"c1","seq":1,"timestamp":now,"summary":"GOAL: ship the schema","retainedTail":[],"tokensBefore":3}),
+            json!({"kind":"entry","type":"message","id":"u3","parentId":"c1","seq":2,"timestamp":now + 1}),
         ),
     )
     .unwrap();
@@ -674,7 +697,8 @@ async fn compaction_names_from_the_last_user_request_and_the_summary() {
     fixture.service.drain_title_tasks().await;
     assert!(fixture.titles.requests().is_empty());
 
-    *fixture.native_leaf.lock().unwrap() = Some("c1".into());
+    // Naming can wait in the worker queue until after a later prompt commits.
+    *fixture.native_leaf.lock().unwrap() = Some("u3".into());
     fixture.service.note_compaction_anchor(SESSION, now - 1, &mut None).await;
 
     fixture.titles.wait_for_requests(1).await;
@@ -687,7 +711,9 @@ async fn compaction_names_from_the_last_user_request_and_the_summary() {
         let queries = fixture.native.lock().unwrap();
         assert_eq!(queries.len(), 2);
         assert!(queries.iter().all(|query| {
-            query["type"] == "get_message_summaries" && query["limit"] == 1
+            query["type"] == "get_message_summaries"
+                && query["limit"] == 1
+                && query["leafId"] == "c1"
         }));
     }
     fixture.wait_for_auto_title().await;

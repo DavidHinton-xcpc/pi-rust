@@ -27,11 +27,6 @@ struct TitleFlight {
     id: String,
 }
 
-struct CompactionAnchor {
-    entry_id: String,
-    probe: CompactionProbe,
-}
-
 impl Drop for TitleFlight {
     fn drop(&mut self) {
         self.sessions
@@ -104,20 +99,14 @@ impl Service {
         let Ok(project) = project_by_id(self, &project_id).await else {
             return;
         };
-        let Some(summary) = self.compaction_summary(&project, id, probe, None).await else {
+        let Some(summary) = self.compaction_summary(&project, id, probe).await else {
             return;
         };
         if summary.timestamp < attached_ms {
             return;
         }
-        if let Some(probe) = probe.clone() {
-            let candidate = CompactionAnchor {
-                entry_id: summary.entry_id,
-                probe,
-            };
-            self.spawn_title_name_with(id, Anchor::Compaction, "", Some(candidate))
-                .await;
-        }
+        self.spawn_title_name_with(id, Anchor::Compaction, "", Some(summary))
+            .await;
     }
 
     /// Schedule a generated name. Dropped silently when naming is off, the
@@ -128,7 +117,7 @@ impl Service {
         id: &str,
         anchor: Anchor,
         prompt: &str,
-        compaction: Option<CompactionAnchor>,
+        compaction: Option<CompactionSummary>,
     ) {
         let (Some(generator), Some(owner)) = (self.title_generator.clone(), self.owner.get())
         else {
@@ -212,7 +201,7 @@ impl Service {
         id: &str,
         anchor: Anchor,
         prompt: &str,
-        compaction: Option<CompactionAnchor>,
+        compaction: Option<CompactionSummary>,
     ) -> Option<TitleRequest> {
         let is_fork = {
             let registry = self.registry.read().await;
@@ -230,20 +219,16 @@ impl Service {
         let session = self.live_session(id).await;
         let (provider, model, prompt, context) = match anchor {
             Anchor::Compaction => {
-                let mut candidate = compaction?;
+                let summary = compaction?;
+                // Native verifies that the pinned compaction remains on the
+                // selected branch and reads the user prompt as of that entry.
                 let (leaf, prompts) =
-                    naming::recent_user_context(session.as_ref()?, "", 1, None).await?;
-                let leaf = leaf?;
+                    naming::recent_user_context(session.as_ref()?, "", 1, Some(&summary.entry_id))
+                        .await?;
+                if leaf.as_deref() != Some(summary.entry_id.as_str()) {
+                    return None;
+                }
                 let prompt = prompts.into_iter().next()?;
-                let summary = tokio::task::spawn_blocking(move || {
-                    candidate
-                        .probe
-                        .latest_matching(Some(&leaf))
-                        .filter(|active| active.entry_id == candidate.entry_id)
-                })
-                .await
-                .ok()
-                .flatten()?;
                 let mut seen = self
                     .title_named_compactions
                     .lock()
@@ -327,21 +312,19 @@ impl Service {
         project: &Project,
         id: &str,
         probe: &mut Option<CompactionProbe>,
-        leaf: Option<&str>,
     ) -> Option<CompactionSummary> {
         let project = project.root.clone();
         let configured = self.config.session_dir.clone();
         let id = id.to_owned();
-        let leaf = leaf.map(str::to_owned);
         let cached = probe.take();
         let (next, summary) = tokio::task::spawn_blocking(move || {
             if let Some(cached) = cached {
-                if let Ok(summary) = cached.latest_at_cached_path(leaf.as_deref()) {
+                if let Ok(summary) = cached.latest_at_cached_path() {
                     return Some((cached, summary));
                 }
             }
             let mut next = CompactionProbe::new(&project, configured, &id).ok()?;
-            let summary = next.latest_matching(leaf.as_deref());
+            let summary = next.latest();
             Some((next, summary))
         })
         .await

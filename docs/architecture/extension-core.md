@@ -260,9 +260,11 @@ installed-extension qualification, Unix native execution or deployment.
 - Naming resolves compaction context from the parent chain of the live native
   leaf. Without a verified compaction, a fork or clone uses up to four user
   previews from its branch when the bounded tail confirms native copied those
-  entries. At settlement, one bounded native message query supplies both the
-  recent user request and its leaf. Naming proceeds only if the newly appended
-  compaction is on that leaf's parent chain.
+  entries.
+- Settlement naming retains up to 4,000 summary characters and a truncation
+  marker per job. It asks native for the last user request at the compaction
+  entry. Native verifies that this entry remains on the selected branch, so a
+  later user request cannot change the naming input.
 - Acceptance acknowledges a command; `agent_end` does not complete a run. `agent_settled` determines the outcome. Reconcile cumulative/final text snapshots before responding to clients.
 - Prompt-based naming anchors use a successful native acknowledgement. A
   rejected prompt leaves the first naming opportunity available. A registry

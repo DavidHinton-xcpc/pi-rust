@@ -363,27 +363,20 @@ impl CompactionProbe {
 
     /// Latest appended compaction entry, regardless of the active branch.
     pub fn latest(&mut self) -> Option<CompactionSummary> {
-        self.latest_matching(None)
-    }
-
-    pub(crate) fn latest_matching(&mut self, leaf: Option<&str>) -> Option<CompactionSummary> {
         if self.path.is_some() {
-            if let Ok(summary) = self.latest_at_cached_path(leaf) {
+            if let Ok(summary) = self.latest_at_cached_path() {
                 return summary;
             }
         }
         self.path = crate::history::find_saved_session(&self.root, &self.session_id).ok();
-        self.latest_at_cached_path(leaf).ok().flatten()
+        self.latest_at_cached_path().ok().flatten()
     }
 
     /// Read from the previously located transcript after checking its identity.
     /// An error allows the caller to resolve the location again.
-    pub(crate) fn latest_at_cached_path(
-        &self,
-        leaf: Option<&str>,
-    ) -> std::io::Result<Option<CompactionSummary>> {
+    pub(crate) fn latest_at_cached_path(&self) -> std::io::Result<Option<CompactionSummary>> {
         let mut file = self.open_cached_transcript()?;
-        Ok(read_tail(&mut file, leaf))
+        Ok(read_tail(&mut file))
     }
 
     fn open_cached_transcript(&self) -> std::io::Result<std::fs::File> {
@@ -417,9 +410,9 @@ impl CompactionProbe {
 
 /// Read the last [`SUMMARY_TAIL_BYTES`] of the open file and return its final
 /// `compaction` entry. Read one preceding byte to locate the first record.
-fn read_tail(file: &mut std::fs::File, leaf: Option<&str>) -> Option<CompactionSummary> {
+fn read_tail(file: &mut std::fs::File) -> Option<CompactionSummary> {
     let (bytes, first_line) = read_tail_bytes(file)?;
-    latest_compaction(&String::from_utf8_lossy(&bytes[first_line..]), leaf)
+    latest_compaction(&String::from_utf8_lossy(&bytes[first_line..]), None)
 }
 
 fn read_tail_bytes(file: &mut std::fs::File) -> Option<(Vec<u8>, usize)> {
@@ -838,7 +831,7 @@ mod tests {
     }
 
     fn read_tail(path: &Path) -> Option<CompactionSummary> {
-        super::read_tail(&mut std::fs::File::open(path).ok()?, None)
+        super::read_tail(&mut std::fs::File::open(path).ok()?)
     }
 
     #[test]
