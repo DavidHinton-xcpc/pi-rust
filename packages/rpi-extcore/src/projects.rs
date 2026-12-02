@@ -97,7 +97,7 @@ impl Projects {
                 if let Some(existing) = entries.iter_mut().find(|p| p.root == project.root) {
                     existing.name = item.name.clone();
                     existing.archived = item.archived;
-                } else if project.root.starts_with(&root) {
+                } else if is_managed_project(&root, &project.root) {
                     project.name = item.name.clone();
                     project.archived = item.archived;
                     entries.push(project);
@@ -141,7 +141,7 @@ impl Projects {
             };
             let canonical =
                 std::fs::canonicalize(&path).map_err(|_| "directory does not exist".to_string())?;
-            if !canonical.starts_with(&self.root) || canonical == self.root {
+            if !is_managed_project(&self.root, &canonical) {
                 return Err("choose a folder inside the projects directory".into());
             }
             canonical
@@ -260,6 +260,10 @@ impl Projects {
     }
 }
 
+fn is_managed_project(root: &Path, path: &Path) -> bool {
+    path != root && path.starts_with(root)
+}
+
 fn project_name(name: &str) -> Result<String, String> {
     let name = name.trim();
     if name.is_empty()
@@ -357,6 +361,36 @@ mod tests {
         assert_eq!(loaded.entries[0].id, configured.id);
         assert_eq!(loaded.entries[0].name, "Configured display name");
         assert!(loaded.entries[0].archived);
+    }
+
+    #[tokio::test]
+    async fn the_managed_root_itself_requires_explicit_configuration() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("managed");
+        let child_path = root.join("configured-child");
+        let file = temp.path().join("projects.json");
+        std::fs::create_dir_all(&child_path).unwrap();
+        let managed = Project::new(&root).unwrap();
+        let child = Project::new(&child_path).unwrap();
+
+        let mut store = Projects::load(vec![managed.clone()], root.clone(), file.clone()).unwrap();
+        store
+            .rename(&managed.id, "Managed display name")
+            .await
+            .unwrap();
+        store.set_archived(&managed.id, true).await.unwrap();
+        let added = store.add("saved-child", None, false).await.unwrap();
+
+        let loaded = Projects::load(vec![child.clone()], root.clone(), file.clone()).unwrap();
+        let ids: Vec<_> = loaded.entries.iter().map(|project| &project.id).collect();
+        assert_eq!(ids, vec![&child.id, &added.id]);
+
+        let explicitly_configured = Projects::load(vec![managed], root, file).unwrap();
+        assert_eq!(
+            explicitly_configured.entries[0].name,
+            "Managed display name"
+        );
+        assert!(explicitly_configured.entries[0].archived);
     }
 
     #[tokio::test]

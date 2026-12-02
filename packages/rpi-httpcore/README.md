@@ -80,8 +80,8 @@ Older Git uses line-based discovery for ordinary paths.
 Readers can access existing projects during Git initialization. A new project
 enters the catalog after initialization and persistence succeed.
 Saved names and archive states are restored for explicitly configured projects,
-including paths outside the managed root. Additional projects restored from
-the catalog must be within the managed root.
+including the managed root itself and paths outside it. Additional projects
+restored from the catalog must be strict descendants of the managed root.
 
 ## Project uploads
 
