@@ -598,7 +598,8 @@ fork-import entries encode `lane: null` and do not count toward an active run or
 replace its last entry. Explicit null lanes are ignored on records too (native
 operation records require a lane string).
 
-Each call advances at most 4 MiB / 4096 complete records. Lines up to 32 MiB
+Each call advances at most 4 MiB / 4096 complete records. The buffered reader
+stays inside the byte limit and the captured file length. Lines up to 32 MiB
 are assembled incrementally; an unfinished final line is not EOF-complete.
 `scannedBytes` is the cumulative consumed file offset (including partial-line
 bytes); `totalBytes` is that call's file-length snapshot. `complete` means all
@@ -647,9 +648,11 @@ healthy cached generation in the LRU. Once a cursor matches (or is absent), scan
 errors, including detected file changes, remove the affected scan rather than
 return stale timings.
 Identity, size, modification and a trailing 4 KiB checkpoint detect ordinary
-replacement/truncation. This is not a race-free local filesystem sandbox or a
-full-file integrity audit: hostile concurrent rewrites outside the checkpoint
-are not guaranteed to be detected. No deployment/restart is required or
+replacement/truncation. Metadata is checked before and after scanning. With
+no new bytes, the already-verified checkpoint is reused. This is not a
+race-free local filesystem sandbox or a full-file integrity audit: hostile
+concurrent rewrites outside the checkpoint are not guaranteed to be detected.
+No deployment/restart is required or
 performed by this API.
 
 The scan cache also budgets 96 MiB of retained buffer and timing data across
