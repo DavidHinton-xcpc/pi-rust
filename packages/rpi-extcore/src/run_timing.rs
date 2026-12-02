@@ -16,6 +16,9 @@ const MAX_LINE: usize = 32 * 1024 * 1024;
 const RETAINED_SCRATCH: usize = 64 * 1024;
 const MAX_TIMINGS: usize = 20_000;
 const MAX_SCANS: usize = 32;
+// Keep one maximum-size partial record and its timing metadata resumable
+// while limiting how many large scans can be retained across sessions.
+const MAX_CACHED_SCAN_BYTES: usize = 96 * 1024 * 1024;
 const MAX_LANES: usize = 128;
 
 #[derive(Debug, Default, Deserialize)]
@@ -80,6 +83,7 @@ struct Scan {
     header: bool,
     active: HashMap<String, Active>,
     timings: Vec<RunTiming>,
+    timing_text_bytes: usize,
 }
 #[derive(PartialEq)]
 struct Identity {
@@ -133,6 +137,30 @@ fn short(v: &Value) -> Option<&str> {
 }
 
 impl RunTimingCache {
+    fn limit_retained_scans(&mut self, max_bytes: usize) -> Result<(), ServiceError> {
+        if self
+            .scans
+            .back()
+            .is_some_and(|(_, scan)| scan.retained_bytes() > max_bytes)
+        {
+            self.scans.pop_back();
+            return Err(limit("run timing scan exceeds memory budget"));
+        }
+        let mut retained = self
+            .scans
+            .iter()
+            .map(|(_, scan)| scan.retained_bytes())
+            .sum::<usize>();
+        while self.scans.len() > MAX_SCANS || retained > max_bytes {
+            let (_, oldest) = self
+                .scans
+                .pop_front()
+                .expect("a retained scan exceeds the budget");
+            retained -= oldest.retained_bytes();
+        }
+        Ok(())
+    }
+
     pub(crate) fn query(
         &mut self,
         id: &str,
@@ -185,6 +213,7 @@ impl RunTimingCache {
                     header: false,
                     active: HashMap::new(),
                     timings: Vec::new(),
+                    timing_text_bytes: 0,
                 }
             }
         };
@@ -293,13 +322,30 @@ impl RunTimingCache {
             },
             scan,
         ));
-        while self.scans.len() > MAX_SCANS {
-            self.scans.pop_front();
-        }
+        self.limit_retained_scans(MAX_CACHED_SCAN_BYTES)?;
         Ok(page)
     }
 }
 impl Scan {
+    fn retained_bytes(&self) -> usize {
+        self.pending.capacity()
+            + self.anchor.capacity()
+            + self.path.capacity()
+            + self.generation.capacity()
+            + self.timings.capacity() * std::mem::size_of::<RunTiming>()
+            + self.timing_text_bytes
+            + self.active.capacity() * std::mem::size_of::<(String, Active)>()
+            + self
+                .active
+                .iter()
+                .map(|(lane, active)| {
+                    lane.capacity()
+                        + active.id.capacity()
+                        + active.last.as_ref().map_or(0, String::capacity)
+                })
+                .sum::<usize>()
+    }
+
     fn record(&mut self, v: &Value) -> Result<(), ServiceError> {
         let lane = match v.get("lane") {
             Some(Value::String(s)) if s.len() <= 256 => s.as_str(),
@@ -354,7 +400,7 @@ impl Scan {
                         if self.timings.len() >= MAX_TIMINGS {
                             return Err(limit("run timing metadata capacity exceeded"));
                         }
-                        self.timings.push(RunTiming {
+                        let timing = RunTiming {
                             run_id: active.id,
                             lane: lane.to_owned(),
                             final_entry_id: last,
@@ -362,7 +408,12 @@ impl Scan {
                             finished_at: end,
                             elapsed_ms: elapsed,
                             outcome: outcome.to_owned(),
-                        });
+                        };
+                        self.timing_text_bytes += timing.run_id.capacity()
+                            + timing.lane.capacity()
+                            + timing.final_entry_id.capacity()
+                            + timing.outcome.capacity();
+                        self.timings.push(timing);
                     }
                 }
             }
@@ -919,6 +970,39 @@ mod tests {
         }
     }
 
+    #[test]
+    fn retained_memory_limit_evicts_oldest_cursor_and_preserves_newest_scan() {
+        let oldest = Fixture::new(false);
+        let latest = Fixture::new(false);
+        let mut file = fs::OpenOptions::new()
+            .append(true)
+            .open(&oldest.path)
+            .unwrap();
+        write!(file, "{{\"partial\":\"{}", "x".repeat(96 * 1024)).unwrap();
+        latest.start("new", "main", 1, "run");
+        latest.message("new-answer", "main");
+        latest.finish("new", "main", 3);
+
+        let mut cache = RunTimingCache::default();
+        let old = oldest.query(&mut cache, None, &[]).unwrap();
+        let new = latest.query(&mut cache, None, &["new-answer"]).unwrap();
+        let latest_scan = &cache.scans.back().unwrap().1;
+        assert!(latest_scan.timing_text_bytes > 0);
+        cache
+            .limit_retained_scans(latest_scan.retained_bytes())
+            .unwrap();
+
+        assert!(!old.complete);
+        assert_eq!(
+            oldest.query(&mut cache, old.cursor, &[]).unwrap_err().0,
+            ReplyKind::Conflict
+        );
+        let next = latest
+            .query(&mut cache, new.cursor.clone(), &["new-answer"])
+            .unwrap();
+        assert_eq!(next.cursor, new.cursor);
+        assert_eq!(next.timings[0].elapsed_ms, 2);
+    }
     #[test]
     fn completed_large_lines_release_scratch_but_partial_lines_survive() {
         let f = Fixture::new(false);

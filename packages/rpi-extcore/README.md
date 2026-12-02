@@ -651,6 +651,10 @@ full-file integrity audit: hostile concurrent rewrites outside the checkpoint
 are not guaranteed to be detected. No deployment/restart is required or
 performed by this API.
 
+The scan cache also budgets 96 MiB of retained buffer and timing data across
+all entries. When that budget is reached, the least recently used scans are
+evicted as a unit. A cursor for an evicted scan returns `Conflict`.
+
 ## Bounded active-branch replay preparation
 
 `history::page::{BranchAnchor, MessagePage, HistoryRead, HistorySpool}` provides
