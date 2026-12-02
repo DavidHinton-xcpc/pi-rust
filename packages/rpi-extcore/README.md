@@ -678,7 +678,8 @@ Hosts advertising `get_messages` receive at most **128 messages** per RPC;
 each serialized page is limited to **8 MiB**. Required entry IDs are nonempty,
 at most 1024 UTF-8 bytes and unique throughout traversal. Cursor echo,
 exclusivity, full intermediate windows, first/last IDs, progress, total count
-and leaf anchoring are validated. Bad advertised replies never select fallback.
+and leaf anchoring are validated. Size validation counts serialized bytes
+without keeping another JSON buffer. Bad advertised replies never select fallback.
 Preparation has a **30-second** budget beginning at `HistoryRead::begin`; each
 RPC gets the lesser of **15 seconds** and the remaining preparation budget.
 Deadline/cancellation checks also surround parsing and bounded synchronous

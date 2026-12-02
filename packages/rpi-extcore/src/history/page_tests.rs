@@ -38,6 +38,22 @@ fn malformed_pages_are_never_empty_success() {
     assert!(validate_page(empty, None, 128, None).is_ok());
 }
 
+#[test]
+fn history_page_accepts_exact_serialized_limit_and_rejects_one_extra_byte() {
+    let mut reply = data();
+    reply["messages"][0]["content"] = json!("");
+    let overhead = serde_json::to_vec(&reply).unwrap().len();
+    let padding = "x".repeat(MAX_PAGE_BYTES - overhead - 2);
+    // The quote takes two bytes in serialized JSON.
+    reply["messages"][0]["content"] = json!(format!("{padding}\""));
+    let page = validate_page(reply.clone(), None, 1, None).unwrap();
+    assert_eq!(page.messages, *reply["messages"].as_array().unwrap());
+
+    reply["messages"][0]["content"] = json!(format!("{padding}\"y"));
+    let error = validate_page(reply, None, 1, None).unwrap_err();
+    assert_eq!(error, "history page exceeds byte budget");
+}
+
 fn fixture(scenario: &'static str, pages: bool) -> (Arc<HostSession>, tokio::task::JoinHandle<()>) {
     let (writer, peer) = tokio::io::duplex(4096);
     let (host, replies) = HostSession::test_connection_with_ready(

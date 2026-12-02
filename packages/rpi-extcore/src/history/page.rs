@@ -3,7 +3,7 @@ use crate::host::{BufferedEvent, HostSession};
 use serde_json::{json, Value};
 use std::{
     collections::{HashMap, HashSet},
-    io::{Read, Seek, SeekFrom, Write},
+    io::{self, Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
     sync::Arc,
     time::Duration,
@@ -20,28 +20,35 @@ pub const MAX_FALLBACK_BYTES: usize = 64 * 1024 * 1024;
 pub const PREPARATION_BUDGET: Duration = Duration::from_secs(30);
 const RPC_BUDGET: Duration = Duration::from_secs(15);
 
-// Stop serialization at the bound rather than allocating an oversized copy
-// just to discover that an untrusted native response is too large.
-fn bounded_json<T: serde::Serialize + ?Sized>(value: &T) -> Result<Vec<u8>, String> {
-    struct Bounded(Vec<u8>);
-    impl Write for Bounded {
-        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-            if bytes.len() > MAX_PAGE_BYTES.saturating_sub(self.0.len()) {
-                return Err(std::io::Error::new(
-                    std::io::ErrorKind::InvalidData,
+// Stop serialization at the bound. Size checks use a sink and replay pages
+// can use the same bound while encoding their spool contents.
+fn write_bounded_json<T: serde::Serialize + ?Sized>(
+    value: &T,
+    output: impl Write,
+) -> Result<usize, String> {
+    struct Bounded<W> {
+        output: W,
+        written: usize,
+    }
+    impl<W: Write> Write for Bounded<W> {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            if bytes.len() > MAX_PAGE_BYTES.saturating_sub(self.written) {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
                     "history page exceeds byte budget",
                 ));
             }
-            self.0.extend_from_slice(bytes);
-            Ok(bytes.len())
+            let written = self.output.write(bytes)?;
+            self.written += written;
+            Ok(written)
         }
-        fn flush(&mut self) -> std::io::Result<()> {
-            Ok(())
+        fn flush(&mut self) -> io::Result<()> {
+            self.output.flush()
         }
     }
-    let mut writer = Bounded(Vec::new());
+    let mut writer = Bounded { output, written: 0 };
     serde_json::to_writer(&mut writer, value).map_err(|e| e.to_string())?;
-    Ok(writer.0)
+    Ok(writer.written)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -65,7 +72,7 @@ fn optional_id(data: &Value, key: &str) -> Result<Option<String>, String> {
     }
 }
 pub fn validate_page(
-    data: Value,
+    mut data: Value,
     before: Option<&str>,
     limit: usize,
     expected: Option<&BranchAnchor>,
@@ -73,7 +80,7 @@ pub fn validate_page(
     if !(1..=MAX_PAGE_MESSAGES).contains(&limit) {
         return Err("history page limit out of range".into());
     }
-    bounded_json(&data)?;
+    write_bounded_json(&data, io::sink())?;
     let anchor = BranchAnchor {
         leaf_id: optional_id(&data, "leafId")?,
         total: data["total"].as_u64().ok_or("invalid history total")?,
@@ -90,9 +97,9 @@ pub fn validate_page(
     let first_id = optional_id(&data, "firstId")?;
     let last_id = optional_id(&data, "lastId")?;
     let has_more = data["hasMore"].as_bool().ok_or("invalid history hasMore")?;
-    let messages = data["messages"]
-        .as_array()
-        .ok_or("invalid history messages")?;
+    let Some(Value::Array(messages)) = data.get_mut("messages").map(Value::take) else {
+        return Err("invalid history messages".into());
+    };
     if messages.len() > limit
         || messages.len() as u64 > anchor.total
         || (before.is_some() && messages.len() as u64 >= anchor.total)
@@ -102,7 +109,7 @@ pub fn validate_page(
         return Err("inconsistent history pagination".into());
     }
     let mut ids = HashSet::new();
-    for message in messages {
+    for message in &messages {
         let id = message["entryId"]
             .as_str()
             .filter(|id| !id.is_empty() && id.len() <= 1024)
@@ -118,7 +125,7 @@ pub fn validate_page(
         return Err("inconsistent history page bounds".into());
     }
     Ok(MessagePage {
-        messages: messages.clone(),
+        messages,
         anchor,
         first_id,
         last_id,
@@ -247,7 +254,7 @@ impl HistoryRead {
                     let mut start = end;
                     let mut bytes = 2;
                     while start > 0 && end - start < MAX_PAGE_MESSAGES {
-                        let size = bounded_json(&messages[start - 1])?.len() + 1;
+                        let size = write_bounded_json(&messages[start - 1], io::sink())? + 1;
                         if bytes + size > MAX_PAGE_BYTES {
                             break;
                         }
@@ -379,8 +386,9 @@ impl HistorySpool {
         if messages.len() > MAX_PAGE_MESSAGES {
             return Err("history spool message budget exceeded".into());
         }
-        let bytes = bounded_json(messages)?;
-        if bytes.len() > MAX_PAGE_BYTES || self.end + bytes.len() as u64 + 8 > MAX_SPOOL_BYTES {
+        let mut bytes = Vec::new();
+        write_bounded_json(messages, &mut bytes)?;
+        if self.end + bytes.len() as u64 + 8 > MAX_SPOOL_BYTES {
             return Err("history spool byte budget exceeded".into());
         }
         let file = self.file.as_mut().unwrap();
