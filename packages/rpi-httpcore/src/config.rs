@@ -12,7 +12,9 @@ Serves /api/v1 over HTTP/SSE without frontend assets.
 JSON paths are relative to the config file; CLI paths use the working directory.
 CLI options override JSON. Bare executable names use PATH.
 Authentication: RPI_HTTP_PASSWORD and RPI_HTTP_ALLOWED_HOSTS.
-Legacy RPI_WEB_* variables remain accepted.";
+Legacy RPI_WEB_* variables remain accepted. `--naming-model provider/model`
+makes naming children use that model instead of the session model; without
+it the session model is used.";
 
 fn default_service_name() -> &'static str {
     "rpi-http"
@@ -49,9 +51,13 @@ pub struct AppConfig {
     pub admission_limit: u32,
     /// Ask a bounded native child for smart session names.
     ///
-    /// Off by default: each name is one extra model call, so enabling it is an
-    /// explicit choice through `autoName: true` or `--auto-name`.
+    /// On by default: every name is one bounded model call, and the browser
+    /// Settings panel reports and retunes it live. `--no-auto-name` or
+    /// `autoName: false` disable it again.
     pub auto_name: bool,
+    /// Optional `provider/model` override for naming children. `None` follows
+    /// the session model. Validated at parse time.
+    pub naming_model: Option<String>,
 }
 
 impl Default for AppConfig {
@@ -70,9 +76,22 @@ impl Default for AppConfig {
             registry: default_registry_path(),
             session_timeout_seconds: None,
             admission_limit: 64,
-            auto_name: false,
+            auto_name: true,
+            naming_model: None,
         }
     }
+}
+
+/// Split one `provider/model` binding into its parts, rejecting malformed
+/// values at parse time so a naming child never receives a torn binding.
+pub fn split_provider_model(value: &str) -> Option<(String, String)> {
+    let (provider, model) = value.split_once('/')?;
+    let provider = provider.trim();
+    let model = model.trim();
+    if provider.is_empty() || model.is_empty() {
+        return None;
+    }
+    Some((provider.to_owned(), model.to_owned()))
 }
 
 #[derive(Debug)]
@@ -108,7 +127,7 @@ fn from_args_at(args: impl IntoIterator<Item = String>, cwd: &Path) -> Result<La
             "--no-auto-name" => config_auto_name = Some(false),
             "--config" | "--project" | "--rpi-bin" | "--bind" | "--port" | "--registry"
             | "--session-dir" | "--session-timeout" | "--admission-limit" | "--add-project"
-            | "--projects-root" => {
+            | "--projects-root" | "--naming-model" => {
                 let value = if let Some(value) = inline {
                     value
                 } else {
@@ -180,6 +199,11 @@ fn from_args_at(args: impl IntoIterator<Item = String>, cwd: &Path) -> Result<La
             }
             "--add-project" => config.projects.push(resolve(cwd, Path::new(&value))),
             "--projects-root" => config.projects_root = Some(resolve(cwd, Path::new(&value))),
+            "--naming-model" => {
+                let binding = crate::config::split_provider_model(&value)
+                    .ok_or_else(|| "--naming-model must be provider/model".to_string())?;
+                config.naming_model = Some(format!("{}/{}", binding.0, binding.1));
+            }
             _ => unreachable!(),
         }
     }
@@ -246,13 +270,14 @@ fn resolve(base: &Path, path: &Path) -> PathBuf {
 mod tests {
     use super::*;
     #[test]
-    fn smart_names_are_off_unless_explicitly_enabled() {
-        // Each name is one extra model call, so the default must not spend
-        // without an explicit opt-in.
+    fn smart_names_default_on_and_flags_still_win() {
+        // Naming is on by default; each name is one bounded model call, and the
+        // Settings panel reports and retunes it live.
         let Launch::Run(config) = from_args(Vec::<String>::new()).unwrap() else {
             panic!("expected server config")
         };
-        assert!(!config.auto_name);
+        assert!(config.auto_name);
+        assert_eq!(config.naming_model, None);
         let Launch::Run(config) = from_args(["--auto-name".into()]).unwrap() else {
             panic!("expected server config")
         };
@@ -263,6 +288,60 @@ mod tests {
             panic!("expected server config")
         };
         assert!(!config.auto_name);
+        let Launch::Run(config) = from_args(["--no-auto-name".into()]).unwrap() else {
+            panic!("expected server config")
+        };
+        assert!(!config.auto_name);
+    }
+
+    #[test]
+    fn a_naming_model_override_parses_from_json_and_the_flag_wins() {
+        assert_eq!(
+            split_provider_model("anthropic/claude-sonnet-4"),
+            Some(("anthropic".into(), "claude-sonnet-4".into()))
+        );
+        // Padded parts are trimmed, not rejected: a JSON value with stray
+        // whitespace must not silently disable the naming model.
+        assert_eq!(
+            split_provider_model(" provider / model "),
+            Some(("provider".into(), "model".into()))
+        );
+        assert_eq!(split_provider_model("nodir"), None);
+        assert_eq!(split_provider_model(""), None);
+        let directory = std::env::temp_dir().join(format!(
+            "rpi-httpcore-naming-model-{}",
+            uuid::Uuid::new_v4()
+        ));
+        std::fs::create_dir_all(&directory).unwrap();
+        let file = directory.join("naming.json");
+        std::fs::write(&file, r#"{"namingModel":"openai/gpt-5"}"#).unwrap();
+        let Launch::Run(config) =
+            from_args(["--config".into(), file.display().to_string()]).unwrap()
+        else {
+            panic!("expected server config")
+        };
+        assert_eq!(config.naming_model.as_deref(), Some("openai/gpt-5"));
+        // A malformed CLI override is rejected at parse time.
+        let error = from_args(["--naming-model".into(), "torn".into()]).unwrap_err();
+        assert!(
+            error.contains("--naming-model"),
+            "unexpected error: {error}"
+        );
+        // The CLI flag wins over the file.
+        std::fs::write(&file, r#"{"namingModel":"openai/gpt-5"}"#).unwrap();
+        let Launch::Run(config) = from_args([
+            "--config".into(),
+            file.display().to_string(),
+            "--naming-model".into(),
+            "anthropic/claude-sonnet".into(),
+        ])
+        .unwrap() else {
+            panic!("expected server config")
+        };
+        assert_eq!(
+            config.naming_model.as_deref(),
+            Some("anthropic/claude-sonnet")
+        );
     }
 
     #[test]

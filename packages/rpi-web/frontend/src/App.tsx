@@ -829,6 +829,12 @@ export default function App() {
     readFooterMetricPreference,
   );
   const [autoUpdate, setAutoUpdate] = useState(readAutoUpdatePreference);
+  // Smart naming is a service-side preference (web.json), reported live through
+  // `/capabilities`. `null` means the running service has not reported it yet,
+  // and the default is on.
+  const [namingEnabled, setNamingEnabled] = useState<boolean | null>(null);
+  const [namingModel, setNamingModel] = useState("follow-session");
+  const [namingError, setNamingError] = useState("");
   const [updateInfo, setUpdateInfo] = useState<UpdateInfo | null>(null);
   const [updateBusy, setUpdateBusy] = useState(false);
   const [updateError, setUpdateError] = useState("");
@@ -3011,6 +3017,30 @@ export default function App() {
   useEffect(() => {
     writeSessionAutoArchivePreference(autoArchive);
   }, [autoArchive]);
+  useEffect(() => {
+    if (!capabilities) return;
+    setNamingEnabled(capabilities.autoName ?? true);
+    setNamingModel(capabilities.namingModel ?? "follow-session");
+  }, [capabilities]);
+  const saveNamingSettings = useCallback(
+    async (patch: { enabled?: boolean; model?: string | null }) => {
+      setNamingError("");
+      try {
+        const result = await api.namingSettings(patch);
+        setNamingEnabled(result.enabled);
+        setNamingModel(result.namingModel ?? "follow-session");
+        try {
+          setCapabilities(await api.capabilities());
+        } catch {
+          // The values above already reflect the write; only the static command
+          // inventory refresh failed, which must not undo the user's choice.
+        }
+      } catch (cause) {
+        setNamingError(cause instanceof Error ? cause.message : String(cause));
+      }
+    },
+    [],
+  );
   useEffect(() => {
     writeFooterMetricPreference(footerMetrics);
   }, [footerMetrics]);
@@ -6777,6 +6807,75 @@ export default function App() {
                   ]}
                 />
               </div>
+            </div>
+            <div className="smart-naming-settings">
+              <div className="settings-row">
+                <div className="settings-row-label">
+                  <label htmlFor="settings-smart-naming-enabled">
+                    {language === "zh"
+                      ? "智能会话命名"
+                      : "Smart session naming"}
+                  </label>
+                  <span className="settings-row-hint">
+                    {language === "zh"
+                      ? "用一次限时的单独模型调用，在首轮提问、压缩和分叉后为会话起名"
+                      : "Names each chat from its first prompt, a compaction, or a fork with one bounded model call"}
+                  </span>
+                </div>
+                <span className="settings-switch">
+                  <input
+                    id="settings-smart-naming-enabled"
+                    type="checkbox"
+                    checked={namingEnabled ?? true}
+                    onChange={(event) =>
+                      void saveNamingSettings({ enabled: event.target.checked })
+                    }
+                  />
+                </span>
+              </div>
+              <div className="settings-row">
+                <div className="settings-row-label">
+                  <label htmlFor="settings-smart-naming-model">
+                    {language === "zh" ? "命名模型" : "Naming model"}
+                  </label>
+                  <span className="settings-row-hint">
+                    {language === "zh"
+                      ? "命名子进程使用的模型，默认沿用会话模型"
+                      : "Model for the naming child process; follows the session model by default"}
+                  </span>
+                </div>
+                <MenuSelect
+                  id="settings-smart-naming-model"
+                  label={language === "zh" ? "命名模型" : "Naming model"}
+                  value={
+                    namingModel === "follow-session"
+                      ? "follow-session"
+                      : namingModel
+                  }
+                  onChange={(value) =>
+                    void saveNamingSettings({
+                      model: value === "follow-session" ? null : value,
+                    })
+                  }
+                  disabled={namingEnabled !== true}
+                  options={[
+                    {
+                      value: "follow-session",
+                      label:
+                        language === "zh"
+                          ? "沿用会话模型"
+                          : "Use session model",
+                    },
+                    ...models.map((entry) => ({
+                      value: `${entry.provider}/${entry.id}`,
+                      label: `${entry.provider}/${entry.id}`,
+                    })),
+                  ]}
+                />
+              </div>
+              {namingError && (
+                <p className="form-hint update-error">{namingError}</p>
+              )}
             </div>
             <div className="footer-metric-settings">
               <details className="footer-metric-collapse">

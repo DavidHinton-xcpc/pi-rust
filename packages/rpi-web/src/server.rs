@@ -30,9 +30,12 @@ pub struct AppConfig {
     pub session_timeout_seconds: Option<u64>,
     /// Ask a bounded native child for smart session names.
     ///
-    /// Off by default: each name is one extra model call, so enabling it is an
-    /// explicit choice through `autoName: true` or `--auto-name`.
+    /// On by default; the browser Settings panel reports and retunes it live.
+    /// `--no-auto-name` or `autoName: false` disable it again.
     pub auto_name: bool,
+    /// Optional `provider/model` override for naming children; `None` follows
+    /// the session model.
+    pub naming_model: Option<String>,
 }
 
 impl Default for AppConfig {
@@ -50,7 +53,8 @@ impl Default for AppConfig {
             local_host_socket: None,
             registry: rpi_httpcore::config::default_registry_path(),
             session_timeout_seconds: Some(30 * 60),
-            auto_name: false,
+            auto_name: true,
+            naming_model: None,
         }
     }
 }
@@ -135,6 +139,7 @@ pub(crate) async fn run_until(
         session_timeout_seconds: config.session_timeout_seconds,
         admission_limit: 64,
         auto_name: config.auto_name,
+        naming_model: config.naming_model.clone(),
     };
     let on_listen = move |info: rpi_httpcore::Listening| {
         println!(

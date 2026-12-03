@@ -202,8 +202,14 @@ pub struct BackendConfig {
     pub registry: PathBuf,
     /// Ask a bounded native child for a short session name at each naming
     /// anchor. The prompt-derived placeholder is written either way, and this
-    /// stays off unless a caller opts in: every name is one extra model call.
+    /// is on by default: every name is one bounded model call, and the browser
+    /// Settings panel reports and retunes it live. `--no-auto-name` / a false
+    /// `autoName` disable it again.
     pub auto_names: bool,
+    /// Optional naming-model override (`provider`, `model`) used by the naming
+    /// child instead of the session's own binding. `None` follows the session
+    /// model, which is the default.
+    pub naming_model: Option<(String, String)>,
     /// Test/adapter seam for the naming call. `None` uses one `rpi --print`
     /// child per anchor. Retained even when `auto_names` is false so a caller
     /// can build the config uniformly and decide once.
@@ -222,6 +228,7 @@ impl std::fmt::Debug for BackendConfig {
             .field("session_dir", &self.session_dir)
             .field("registry", &self.registry)
             .field("auto_names", &self.auto_names)
+            .field("naming_model", &self.naming_model)
             .field("custom_title_generator", &self.title_generator.is_some())
             .finish()
     }
@@ -236,7 +243,8 @@ impl Default for BackendConfig {
             rpi_bin: PathBuf::from("rpi"),
             session_dir: None,
             registry: crate::registry::default_path(),
-            auto_names: false,
+            auto_names: true,
+            naming_model: None,
             title_generator: None,
         }
     }
@@ -277,8 +285,13 @@ pub struct Service {
     resource_storage_failed: Arc<std::sync::Mutex<std::collections::HashSet<String>>>,
     /// Native host version, probed once from `<rpi_bin> --version`.
     host_version: Arc<OnceLock<tokio::sync::watch::Receiver<Option<String>>>>,
-    /// Model-backed name source, or `None` when automatic names are off.
-    title_generator: Option<Arc<dyn crate::naming::TitleGenerator>>,
+    /// Model-backed name source, materialized once or when the settings
+    /// panel enables naming on a service that started with it off.
+    title_generator: Arc<std::sync::Mutex<Option<Arc<dyn crate::naming::TitleGenerator>>>>,
+    /// Whether naming is currently on, per the settings panel / startup config.
+    naming_enabled: Arc<std::sync::atomic::AtomicBool>,
+    /// Naming-model override (`provider`, `model`); `None` follows the session.
+    naming_model_override: Arc<tokio::sync::RwLock<Option<(String, String)>>>,
     /// At most two naming children at once.
     title_workers: Arc<tokio::sync::Semaphore>,
     title_stop: tokio::sync::watch::Sender<bool>,
@@ -352,7 +365,9 @@ impl Service {
         });
         let projects = Projects::load_for_registry(projects, root, &config.registry)?;
         let registry = Registry::load(config.registry.clone())?;
-        let title_generator = title::generator_for(&config);
+        let title_generator = Arc::new(std::sync::Mutex::new(title::generator_for(&config)));
+        let naming_enabled = Arc::new(std::sync::atomic::AtomicBool::new(config.auto_names));
+        let naming_model_override = Arc::new(tokio::sync::RwLock::new(config.naming_model.clone()));
         let service = Arc::new(Self {
             config,
             local_host_socket,
@@ -380,6 +395,8 @@ impl Service {
             )),
             host_version: Arc::new(OnceLock::new()),
             title_generator,
+            naming_enabled,
+            naming_model_override,
             title_workers: Arc::new(tokio::sync::Semaphore::new(2)),
             title_stop: tokio::sync::watch::channel(false).0,
             title_tasks: Arc::new(Mutex::new(tokio::task::JoinSet::new())),
@@ -435,6 +452,48 @@ impl Service {
         let _ = probe.changed().await;
         let result = probe.borrow().clone();
         result
+    }
+
+    /// Current naming settings: `(enabled, model_override)`.
+    pub async fn naming_settings(&self) -> (bool, Option<(String, String)>) {
+        (
+            self.naming_enabled
+                .load(std::sync::atomic::Ordering::Acquire),
+            self.naming_model_override.read().await.clone(),
+        )
+    }
+
+    /// Apply the naming settings panel's choice live: no restart, no new
+    /// sessions, and no queued prompt. Enabling materializes the generator
+    /// this service started without (the `rpi --print` child source); disabling
+    /// leaves already-queued jobs to their bounded outcome because a silent,
+    /// non-blocking name is the contract.
+    pub async fn set_naming_settings(
+        &self,
+        enabled: bool,
+        model: Option<(String, String)>,
+    ) -> Result<(), String> {
+        if !enabled {
+            self.naming_enabled
+                .store(false, std::sync::atomic::Ordering::Release);
+            *self.naming_model_override.write().await = None;
+            return Ok(());
+        }
+        // Materialize the generator inside a plain block so the std mutex guard
+        // is provably dead before the first await: holding it across `.await`
+        // would make this future non-Send.
+        {
+            let mut generator = self.title_generator.lock().unwrap();
+            if generator.is_none() {
+                let mut config = self.config.clone();
+                config.auto_names = true;
+                *generator = title::generator_for(&config);
+            }
+        }
+        self.naming_enabled
+            .store(true, std::sync::atomic::Ordering::Release);
+        *self.naming_model_override.write().await = model;
+        Ok(())
     }
 
     /// Join a native area using the same entry point as the terminal. This

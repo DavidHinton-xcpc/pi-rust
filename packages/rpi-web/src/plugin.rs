@@ -72,15 +72,27 @@ fn append_service_flags(host: Host, args: &mut Vec<String>) {
         flag_value(host, "port"),
         flag_value(host, "session-timeout"),
     ));
-    // Naming is opt-in, so both directions must be forwarded: `--auto-name`
-    // turns it on for this run and `--no-auto-name` overrides an enabled
-    // `web.json`. An unregistered host flag is boolean true, never invented.
+    // Naming is on by default, but both directions must still be forwarded:
+    // `--no-auto-name` disables it for this run and `--auto-name` re-enables
+    // an explicitly disabled `web.json`. An unregistered host flag is
+    // boolean true, never invented.
     for (flag, forwarded) in [
         ("auto-name", "--auto-name"),
         ("no-auto-name", "--no-auto-name"),
     ] {
         if host.flag(flag).is_some_and(|value| enabled(Some(&value))) {
             args.push(forwarded.into());
+        }
+    }
+    // The naming model is a value flag: forward it only when stated, so the
+    // default (follow the session model) stays untouched.
+    if let Some(value) = host
+        .flag("naming-model")
+        .filter(|value| enabled(Some(value)))
+    {
+        if let Some(text) = flag_text(value) {
+            args.push("--naming-model".into());
+            args.push(text);
         }
     }
     if let Some(area) = host.flag("host-area").filter(|value| enabled(Some(value))) {
@@ -512,14 +524,14 @@ mod tests {
     }
 
     #[test]
-    fn smart_names_stay_opt_in_from_the_host_flag() {
+    fn smart_names_default_on_from_the_host_flag() {
         for value in [json!(true), json!("true")] {
             assert!(enabled(Some(&value)), "{value}");
         }
         for value in [json!(false), json!("false"), json!(""), json!(null)] {
             assert!(!enabled(Some(&value)), "{value}");
         }
-        // Both flags parse, and the default stays off.
+        // Both flags parse, and the default stays on.
         let Launch::Run(config) = crate::config::from_args(["--auto-name".to_string()]).unwrap()
         else {
             panic!("expected a run launch")
@@ -533,6 +545,22 @@ mod tests {
         let Launch::Run(config) = crate::config::from_args(Vec::<String>::new()).unwrap() else {
             panic!("expected a run launch")
         };
-        assert!(!config.auto_name);
+        assert!(config.auto_name);
+        // The naming model parses and the default follows the session.
+        let Launch::Run(config) = crate::config::from_args([
+            "--naming-model".to_string(),
+            "anthropic/claude-sonnet".to_string(),
+        ])
+        .unwrap() else {
+            panic!("expected a run launch")
+        };
+        assert_eq!(
+            config.naming_model.as_deref(),
+            Some("anthropic/claude-sonnet")
+        );
+        let Launch::Run(config) = crate::config::from_args(Vec::<String>::new()).unwrap() else {
+            panic!("expected a run launch")
+        };
+        assert_eq!(config.naming_model, None);
     }
 }

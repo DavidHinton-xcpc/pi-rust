@@ -53,10 +53,15 @@ export interface Capabilities {
   sessionIdleTimeoutSeconds?: number | null;
   /**
    * Whether the service asks a model for session names. It is a service
-   * setting (`autoName` / `--no-auto-name`), not a browser preference, so the
-   * page can describe it but never toggle it. Absent on older services.
+   * setting (web.json `autoName` / `--no-auto-name`), reported live and tunable
+   * through the Settings panel. Absent on older services.
    */
   autoName?: boolean;
+  /**
+   * Optional `provider/model` override for naming children; `null` or absent
+   * means the naming child follows the session model.
+   */
+  namingModel?: string | null;
   parityComplete: boolean;
 }
 
@@ -1055,6 +1060,15 @@ export const api = {
       headers: { "x-rpi-web": "1" },
     }),
   capabilities: () => request<Capabilities>("/capabilities"),
+  namingSettings: (patch: { enabled?: boolean; model?: string | null }) =>
+    request<{ enabled: boolean; namingModel: string | null }>(
+      "/naming-settings",
+      {
+        method: "PUT",
+        headers: { "x-rpi-web": "1" },
+        body: JSON.stringify(patch),
+      },
+    ),
   refreshAuth: (provider: string) =>
     request<{ provider: string; refreshed: boolean }>("/auth/refresh", {
       method: "POST",

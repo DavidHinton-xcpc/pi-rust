@@ -10,7 +10,8 @@ pub const HELP: &str = "rpi-web [--config PATH] [--init]
        [--project PATH] [--rpi-bin PATH] [--bind IP] [--port N]
        [--add-project PATH]... [--projects-root PATH] [--assets PATH]
        [--session-dir PATH] [--registry PATH] [--session-timeout SECONDS]
-       [--auto-name | --no-auto-name] [--host-area [NAME]] [--version]
+       [--auto-name | --no-auto-name] [--naming-model PROVIDER/MODEL]
+       [--host-area [NAME]] [--version]
 
 Reads ~/.rpi/agent/web.json ($RPI_CODING_AGENT_DIR/web.json), then
 <startup-project>/.rpi/web.json. A legacy ~/.rpi/web.json is read first and
@@ -21,9 +22,10 @@ Paths in JSON are relative to the config file; a bare rpiBin uses PATH.
 --host-area joins the native default area, or NAME if specified (macOS).
 Use hostArea: true or hostArea: \"NAME\" in web.json. Use false for ordinary sessions.
 Set localHostSocket and sessionDir in web.json to use a local Host for every session.
---auto-name lets a model name each chat at its first prompt, a compaction, or a
-fork's first prompt; it is off by default because every name is one model call.
---no-auto-name states the default explicitly.";
+--auto-name and --no-auto-name state the naming preference for this run;
+naming is on by default.
+--naming-model PROVIDER/MODEL makes naming children use that model instead of
+the session model; without it, the session model is used.";
 
 pub const AGENT_DIR_ENV: &str = "RPI_CODING_AGENT_DIR";
 
@@ -93,6 +95,10 @@ struct FileConfig {
     #[serde(skip_serializing_if = "Option::is_none")]
     local_host_socket: Option<PathBuf>,
     auto_name: Option<bool>,
+    /// Optional `provider/model` for naming children; `null` follows the
+    /// session model.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    naming_model: Option<String>,
 }
 
 impl FileConfig {
@@ -155,6 +161,16 @@ impl FileConfig {
         }
         if let Some(auto_name) = self.auto_name {
             config.auto_name = auto_name;
+        }
+        if let Some(model) = self.naming_model {
+            let text = model.trim();
+            if text.is_empty() {
+                return Err("namingModel must not be empty".into());
+            }
+            if rpi_httpcore::config::split_provider_model(text).is_none() {
+                return Err("namingModel must be provider/model".into());
+            }
+            config.naming_model = Some(text.to_owned());
         }
         if let Some(hosts) = self.allowed_hosts {
             let hosts: Vec<_> = hosts.into_iter().map(|s| s.trim().to_string()).collect();
@@ -280,6 +296,7 @@ fn configure_with_agent(
                     "--session-dir",
                     "--registry",
                     "--session-timeout",
+                    "--naming-model",
                 ]
                 .contains(&arg.as_str())
                 {
@@ -313,6 +330,7 @@ fn configure_with_agent(
                             "--session-timeout requires a non-negative number of seconds"
                         })?)
                     }
+                    "--naming-model" => cli.naming_model = Some(value),
                     _ => unreachable!(),
                 }
             }
@@ -354,8 +372,10 @@ fn configure_with_agent(
             }),
             session_timeout_seconds: (config.session_timeout_seconds != Some(30 * 60))
                 .then_some(config.session_timeout_seconds.unwrap_or_default()),
-            // Off is the default, so only an explicit opt-in needs recording.
-            auto_name: config.auto_name.then_some(true),
+            // Naming is on by default, so only a non-default choice is
+            // recorded here.
+            auto_name: (config.auto_name != true).then_some(config.auto_name),
+            naming_model: config.naming_model.clone(),
         };
         std::fs::create_dir_all(file.parent().ok_or("config requires a parent directory")?)
             .map_err(|e| format!("{}: {e}", file.display()))?;
@@ -506,16 +526,29 @@ mod tests {
     }
 
     #[test]
-    fn smart_names_are_off_by_default_and_opt_in_from_json_or_the_flag() {
+    fn smart_names_are_on_by_default_and_still_opt_out_from_json_or_the_flag() {
         let f = Fixture::new();
-        // Naming spends a model call, so the service must not do it by default.
+        // Naming is on by default: the Settings panel reports and retunes it
+        // live, and each name is one bounded model call.
+        assert!(f.run(&[]).auto_name);
+        assert_eq!(f.run(&[]).naming_model, None);
+        f.write("work/.rpi/web.json", r#"{"autoName":false}"#);
         assert!(!f.run(&[]).auto_name);
+        // The flag wins over JSON in both directions.
         f.write("work/.rpi/web.json", r#"{"autoName":true}"#);
         assert!(f.run(&[]).auto_name);
-        // The flag wins over JSON in both directions.
         assert!(!f.run(&["--no-auto-name"]).auto_name);
         f.write("work/.rpi/web.json", r#"{"autoName":false}"#);
         assert!(f.run(&["--auto-name"]).auto_name);
+        // The naming model parses from JSON; `null` follows the session.
+        f.write("work/.rpi/web.json", r#"{"namingModel":"openai/gpt-5"}"#);
+        assert_eq!(f.run(&[]).naming_model.as_deref(), Some("openai/gpt-5"));
+        f.write("work/.rpi/web.json", r#"{"namingModel":null}"#);
+        assert_eq!(f.run(&[]).naming_model, None);
+        // A malformed naming model is rejected at parse time.
+        f.write("work/.rpi/web.json", r#"{"namingModel":"torn"}"#);
+        let error = f.launch(&[]).unwrap_err();
+        assert!(error.contains("namingModel"), "unexpected error: {error}");
     }
 
     #[test]

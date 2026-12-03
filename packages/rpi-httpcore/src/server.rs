@@ -36,9 +36,6 @@ struct AppState {
     /// Mirrors the configured idle timeout so clients can keep a session alive
     /// instead of discovering the retirement through a 404.
     session_idle_timeout_seconds: Option<u64>,
-    /// Whether the service asks a model for session names. Reported so a page
-    /// can explain the behaviour without guessing from the build number.
-    auto_name: bool,
 }
 pub struct Listening {
     pub address: SocketAddr,
@@ -129,6 +126,10 @@ async fn serve_with_native(
         session_dir: config.session_dir.clone(),
         registry: config.registry.clone(),
         auto_names: config.auto_name,
+        naming_model: config
+            .naming_model
+            .as_deref()
+            .and_then(crate::config::split_provider_model),
         ..BackendConfig::default()
     };
     let prepare_backend = async {
@@ -164,7 +165,6 @@ async fn serve_with_native(
         service_name: config.service_name,
         service_version: config.service_version,
         session_idle_timeout_seconds: config.session_timeout_seconds.filter(|s| *s > 0),
-        auto_name: config.auto_name,
     };
     let router = routes(state.clone())
         .merge(frontend)
@@ -289,7 +289,6 @@ fn app_state(
         service_name: config.service_name,
         service_version: config.service_version,
         session_idle_timeout_seconds: config.session_timeout_seconds.filter(|s| *s > 0),
-        auto_name: config.auto_name,
     }
 }
 

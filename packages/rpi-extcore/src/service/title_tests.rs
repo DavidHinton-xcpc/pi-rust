@@ -913,3 +913,67 @@ async fn a_live_session_does_not_rename_again_after_many_other_compactions() {
     other.cleanup().await;
     assert!(repeated.is_none(), "a compaction already used to name a still-live session was admitted again");
 }
+
+#[tokio::test]
+async fn a_runtime_naming_model_override_reaches_the_naming_child() {
+    let fixture = Fixture::new(Some("Generated title"), true, json!({"messages":[]})).await;
+    // The Settings panel's model choice is applied live, without a restart.
+    fixture
+        .service
+        .set_naming_settings(true, Some(("anthropic".into(), "claude-sonnet".into())))
+        .await
+        .unwrap();
+    fixture
+        .service
+        .spawn_title_name(SESSION, &fixture.host, super::Anchor::FirstPrompt, "Fix the parser")
+        .await;
+    fixture.titles.wait_for_requests(1).await;
+    let request = fixture.titles.requests().pop().unwrap();
+    fixture.service.drain_title_tasks().await;
+    fixture.cleanup().await;
+
+    // The override wins over the session's own binding.
+    assert_eq!(request.provider.as_deref(), Some("anthropic"));
+    assert_eq!(request.model.as_deref(), Some("claude-sonnet"));
+}
+
+#[tokio::test]
+async fn runtime_disable_drops_new_naming_jobs_but_keeps_the_placeholder() {
+    let fixture = Fixture::new(None, true, json!({"messages":[]})).await;
+    fixture
+        .service
+        .set_naming_settings(false, None)
+        .await
+        .unwrap();
+    let (enabled, model) = fixture.service.naming_settings().await;
+    fixture
+        .service
+        .spawn_title_name(SESSION, &fixture.host, super::Anchor::FirstPrompt, "Fix the parser")
+        .await;
+    fixture.service.drain_title_tasks().await;
+
+    assert!(!enabled);
+    assert_eq!(model, None);
+    // No generator call happens: naming never blocks a prompt, and the
+    // session simply stays unnamed until naming is turned back on.
+    let requests = fixture.titles.requests().len();
+    let title = fixture.title().await;
+    fixture.cleanup().await;
+
+    assert_eq!(requests, 0);
+    assert_eq!(title.0, None, "naming off leaves the session unnamed");
+}
+
+#[tokio::test]
+async fn the_setter_future_is_send() {
+    // An axum handler future must be Send; if the setter's future is not, the
+    // settings endpoint cannot exist. This test pins that requirement.
+    let fixture = Fixture::new(None, true, json!({"messages":[]})).await;
+    let service = fixture.service.clone();
+    let handle = tokio::spawn(async move {
+        service.set_naming_settings(false, None).await.unwrap();
+        service.set_naming_settings(true, Some(("anthropic".into(), "claude-sonnet".into()))).await.unwrap();
+    });
+    handle.await.unwrap();
+    fixture.cleanup().await;
+}
