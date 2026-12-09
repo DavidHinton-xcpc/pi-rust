@@ -1932,7 +1932,89 @@ pub struct PluginApi {
             user_data: *mut c_void,
         ) -> i32,
     >,
+
+    /// Register a TUI backend. Appended last so every earlier field keeps its
+    /// offset — a plugin compiled against a shorter [`PluginApi`] stays valid
+    /// without an ABI version bump.
+    ///
+    /// The plugin exports `tui_start` / `tui_destroy` functions; the host stores
+    /// the fn pointers + user_data during registration and calls them when the
+    /// user selects this backend (`--tui-backend extension:<name>`).
+    ///
+    /// Nullable: a host that predates this slot leaves it `None`; a plugin that
+    /// needs a TUI backend should skip TUI registration and fall back to the
+    /// native path.
+    pub register_tui_backend: Option<RegisterTuiBackendFn>,
 }
+
+/// Registrar signature for a TUI backend. The plugin passes its
+/// `tui_start` and `tui_destroy` fn pointers; the host stores them for later
+/// invocation.
+pub type RegisterTuiBackendFn = extern "C" fn(
+    start_fn: TuiStartFn,
+    destroy_fn: TuiDestroyFn,
+    user_data: *mut c_void,
+) -> i32;
+
+/// Plugin-exported: start a TUI session.
+///
+/// `callbacks` is a host-provided vtable of functions the plugin calls to
+/// interact with the agent (send prompt, abort, get state, etc.). `user_data`
+/// is the host's opaque session pointer. `out_handle` receives a plugin-
+/// allocated handle that `tui_destroy` later consumes.
+///
+/// The function runs on a blocking thread (the host spawns it via
+/// `spawn_blocking`). It must NOT return until the TUI session ends (the user
+/// quits). Returns 0 on clean exit, non-zero on failure.
+pub type TuiStartFn = extern "C" fn(
+    callbacks: *const HostTuiCallbacks,
+    user_data: *mut c_void,
+    out_handle: *mut *mut c_void,
+) -> i32;
+
+/// Plugin-exported: destroy a TUI session handle. Called exactly once by the
+/// host after `tui_start` returns. The handle was allocated by `tui_start`.
+pub type TuiDestroyFn = extern "C" fn(handle: *mut c_void) -> i32;
+
+/// Host-side callback vtable passed to the plugin's `tui_start`.
+///
+/// Every function is `extern "C"`, `catch_unwind`-wrapped by the host, and
+/// `Send + Sync`. The plugin calls these from its blocking thread to interact
+/// with the agent harness.
+///
+/// All string args are `StbStringRef` (borrowed for the call); all string
+/// outputs are `StbString` (plugin-owned, freed via the host's `free_string`).
+#[repr(C)]
+pub struct HostTuiCallbacks {
+    /// Free a string the host allocated (mirrors `PluginApi::free_string`).
+    pub free_string: FreeStringFn,
+    /// Send a user prompt to the agent lane. `text` is the prompt text.
+    /// Returns 0 on success, non-zero on error.
+    pub send_prompt: Option<extern "C" fn(text: StbStringRef, user_data: *mut c_void) -> i32>,
+    /// Abort the in-flight run (steer/cancel).
+    /// Returns 0 on success.
+    pub abort: Option<extern "C" fn(user_data: *mut c_void) -> i32>,
+    /// Set the active model by id.
+    /// Returns 0 on success, non-zero on error.
+    pub set_model: Option<extern "C" fn(model_id: StbStringRef, user_data: *mut c_void) -> i32>,
+    /// Set the thinking level (`off`..`max`).
+    /// Returns 0 on success, non-zero on error.
+    pub set_thinking: Option<extern "C" fn(level: StbStringRef, user_data: *mut c_void) -> i32>,
+    /// Get a JSON state snapshot: `{"model":"id","thinking":"off",
+    /// "activeTools":[...],"streaming":bool,"ready":bool}`.
+    /// `out` is plugin-owned; freed via `free_string`.
+    pub get_state: Option<extern "C" fn(out: *mut StbString, user_data: *mut c_void) -> i32>,
+    /// Get the model catalog as JSON: `[{"id":"...","provider":"...",
+    /// "contextWindow":N},...]`.
+    pub get_model_catalog:
+        Option<extern "C" fn(out: *mut StbString, user_data: *mut c_void) -> i32>,
+    /// Get the session history as JSON: `[{"role":"user|assistant","text":"..."},...]`.
+    pub get_history: Option<extern "C" fn(out: *mut StbString, user_data: *mut c_void) -> i32>,
+    /// Get the current cwd.
+    pub get_cwd: Option<extern "C" fn(out: *mut StbString, user_data: *mut c_void) -> i32>,
+}
+unsafe impl Send for HostTuiCallbacks {}
+unsafe impl Sync for HostTuiCallbacks {}
 unsafe impl Send for PluginApi {}
 unsafe impl Sync for PluginApi {}
 
@@ -1983,6 +2065,27 @@ pub fn register_tool_result(api: &PluginApi, handler: ToolResultFn, user_data: *
     }
     match api.register_tool_result {
         Some(register) => register(handler, callbacks::free_string, user_data),
+        None => -1,
+    }
+}
+
+/// Register a TUI backend (see [`TuiStartFn`] / [`TuiDestroyFn`]).
+///
+/// Returns the host's registration status, or `-1` when the host predates the
+/// slot (its `struct_size` does not reach it) or leaves it `None`.
+pub fn register_tui_backend(
+    api: &PluginApi,
+    start_fn: TuiStartFn,
+    destroy_fn: TuiDestroyFn,
+    user_data: *mut c_void,
+) -> i32 {
+    let end =
+        core::mem::offset_of!(PluginApi, register_tui_backend) + core::mem::size_of::<usize>();
+    if (api.struct_size as usize) < end {
+        return -1;
+    }
+    match api.register_tui_backend {
+        Some(register) => register(start_fn, destroy_fn, user_data),
         None => -1,
     }
 }

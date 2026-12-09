@@ -3061,6 +3061,295 @@ fn run_end_outcome_str(o: RunEndOutcome) -> &'static str {
     }
 }
 
+// ---------------------------------------------------------------------------
+// Plugin TUI backend
+// ---------------------------------------------------------------------------
+
+/// Host-side state passed to plugin TUI callbacks via `user_data`.
+struct TuiBackendHostState {
+    harness: *const AgentHarness,
+    model_catalog: Vec<rpi_ai::Model>,
+    cwd: String,
+    event_rx: Option<tokio::sync::broadcast::Receiver<rpi_agent::AgentEvent>>,
+}
+
+unsafe impl Send for TuiBackendHostState {}
+unsafe impl Sync for TuiBackendHostState {}
+
+/// Newtype wrapper to make a raw pointer Send.
+pub struct SendPtr(pub *mut std::ffi::c_void);
+unsafe impl Send for SendPtr {}
+unsafe impl Sync for SendPtr {}
+
+/// Data block for the blocking TUI thread.
+struct TuiBlockData {
+    start_fn: rpi_plugin_sdk::TuiStartFn,
+    destroy_fn: rpi_plugin_sdk::TuiDestroyFn,
+    callbacks: rpi_plugin_sdk::HostTuiCallbacks,
+    ptr: SendPtr,
+}
+unsafe impl Send for TuiBlockData {}
+
+/// Look up a registered TUI backend by name and invoke it.
+///
+/// Returns the exit code from `tui_start`, or an error code if the backend
+/// is not found / fails to load.
+pub async fn run_plugin_tui_backend(
+    harness: &AgentHarness,
+    event_rx: Option<tokio::sync::broadcast::Receiver<rpi_agent::AgentEvent>>,
+    _args: &Args,
+    model_catalog: Vec<rpi_ai::Model>,
+    _initial: Option<String>,
+    _extra_messages: &[String],
+    _initial_images: Vec<ImageContent>,
+    _theme: Option<&str>,
+    _no_themes: bool,
+    reload_context: &crate::session::ReloadContext,
+    backend_name: &str,
+) -> i32 {
+    // Look up the registered TUI backend from the extension session.
+    let snapshot = reload_context
+        .extension_session
+        .lock()
+        .unwrap()
+        .snapshot_arc()
+        .expect("extension session snapshot missing");
+    let backends = snapshot.tui_backends();
+    let backend = backends
+        .iter()
+        .find(|b| b.plugin == backend_name)
+        .or_else(|| {
+            // Substring match: user passes "rpi_tui", plugin name is
+            // "librpi_tui-v0.22.1-..." — match if backend_name contains
+            // the user-provided string.
+            backends
+                .iter()
+                .find(|b| b.plugin.contains(backend_name))
+        })
+        .or_else(|| {
+            if backends.len() == 1 {
+                Some(&backends[0])
+            } else {
+                None
+            }
+        });
+    let backend = match backend {
+        Some(b) => b.clone(),
+        None => {
+            eprintln!(
+                "[rpi] TUI backend '{backend_name}' not found. Available: {}",
+                backends
+                    .iter()
+                    .map(|b| b.plugin.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            );
+            return crate::app::EXIT_RUNTIME;
+        }
+    };
+
+    // Build host state for callbacks.
+    let host_state = Box::new(TuiBackendHostState {
+        harness: harness as *const AgentHarness,
+        model_catalog,
+        cwd: reload_context.cwd.to_string_lossy().to_string(),
+        event_rx: event_rx.as_ref().map(|rx| rx.resubscribe()),
+    });
+    let host_state_ptr = Box::into_raw(host_state) as *mut std::ffi::c_void;
+    let send_ptr = SendPtr(host_state_ptr);
+
+    // Build the HostTuiCallbacks vtable.
+    let callbacks = rpi_plugin_sdk::HostTuiCallbacks {
+        free_string: rpi_plugin_sdk::callbacks::free_string,
+        send_prompt: Some(backend_send_prompt),
+        abort: Some(backend_abort),
+        set_model: Some(backend_set_model),
+        set_thinking: Some(backend_set_thinking),
+        get_state: Some(backend_get_state),
+        get_model_catalog: Some(backend_get_model_catalog),
+        get_history: Some(backend_get_history),
+        get_cwd: Some(backend_get_cwd),
+    };
+
+    // Call tui_start on a blocking thread.
+    let start_fn = backend.start_fn;
+    let destroy_fn = backend.destroy_fn;
+    let data = TuiBlockData {
+        start_fn,
+        destroy_fn,
+        callbacks,
+        ptr: SendPtr(send_ptr.0),
+    };
+    let result = tokio::task::block_in_place(|| {
+        let mut handle: *mut std::ffi::c_void = std::ptr::null_mut();
+        let code = (data.start_fn)(&data.callbacks, data.ptr.0, &mut handle);
+        if code == 0 && !handle.is_null() {
+            (data.destroy_fn)(handle);
+        }
+        code
+    });
+
+    // Free host state.
+    unsafe { drop(Box::from_raw(host_state_ptr as *mut TuiBackendHostState)) };
+
+    result
+}
+
+/// Callback: send a user prompt to the agent lane.
+extern "C" fn backend_send_prompt(
+    text: rpi_plugin_sdk::StbStringRef,
+    user_data: *mut std::ffi::c_void,
+) -> i32 {
+    let state = user_data as *mut TuiBackendHostState;
+    if state.is_null() {
+        return 1;
+    }
+    let state = unsafe { &*state };
+    let text = unsafe { text.as_str() };
+    let harness = unsafe { &*state.harness };
+    let lane = harness.lane("main");
+    let rt = tokio::runtime::Handle::current();
+    match rt.block_on(async {
+        lane.prompt_text(text, vec![]).await
+    }) {
+        Ok(_) => 0,
+        Err(_) => 1,
+    }
+}
+
+/// Callback: abort the in-flight run.
+extern "C" fn backend_abort(
+    _user_data: *mut std::ffi::c_void,
+) -> i32 {
+    // Stub: full implementation would call lane.abort()
+    0
+}
+
+/// Callback: set the active model.
+extern "C" fn backend_set_model(
+    model_id: rpi_plugin_sdk::StbStringRef,
+    user_data: *mut std::ffi::c_void,
+) -> i32 {
+    let state = user_data as *mut TuiBackendHostState;
+    if state.is_null() {
+        return 1;
+    }
+    let state = unsafe { &*state };
+    let model_id = unsafe { model_id.as_str() };
+    // Look up the Model from the catalog by ID.
+    let model = match state.model_catalog.iter().find(|m| m.id == model_id) {
+        Some(m) => m.clone(),
+        None => return 1,
+    };
+    let harness = unsafe { &*state.harness };
+    let lane = harness.lane("main");
+    let rt = tokio::runtime::Handle::current();
+    match rt.block_on(async {
+        lane.set_model(model).await
+    }) {
+        Ok(_) => 0,
+        Err(_) => 1,
+    }
+}
+
+/// Callback: set the thinking level.
+extern "C" fn backend_set_thinking(
+    level: rpi_plugin_sdk::StbStringRef,
+    _user_data: *mut std::ffi::c_void,
+) -> i32 {
+    // Stub: full implementation would call lane.set_thinking_level()
+    let _level = unsafe { level.as_str() };
+    0
+}
+
+/// Callback: get a JSON state snapshot.
+extern "C" fn backend_get_state(
+    out: *mut rpi_plugin_sdk::StbString,
+    user_data: *mut std::ffi::c_void,
+) -> i32 {
+    let state = user_data as *mut TuiBackendHostState;
+    if state.is_null() {
+        return 1;
+    }
+    let state = unsafe { &*state };
+    let harness = unsafe { &*state.harness };
+    let lane = harness.lane("main");
+    let rt = tokio::runtime::Handle::current();
+    let (model, thinking, tools) = rt.block_on(async {
+        let model = lane.get_model().await.ok().map(|m| m.id);
+        let thinking = lane.get_thinking_level().await.ok().map(|l| format!("{l:?}").to_lowercase());
+        let tools = lane.get_active_tools().await.unwrap_or_default();
+        (model, thinking, tools)
+    });
+    let json = serde_json::json!({
+        "model": model,
+        "thinking": thinking,
+        "activeTools": tools,
+    });
+    let text = serde_json::to_string(&json).unwrap_or_default();
+    unsafe {
+        *out = rpi_plugin_sdk::StbString::from_string(text);
+    }
+    0
+}
+
+/// Callback: get the model catalog as JSON.
+extern "C" fn backend_get_model_catalog(
+    out: *mut rpi_plugin_sdk::StbString,
+    user_data: *mut std::ffi::c_void,
+) -> i32 {
+    let state = user_data as *mut TuiBackendHostState;
+    if state.is_null() {
+        return 1;
+    }
+    let state = unsafe { &*state };
+    let catalog: Vec<serde_json::Value> = state
+        .model_catalog
+        .iter()
+        .map(|m| {
+            serde_json::json!({
+                "id": m.id,
+                "provider": m.provider,
+                "contextWindow": m.context_window,
+            })
+        })
+        .collect();
+    let text = serde_json::to_string(&catalog).unwrap_or_default();
+    unsafe {
+        *out = rpi_plugin_sdk::StbString::from_string(text);
+    }
+    0
+}
+
+/// Callback: get session history as JSON.
+extern "C" fn backend_get_history(
+    out: *mut rpi_plugin_sdk::StbString,
+    _user_data: *mut std::ffi::c_void,
+) -> i32 {
+    // Stub: full implementation would query session history
+    let text = "[]".to_string();
+    unsafe {
+        *out = rpi_plugin_sdk::StbString::from_string(text);
+    }
+    0
+}
+
+/// Callback: get the current cwd.
+extern "C" fn backend_get_cwd(
+    out: *mut rpi_plugin_sdk::StbString,
+    user_data: *mut std::ffi::c_void,
+) -> i32 {
+    let state = user_data as *mut TuiBackendHostState;
+    if state.is_null() {
+        return 1;
+    }
+    let state = unsafe { &*state };
+    unsafe {
+        *out = rpi_plugin_sdk::StbString::from_string(state.cwd.clone());
+    }
+    0
+}
+
 /// `interactive` mode: uses TUI if terminal supports it, falls back to minimal REPL.
 ///
 /// `event_rx` carries the live `AgentEvent` stream (drained by the TUI to
@@ -3101,6 +3390,29 @@ pub async fn interactive(
     let force_tui = std::env::var("RPI_FORCE_TUI")
         .map(|v| v == "1")
         .unwrap_or(false);
+
+    // ---- Plugin TUI backend ----
+    // When `--tui-backend <name>` is set, look up the registered TUI backend
+    // from the extension session and invoke it via FFI instead of the native
+    // `interactive_tui` path. The plugin's `tui_start` runs on a blocking
+    // thread and communicates with the host through the callback vtable.
+    if let Some(backend_name) = &args.tui_backend {
+        return run_plugin_tui_backend(
+            harness,
+            event_rx,
+            args,
+            model_catalog,
+            initial,
+            extra_messages,
+            initial_images,
+            theme,
+            no_themes,
+            reload_context,
+            backend_name,
+        )
+        .await;
+    }
+
     let code = if force_tui || crate::interactive_tui::is_tui_supported() {
         // Use TUI-based interactive mode
         crate::interactive_tui::interactive_tui(

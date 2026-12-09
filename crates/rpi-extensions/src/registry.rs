@@ -331,6 +331,23 @@ pub enum RegisteredRendererKind {
 unsafe impl Send for RegisteredRenderer {}
 unsafe impl Sync for RegisteredRenderer {}
 
+/// A registered TUI backend. The host stores the plugin's `tui_start` /
+/// `tui_destroy` fn pointers + user_data; when the user selects
+/// `--tui-backend extension:<name>`, the host calls `tui_start` on the matching
+/// entry.
+#[derive(Clone)]
+pub struct RegisteredTuiBackend {
+    /// The owning extension's display name (for diagnostics).
+    pub plugin: String,
+    pub start_fn: rpi_plugin_sdk::TuiStartFn,
+    pub destroy_fn: rpi_plugin_sdk::TuiDestroyFn,
+    pub user_data: *mut std::ffi::c_void,
+}
+// SAFETY: fn pointers are `Copy` + thread-safe; user_data is an opaque host
+// handle the plugin warrants is safe to call from any host thread.
+unsafe impl Send for RegisteredTuiBackend {}
+unsafe impl Sync for RegisteredTuiBackend {}
+
 /// One flat registration record, for iteration/diagnostics. Built on demand
 /// from the typed vecs in [`RegistrySnapshot`].
 #[derive(Clone)]
@@ -422,6 +439,11 @@ pub struct ExtensionRegistry {
     /// Registered renderers (B5c), split by kind at registration. First-wins on
     /// `(kind, name)`. The host records these now; TUI consumption is B5e.
     renderers: Vec<RegisteredRenderer>,
+    /// Registered TUI backends. The host stores the plugin's `tui_start` /
+    /// `tui_destroy` fn pointers + user_data; when the user selects
+    /// `--tui-backend extension:<name>`, the host calls `tui_start` on the
+    /// matching entry.
+    tui_backends: Vec<RegisteredTuiBackend>,
     /// P2: the registering plugin's declared dispatch priority. Stamped onto
     /// every handler it registers; a later `declare` also retro-updates them.
     priority: i32,
@@ -463,6 +485,7 @@ impl ExtensionRegistry {
             provider_manifests: std::collections::BTreeMap::new(),
             oauth_providers: Vec::new(),
             renderers: Vec::new(),
+            tui_backends: Vec::new(),
             priority: DEFAULT_PRIORITY,
             platforms: Vec::new(),
             owns_stdio: false,
@@ -803,6 +826,27 @@ impl ExtensionRegistry {
         false
     }
 
+    /// Register a TUI backend. First-wins on plugin name. Returns `true` if a
+    /// prior backend from the same plugin was kept.
+    pub fn register_tui_backend(
+        &mut self,
+        plugin: String,
+        start_fn: rpi_plugin_sdk::TuiStartFn,
+        destroy_fn: rpi_plugin_sdk::TuiDestroyFn,
+        user_data: *mut std::ffi::c_void,
+    ) -> bool {
+        if self.tui_backends.iter().any(|b| b.plugin == plugin) {
+            return true;
+        }
+        self.tui_backends.push(RegisteredTuiBackend {
+            plugin,
+            start_fn,
+            destroy_fn,
+            user_data,
+        });
+        false
+    }
+
     /// Build a snapshot the host session keeps. The registry's `active` flag is
     /// shared (Arc) so a later `invalidate` on the registry also invalidates the
     /// snapshot — important for cross-session staleness.
@@ -828,6 +872,7 @@ impl ExtensionRegistry {
             provider_manifests: self.provider_manifests.clone(),
             oauth_providers: self.oauth_providers.clone(),
             renderers: self.renderers.clone(),
+            tui_backends: self.tui_backends.clone(),
             owns_stdio: self.owns_stdio,
             active: Arc::clone(&self.active),
         }
@@ -954,6 +999,12 @@ impl ExtensionRegistry {
             }
             self.renderers.push(r);
         }
+        for b in other.tui_backends.drain(..) {
+            if self.tui_backends.iter().any(|x| x.plugin == b.plugin) {
+                continue;
+            }
+            self.tui_backends.push(b);
+        }
         // stdio ownership is a claim: any claiming plugin makes the merged
         // session own stdio. The live bridge has already checked the exclusive
         // owner; this flag projects that claim into the immutable snapshot.
@@ -985,6 +1036,7 @@ pub struct RegistrySnapshot {
     provider_manifests: std::collections::BTreeMap<String, ProviderManifest>,
     oauth_providers: Vec<RegisteredOAuthProvider>,
     renderers: Vec<RegisteredRenderer>,
+    tui_backends: Vec<RegisteredTuiBackend>,
     /// A plugin's `{"ownsStdio":true}` claim (merged OR across plugins). The
     /// host reads this after `load_session` to defer `read_piped_stdin` and run
     /// the headless `Rpc` lifecycle. See [`ExtensionRegistry::declared_owns_stdio`].
@@ -1080,6 +1132,11 @@ impl RegistrySnapshot {
     /// kinds.
     pub fn renderers(&self) -> &[RegisteredRenderer] {
         &self.renderers
+    }
+
+    /// Registered TUI backends, in registration order.
+    pub fn tui_backends(&self) -> &[RegisteredTuiBackend] {
+        &self.tui_backends
     }
 
     /// OAuth providers registered by extensions, in registration order.

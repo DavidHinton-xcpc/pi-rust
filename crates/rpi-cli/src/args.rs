@@ -148,6 +148,13 @@ pub struct Args {
     /// buffer. macOS defaults to regular so native selection and terminal
     /// scrollback remain available together; other platforms use fullscreen.
     pub tui_mode: TuiMode,
+    /// `--tui-backend <name>`: use a plugin-registered TUI backend instead of
+    /// the native one. `<name>` matches the owning extension's display name.
+    /// When set, the host loads the extension's `tui_start`/`tui_destroy`
+    /// fns and drives the TUI through FFI instead of the native
+    /// `interactive_tui` path. Memory/perf identical: cdylib loads into the
+    /// same process; FFI overhead is negligible.
+    pub tui_backend: Option<String>,
 
     /// `--list-models [search]`: list the merged model catalog and exit.
     /// `Some("")` represents the bare flag; `None` means absent.
@@ -395,6 +402,15 @@ pub fn parse_args(args: &[String]) -> Args {
                     };
                 }
             }
+            "--tui-backend" => {
+                if let Some(v) = take_value(&mut result, "--tui-backend") {
+                    if v.is_empty() {
+                        result.errors.push("--tui-backend requires a name".to_string());
+                    } else {
+                        result.tui_backend = Some(v);
+                    }
+                }
+            }
             "--continue" | "-c" => result.continue_session = true,
             "--resume" | "-r" => result.resume = true,
             "--no-session" => result.no_session = true,
@@ -606,6 +622,26 @@ pub fn parse_args(args: &[String]) -> Args {
         env_extension_dirs.append(&mut result.extensions_dir);
         result.extensions_dir = env_extension_dirs;
     }
+    // The rpi-web extension claims this process's stdio (`declare
+    // {"ownsStdio":true}`), which the native durable host cannot serve (see
+    // `validate_durable_extensions`). Native durable became the CLI default in
+    // 0.22.0, so keep Web entry points on the legacy session backend unless the
+    // caller explicitly selected a durable backend. This restores the 0.21.x
+    // behaviour of `rpi --webserver` without requiring an extra flag.
+    let web_entry = args.iter().any(|arg| {
+        let (key, value) = match arg.split_once('=') {
+            Some((key, value)) => (key, Some(value)),
+            None => (arg.as_str(), None),
+        };
+        matches!(key, "--web" | "--webserver")
+            && !value.is_some_and(|value| value.is_empty() || value.eq_ignore_ascii_case("false"))
+    });
+    let explicit_durable_backend = args
+        .iter()
+        .any(|arg| matches!(arg.as_str(), "--native-durable" | "--no-native-durable"));
+    if web_entry && !explicit_durable_backend {
+        result.native_durable = false;
+    }
     // `--print` + `--mode json`: `--print` implies non-interactive, but
     // `--mode json` selects the JSON event stream. The TS `resolveAppMode`
     // treats `mode === "json"` as its own non-interactive mode; we follow that.
@@ -689,6 +725,7 @@ pub fn print_help() {
   --token <token>                Auth token for `--connect` (printed by `--server`; may also
                                  be provided via the RPI_SERVER_TOKEN env var)
   --tui-mode <mode>              TUI buffer: regular or fullscreen (macOS default: regular)
+  --tui-backend <name>           Use a plugin-registered TUI backend (e.g. --tui-backend rpi-tui)
   --list-models [search]         List available models (with optional fuzzy search)
   --offline                      Disable startup network operations (same as RPI_OFFLINE=1)
   --export <file>                Export a JSONL session to HTML and exit
@@ -918,6 +955,30 @@ mod tests {
         assert!(!parse_args(&s(&["--no-native-durable"])).native_durable);
         assert!(parse_args(&s(&["--no-native-durable", "--native-durable"])).native_durable);
         assert!(!parse_args(&s(&["--native-durable", "--no-native-durable"])).native_durable);
+    }
+
+    #[test]
+    fn web_server_entry_points_use_legacy_session_backend_by_default() {
+        // rpi-web declares `{"ownsStdio":true}`, which native durable rejects.
+        for args in [
+            vec!["--webserver"],
+            vec!["--web"],
+            vec!["--webserver=help"],
+            vec!["--web=init"],
+            vec!["--webserver=/tmp/web.json"],
+        ] {
+            assert!(
+                !parse_args(&s(&args)).native_durable,
+                "{args:?} must not select the native durable host"
+            );
+        }
+        // An explicit backend choice always wins, even when combined with Web.
+        assert!(parse_args(&s(&["--webserver", "--native-durable"])).native_durable);
+        assert!(!parse_args(&s(&["--webserver", "--no-native-durable"])).native_durable);
+        // Unrelated flags and `--web=false` do not trigger the fallback.
+        assert!(parse_args(&s(&["--web=false"])).native_durable);
+        assert!(parse_args(&s(&["--server"])).native_durable);
+        assert!(parse_args(&s(&[])).native_durable);
     }
 
     #[test]

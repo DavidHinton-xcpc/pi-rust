@@ -12,6 +12,7 @@ members = [
     "crates/rpi-tui",
     "crates/rpi-plugin-sdk",
     "crates/rpi-extensions",
+    "crates/rpi-tui-plugin",
     "examples/minimal",
     "examples/tools",
     "examples/tui",
@@ -84,6 +85,7 @@ rpi-harness = { path = "crates/rpi-harness", version = "0.22.1" }
 rpi-runtime = { path = "crates/rpi-runtime", version = "0.22.1" }
 
 rpi-tui = { path = "crates/rpi-tui", version = "0.22.1" }
+rpi-tui-plugin = { path = "crates/rpi-tui-plugin", version = "0.22.1" }
 
 rpi-plugin-sdk = { path = "crates/rpi-plugin-sdk", version = "0.22.1" }
 rpi-extensions = { path = "crates/rpi-extensions", version = "0.22.1" }

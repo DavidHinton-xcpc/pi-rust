@@ -95,7 +95,7 @@ pub use registry::{
     assert_active, current_platform, platform_allows, BeforeAgentStartHandler, ExtensionRegistry,
     ExtensionTool, ProviderManifest, RegisteredFlag, RegisteredHandler, RegisteredOAuthProvider,
     RegisteredProvider, RegisteredRenderer, RegisteredRendererKind, RegisteredShortcut,
-    RegistryEntry, RegistrySnapshot, ResourcesDiscoverHandler, ToolPromptMetadata,
+    RegisteredTuiBackend, RegistryEntry, RegistrySnapshot, ResourcesDiscoverHandler, ToolPromptMetadata,
     DEFAULT_PRIORITY,
 };
 pub use resources::{emit_resources_discover, DiscoveredResources};
@@ -334,6 +334,7 @@ impl HostApi {
                 trampoline_register_oauth_provider_cancellable,
             ),
             register_tool_result: Some(trampoline_register_tool_result),
+            register_tui_backend: Some(trampoline_register_tui_backend),
             runtime_action: runtime_action_fn,
             dispatch_event: Some(trampoline_dispatch_event),
             user_data: ud,
@@ -1008,6 +1009,26 @@ extern "C" fn trampoline_register_tool_result(
     }
     let ok = with_current_api(|api| {
         api.with_registry(|reg| reg.register_tool_result(handler, plugin_free_string, user_data))
+            .is_some()
+    });
+    if ok == Some(true) {
+        0
+    } else {
+        -1
+    }
+}
+
+extern "C" fn trampoline_register_tui_backend(
+    start_fn: rpi_plugin_sdk::TuiStartFn,
+    destroy_fn: rpi_plugin_sdk::TuiDestroyFn,
+    user_data: *mut c_void,
+) -> i32 {
+    if !current_api_present() {
+        return -1;
+    }
+    let name = with_current_api(|api| api.name.clone()).unwrap_or_default();
+    let ok = with_current_api(|api| {
+        api.with_registry(|reg| reg.register_tui_backend(name, start_fn, destroy_fn, user_data))
             .is_some()
     });
     if ok == Some(true) {
