@@ -359,6 +359,7 @@ impl HostApi {
             register_argument_suggester: Some(trampoline_register_argument_suggester),
             register_tui_backend: Some(trampoline_register_tui_backend),
             register_agent_event_sink: Some(trampoline_register_agent_event_sink),
+            register_web_extension: Some(trampoline_register_web_extension),
             runtime_action: runtime_action_fn,
             dispatch_event: Some(trampoline_dispatch_event),
             user_data: ud,
@@ -1115,6 +1116,31 @@ extern "C" fn trampoline_register_tui_backend(
     let ok = with_current_api(|api| {
         api.with_registry(|reg| reg.register_tui_backend(name, start_fn, destroy_fn, user_data))
             .is_some()
+    });
+    if ok == Some(true) {
+        0
+    } else {
+        -1
+    }
+}
+
+/// `register_web_extension` trampoline. Records a Web UI extension's manifest
+/// and JSON request handler for the `--webserver` host.
+extern "C" fn trampoline_register_web_extension(
+    manifest_json: StbStringRef,
+    handler: rpi_plugin_sdk::web_extension::WebExtensionRequestFn,
+    free_string: FreeStringFn,
+    user_data: *mut c_void,
+) -> i32 {
+    if !current_api_present() {
+        return -1;
+    }
+    let manifest = rpi_plugin_sdk::stb_text!(manifest_json);
+    let ok = with_current_api(|api| {
+        api.with_registry(|reg| {
+            reg.register_web_extension(manifest.clone(), handler, free_string, user_data as usize)
+        })
+        .is_some()
     });
     if ok == Some(true) {
         0

@@ -166,6 +166,16 @@ pub struct RegisteredAgentEventSink {
     pub user_data: *mut std::ffi::c_void,
 }
 
+/// A Web UI extension registered by a native plugin.
+#[derive(Clone)]
+pub struct RegisteredWebExtension {
+    pub name: String,
+    pub manifest_json: String,
+    pub handler: rpi_plugin_sdk::web_extension::WebExtensionRequestFn,
+    pub free_string: FreeStringFn,
+    pub user_data: usize,
+}
+
 /// A keyboard shortcut declared by a native extension (e.g. `"space"` for
 /// push-to-talk). The host records it so the TUI can route keys to it; the
 /// owning plugin receives the key via its `Input` event handler.
@@ -509,6 +519,8 @@ pub struct ExtensionRegistry {
     /// Sinks for live agent events, used by a plugin TUI backend that owns the
     /// screen while a run streams. Fan-out in registration order.
     agent_event_sinks: Vec<RegisteredAgentEventSink>,
+    /// Web UI extensions registered by plugins (manifest + JSON request handler).
+    web_extensions: Vec<RegisteredWebExtension>,
     /// Registered custom providers (B5c). The host wraps each in a
     /// [`PluggableProvider`](crate::PluggableProvider). First-registration-wins on
     /// `provider_id`.
@@ -561,6 +573,7 @@ impl ExtensionRegistry {
             argument_suggesters: Vec::new(),
             tui_backends: Vec::new(),
             agent_event_sinks: Vec::new(),
+            web_extensions: Vec::new(),
             providers: Vec::new(),
             provider_manifests: std::collections::BTreeMap::new(),
             oauth_providers: Vec::new(),
@@ -706,6 +719,43 @@ impl ExtensionRegistry {
     /// Agent-event sinks in registration order.
     pub fn agent_event_sinks(&self) -> &[RegisteredAgentEventSink] {
         &self.agent_event_sinks
+    }
+
+    /// Register a Web UI extension.
+    pub fn register_web_extension(
+        &mut self,
+        manifest_json: String,
+        handler: rpi_plugin_sdk::web_extension::WebExtensionRequestFn,
+        free_string: FreeStringFn,
+        user_data: usize,
+    ) -> Result<(), String> {
+        let value: serde_json::Value = serde_json::from_str(&manifest_json)
+            .map_err(|e| format!("invalid web extension manifest JSON: {e}"))?;
+        let name = value
+            .get("name")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("")
+            .trim()
+            .to_owned();
+        if name.is_empty() || name.len() > 64 {
+            return Err("invalid web extension name".into());
+        }
+        if self.web_extensions.iter().any(|e| e.name == name) {
+            return Err(format!("web extension `{name}` already registered"));
+        }
+        self.web_extensions.push(RegisteredWebExtension {
+            name,
+            manifest_json,
+            handler,
+            free_string,
+            user_data,
+        });
+        Ok(())
+    }
+
+    /// Web UI extensions in registration order.
+    pub fn web_extensions(&self) -> &[RegisteredWebExtension] {
+        &self.web_extensions
     }
 
     /// Register a CLI flag (first-wins by name). Returns `true` when an
@@ -1061,6 +1111,7 @@ impl ExtensionRegistry {
             argument_suggesters: self.argument_suggesters.clone(),
             tui_backends: self.tui_backends.clone(),
             agent_event_sinks: self.agent_event_sinks.clone(),
+            web_extensions: self.web_extensions.clone(),
             providers: self.providers.clone(),
             provider_manifests: self.provider_manifests.clone(),
             oauth_providers: self.oauth_providers.clone(),
@@ -1245,6 +1296,7 @@ pub struct RegistrySnapshot {
     argument_suggesters: Vec<ArgumentSuggester>,
     tui_backends: Vec<RegisteredTuiBackend>,
     agent_event_sinks: Vec<RegisteredAgentEventSink>,
+    web_extensions: Vec<RegisteredWebExtension>,
     providers: Vec<RegisteredProvider>,
     provider_manifests: std::collections::BTreeMap<String, ProviderManifest>,
     oauth_providers: Vec<RegisteredOAuthProvider>,
