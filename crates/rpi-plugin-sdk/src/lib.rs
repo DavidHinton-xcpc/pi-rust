@@ -82,7 +82,6 @@ pub mod provider;
 pub mod quickjs;
 #[cfg(feature = "stdio")]
 pub mod stdio;
-pub mod web_extension;
 
 // ---------------------------------------------------------------------------
 // StbString — owned UTF-8 crossing as ptr+len with an explicit free
@@ -2278,16 +2277,6 @@ pub struct PluginApi {
             user_data: *mut c_void,
         ) -> i32,
     >,
-    /// Register a rpi-web UI extension (manifest + JSON request handler).
-    /// Appended last so every earlier offset stays stable.
-    pub register_web_extension: Option<
-        extern "C" fn(
-            manifest_json: StbStringRef,
-            handler: web_extension::WebExtensionRequestFn,
-            free_string: FreeStringFn,
-            user_data: *mut c_void,
-        ) -> i32,
-    >,
 }
 unsafe impl Send for PluginApi {}
 unsafe impl Sync for PluginApi {}
@@ -2852,7 +2841,6 @@ mod tests {
             register_argument_suggester: None,
             register_tui_backend: None,
             register_agent_event_sink: None,
-            register_web_extension: None,
         };
         // All optional slots are null → plugin must degrade.
         assert!(api.register_tool.is_none());
@@ -3114,7 +3102,6 @@ mod tests {
             register_argument_suggester: None,
             register_tui_backend: None,
             register_agent_event_sink: None,
-            register_web_extension: None,
         }
     }
 
