@@ -74,7 +74,7 @@
 <body>
 <div class="page">
   <h1>rpi 生态入口内存横评 v2</h1>
-  <p class="lede">同一真实任务（shop_tdd） · 9 个入口 · 每入口 3 轮取中位数 · 并发 1/2/4 会话 · 插件变量对照 · 模型 teleai/Xing4.1-Preview（thinking=low） · 2026-12-25</p>
+  <p class="lede">同一真实任务（shop_tdd） · 9 个入口 · 每入口 3 轮取中位数 · 并发 1/2/4 会话 · 插件变量对照 · 模型 teleai/Xing4.1-Preview（thinking=low） · 2026-12-25（opencode 已按隔离复核更新）</p>
   <div class="tags">
     <span class="t1">rpi 内核四入口（web / RPC / CLI / TUI）</span>
     <span class="t2">WorkrPi 无头 + 桌面</span>
@@ -87,8 +87,8 @@
         <div class="kpi-val">40.5 MiB</div>
         <div class="kpi-sub">rpi TUI · 3 轮中位</div></div>
       <div class="kpi"><div class="kpi-label">最重任务峰值</div>
-        <div class="kpi-val">1292.5 MiB</div>
-        <div class="kpi-sub">opencode CLI · 3 轮中位</div></div>
+        <div class="kpi-val">629.6 MiB</div>
+        <div class="kpi-sub">OpenCode (Rune) · 3 轮中位</div></div>
       <div class="kpi"><div class="kpi-label">rpi-web 单会话边际（1→4 会话差分）</div>
         <div class="kpi-val">≈52.7 MiB</div>
         <div class="kpi-sub">并发 4 会话峰值 259.2 MiB</div></div>
@@ -96,6 +96,7 @@
         <div class="kpi-val">shop_tdd</div>
         <div class="kpi-sub">修 store.py+cart.py，5 个 pytest 全绿</div></div>
     </div>
+  <p style="font-size:12px;color:#6b7280;margin:0 0 14px">opencode 内存复核说明：<a href="opencode-memory-recheck.html" style="color:#2563eb">原 1.29 GB / 825 MiB 高估原因与严格隔离重测数据</a></p>
 
   <div class="card" style="margin-top:14px">
     <div class="task-box">
@@ -217,11 +218,11 @@
         <tr>
           <td><span class="dot" style="background:#0d9488"></span><b>opencode CLI</b><div class="sub">opencode-ai 1.19.6（Bun，run 模式）</div></td>
           <td class="num ok">✅ 3/3</td>
-          <td class="num">110.0 s<div class="rng">106.8–114.7 s</div></td>
+          <td class="num">21.9 s<div class="rng">13.3–22.7 s</div></td>
           <td class="num">—</td>
-          <td class="num strong">1292.5 MiB<div class="rng">1135.61–1346.03 MiB</div></td>
-          <td class="num">1204.3 MiB<div class="rng">1052.92–1257.75 MiB</div></td>
-          <td class="num">1372.4 MiB<div class="rng">1252.41–1460.56 MiB</div></td>
+          <td class="num strong">605.8 MiB<div class="rng">580.33–608 MiB</div></td>
+          <td class="num">509.2 MiB<div class="rng">495.09–511.36 MiB</div></td>
+          <td class="num">556.7 MiB<div class="rng">531.81–566.46 MiB</div></td>
           <td class="num">—</td>
           <td class="num">—</td>
           <td class="note">Bun 打包单文件；--variant low；单次 run</td>
@@ -229,11 +230,11 @@
         <tr>
           <td><span class="dot" style="background:#0d9488"></span><b>OpenCode (Rune)</b><div class="sub">OpenCode Rune dev-611 桌面（Rust/GPUI 引擎）</div></td>
           <td class="num ok">✅ 3/3</td>
-          <td class="num">19.6 s<div class="rng">14.6–29.7 s</div></td>
+          <td class="num">24.5 s<div class="rng">17.5–58.6 s</div></td>
           <td class="num">1201.3 ms</td>
-          <td class="num strong">824.5 MiB<div class="rng">820.33–828.2 MiB</div></td>
-          <td class="num">541.8 MiB<div class="rng">535.41–545.16 MiB</div></td>
-          <td class="num">1294.6 MiB<div class="rng">1279.89–1469.17 MiB</div></td>
+          <td class="num strong">629.6 MiB<div class="rng">620.73–657.66 MiB</div></td>
+          <td class="num">329.4 MiB<div class="rng">319.53–349.75 MiB</div></td>
+          <td class="num">930.0 MiB<div class="rng">837.42–1214.54 MiB</div></td>
           <td class="num">707.8 MiB</td>
           <td class="num">8</td>
           <td class="note">GUI + 随附 opencode-cli serve --service；v2 API 驱动会话</td>
@@ -324,65 +325,65 @@
         <div class="chart-line">
           <div class="chart-name"><span class="dot" style="background:#2563eb"></span>rpi web</div>
           <div class="chart-bars">
-            <div class="bar-row"><div class="bar-track"><div class="bar-fill" style="width:7.8%;background:#2563eb"></div></div><span class="bar-val">101.2 MiB</span></div>
+            <div class="bar-row"><div class="bar-track"><div class="bar-fill" style="width:16.1%;background:#2563eb"></div></div><span class="bar-val">101.2 MiB</span></div>
           </div>
           <div class="chart-meta">空载 33.8 · Anon 20.2 · cgroup 39.2</div>
         </div>
         <div class="chart-line">
           <div class="chart-name"><span class="dot" style="background:#2563eb"></span>rpi RPC</div>
           <div class="chart-bars">
-            <div class="bar-row"><div class="bar-track"><div class="bar-fill" style="width:5.7%;background:#2563eb"></div></div><span class="bar-val">73.0 MiB</span></div>
+            <div class="bar-row"><div class="bar-track"><div class="bar-fill" style="width:11.6%;background:#2563eb"></div></div><span class="bar-val">73.0 MiB</span></div>
           </div>
           <div class="chart-meta">空载 25.7 · Anon 24.9 · cgroup 27.1</div>
         </div>
         <div class="chart-line">
           <div class="chart-name"><span class="dot" style="background:#2563eb"></span>rpi CLI -p</div>
           <div class="chart-bars">
-            <div class="bar-row"><div class="bar-track"><div class="bar-fill" style="width:4.4%;background:#2563eb"></div></div><span class="bar-val">56.5 MiB</span></div>
+            <div class="bar-row"><div class="bar-track"><div class="bar-fill" style="width:9.0%;background:#2563eb"></div></div><span class="bar-val">56.5 MiB</span></div>
           </div>
           <div class="chart-meta">空载 — · Anon 14.7 · cgroup 26.7</div>
         </div>
         <div class="chart-line">
           <div class="chart-name"><span class="dot" style="background:#2563eb"></span>rpi TUI</div>
           <div class="chart-bars">
-            <div class="bar-row"><div class="bar-track"><div class="bar-fill" style="width:3.1%;background:#2563eb"></div></div><span class="bar-val">40.5 MiB</span></div>
+            <div class="bar-row"><div class="bar-track"><div class="bar-fill" style="width:6.4%;background:#2563eb"></div></div><span class="bar-val">40.5 MiB</span></div>
           </div>
           <div class="chart-meta">空载 30.0 · Anon 6.0 · cgroup 7.9</div>
         </div>
         <div class="chart-line">
           <div class="chart-name"><span class="dot" style="background:#7c3aed"></span>WorkrPi 无头</div>
           <div class="chart-bars">
-            <div class="bar-row"><div class="bar-track"><div class="bar-fill" style="width:7.7%;background:#7c3aed"></div></div><span class="bar-val">99.5 MiB</span></div>
+            <div class="bar-row"><div class="bar-track"><div class="bar-fill" style="width:15.8%;background:#7c3aed"></div></div><span class="bar-val">99.5 MiB</span></div>
           </div>
           <div class="chart-meta">空载 16.4 · Anon 30.2 · cgroup 33.0</div>
         </div>
         <div class="chart-line">
           <div class="chart-name"><span class="dot" style="background:#7c3aed"></span>WorkrPi 桌面</div>
           <div class="chart-bars">
-            <div class="bar-row"><div class="bar-track"><div class="bar-fill" style="width:32.0%;background:#7c3aed"></div></div><span class="bar-val">414.0 MiB</span></div>
+            <div class="bar-row"><div class="bar-track"><div class="bar-fill" style="width:65.8%;background:#7c3aed"></div></div><span class="bar-val">414.0 MiB</span></div>
           </div>
           <div class="chart-meta">空载 228.1 · Anon 121.1 · cgroup 174.0</div>
         </div>
         <div class="chart-line">
           <div class="chart-name"><span class="dot" style="background:#ea580c"></span>pi 1.11（竞品）</div>
           <div class="chart-bars">
-            <div class="bar-row"><div class="bar-track"><div class="bar-fill" style="width:10.6%;background:#ea580c"></div></div><span class="bar-val">137.0 MiB</span></div>
+            <div class="bar-row"><div class="bar-track"><div class="bar-fill" style="width:21.8%;background:#ea580c"></div></div><span class="bar-val">137.0 MiB</span></div>
           </div>
           <div class="chart-meta">空载 108.8 · Anon 69.6 · cgroup 94.6</div>
         </div>
         <div class="chart-line">
           <div class="chart-name"><span class="dot" style="background:#0d9488"></span>opencode CLI</div>
           <div class="chart-bars">
-            <div class="bar-row"><div class="bar-track"><div class="bar-fill" style="width:100.0%;background:#0d9488"></div></div><span class="bar-val">1292.5 MiB</span></div>
+            <div class="bar-row"><div class="bar-track"><div class="bar-fill" style="width:96.2%;background:#0d9488"></div></div><span class="bar-val">605.8 MiB</span></div>
           </div>
-          <div class="chart-meta">空载 — · Anon 1204.3 · cgroup 1372.4</div>
+          <div class="chart-meta">空载 — · Anon 509.2 · cgroup 556.7</div>
         </div>
         <div class="chart-line">
           <div class="chart-name"><span class="dot" style="background:#0d9488"></span>OpenCode (Rune)</div>
           <div class="chart-bars">
-            <div class="bar-row"><div class="bar-track"><div class="bar-fill" style="width:63.8%;background:#0d9488"></div></div><span class="bar-val">824.5 MiB</span></div>
+            <div class="bar-row"><div class="bar-track"><div class="bar-fill" style="width:100.0%;background:#0d9488"></div></div><span class="bar-val">629.6 MiB</span></div>
           </div>
-          <div class="chart-meta">空载 707.8 · Anon 541.8 · cgroup 1294.6</div>
+          <div class="chart-meta">空载 707.8 · Anon 329.4 · cgroup 930.0</div>
         </div>
     <p class="note" style="margin-top:10px">条长 = 峰值 RSS；下方小字为同轮的空载 RSS、峰值 Anon（真正私有匿名内存）与 cgroup 峰值（内核口径，含文件缓存）。cgroup 峰值在并发/桌面场景可能大于 RSS（文件页计入）；判断「真实堆内存」以 Anon 列为准。</p>
   </div>
@@ -416,7 +417,7 @@
         </tr>
         <tr>
           <td><span class="dot" style="background:#0d9488"></span><b>opencode CLI</b><div class="sub">opencode-ai 1.19.6（Bun，run 模式）</div></td>
-          <td class="num">1292.5 MiB</td><td class="num strong">1440.0 MiB<div class="rng">✅ cgroup 1366.1 · 138.4 s</div></td><td class="num strong">2042.4 MiB<div class="rng">✅ cgroup 1830.3 · 40.7 s</div></td>
+          <td class="num">605.8 MiB</td><td class="num strong">1440.0 MiB<div class="rng">✅ cgroup 1366.1 · 138.4 s</div></td><td class="num strong">2042.4 MiB<div class="rng">✅ cgroup 1830.3 · 40.7 s</div></td>
         </tr></tbody>
     </table>
     <p class="note" style="margin-top:8px">每格：峰值 RSS（粗体）＋ 验收状态 · cgroup 峰值 · 全部完成的总用时。桌面类（WorkrPi 桌面 / OpenCode Rune）为单窗口应用，未做多开并发。注：WorkRPi 无头并发 4 时 cgroup 458 MiB 中约 343 MiB 是 pytest 产生的文件页缓存，匿名内存 60.6 MiB 与 RSS 235 MiB 一致。</p>
@@ -472,7 +473,7 @@
         <div class="chart-line">
           <div class="chart-name"><span class="dot" style="background:#0d9488"></span>opencode CLI</div>
           <div class="chart-bars">
-            <div class="bar-row"><div class="bar-track"><div class="bar-fill" style="width:63.3%;background:#94a3b8"></div></div><span class="bar-val">1 会话 1292.5</span></div>
+            <div class="bar-row"><div class="bar-track"><div class="bar-fill" style="width:29.7%;background:#94a3b8"></div></div><span class="bar-val">1 会话 605.8</span></div>
             <div class="bar-row"><div class="bar-track"><div class="bar-fill" style="width:70.5%;background:#0d9488"></div></div><span class="bar-val">2 会话 1440.0</span></div>
             <div class="bar-row"><div class="bar-track"><div class="bar-fill" style="width:100.0%;background:#0d9488"></div></div><span class="bar-val">4 会话 2042.4</span></div>
           </div>
@@ -595,9 +596,9 @@
     <div class="card"><b>桌面 GUI 是重量级</b>
       <p>WorkrPi 桌面任务峰值 414 MiB RSS / 174 cgroup；但大量 RSS 是 Vulkan / X11 / 字体的文件映射，真正的匿名内存只有 64–121 MiB。</p></div>
     <div class="card"><b>竞品：pi 约 2× rpi；opencode 是另一个量级</b>
-      <p>pi 1.11（Node 22）：137 MiB RSS / 94.6 cgroup，约 rpi RPC 的 1.9×；opencode CLI（Bun）1.29 GB RSS / 1.37 GB cgroup，opencode Rune 桌面 825 MiB RSS / 1.29 GB cgroup — 一个数量级之上。</p></div>
+      <p>pi 1.11（Node 22）：137 MiB RSS / 94.6 cgroup，约 rpi RPC 的 1.9×；隔离复核后 opencode CLI（Bun）606 MiB RSS / 557 cgroup，OpenCode Rune 桌面 630 MiB RSS / 930 cgroup — 仍比 rpi 内核高一个量级，但没有原先估计的 1.3 GB 那么极端。</p></div>
     <div class="card"><b>并发：rpi 系列线性可控</b>
-      <p>rpi-web 4 会话 259 MiB（1 会话 101），rpi-rpc 4 进程 189 MiB，WorkrPi 无头 4 会话 235 MiB；pi 4 进程 502 MiB；opencode 4 进程 2.04 GB。</p></div>
+      <p>rpi-web 4 会话 259 MiB（1 会话 101），rpi-rpc 4 进程 189 MiB，WorkrPi 无头 4 会话 235 MiB；pi 4 进程 502 MiB；opencode 4 进程 2.04 GB（并发组为原环境数据，未做隔离复核）。</p></div>
     <div class="card"><b>插件会抬高内存，但量级不变</b>
       <p>加载 9 个插件后，rpi 各入口峰值 RSS 增加约 5–27 MiB（web 101→131，CLI 56→76，RPC 73→78）；WorkrPi 桌面临界（414→417）。插件变量单独列出，不混入主表。</p></div>
   </div>
@@ -606,7 +607,7 @@
     模型：teleai/Xing4.1-Preview，thinking=low，1M 上下文。任务：shop_tdd（修 shop/store.py + shop/cart.py，5 个 pytest 全绿，外部独立验证）。<br>
     测量：每入口独立 cgroup v2 叶子（内核 memory.peak）＋ 200ms 进程树采样（RSS / RssAnon / HWM / 线程 / FD）；Xvfb 显示服务器在 cgroup 外。<br>
     控制变量：无插件为默认（仅注入 teleai provider 配置）；插件对照单独一组（同一 9 个 ~/.rpi/agent/extensions/*.so）；每入口独立 agent 目录与项目副本。<br>
-    说明：opencode CLI 因 Bun 运行时与依赖下载/模型响应特性，3 轮用时较长（107–115 s），已如实记录；rpi TUI 3 轮中模型有 2 轮未 fork bash 子进程，故 RSS 波动已在范围中标注。<br>
+    说明：opencode CLI / Rune 主表数值来自严格最小化环境 3 轮复核（RSS 606 / 630 MiB）；原主表高值（1293 / 825 MiB）与详细排查见 <a href="opencode-memory-recheck.html" style="color:#2563eb">opencode 内存复核</a>；CLI 另有 1/9 轮长对话偶发峰值 1070 MiB。rpi TUI 3 轮中模型有 2 轮未 fork bash 子进程，故 RSS 波动已在范围中标注。<br>
     数据与脚本：/home/ubuntu/rpi-perf-eval/results/（c-*.json、part_c_summary.json）· scripts/part_c_*.py · scripts/aggregate_c.py。
   </div>
 </div>

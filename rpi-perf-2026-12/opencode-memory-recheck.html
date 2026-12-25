@@ -1,0 +1,99 @@
+<!DOCTYPE html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>opencode 内存复核 · 隔离重测</title>
+<style>
+:root{--bg:#f6f7fb;--card:#fff;--ink:#161b25;--sub:#6b7280;--line:#e5e7eb;--blue:#2563eb;--teal:#0d9488;--orange:#ea580c}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.6 system-ui,-apple-system,"Noto Sans CJK SC","PingFang SC",sans-serif}
+.wrap{max-width:1140px;margin:0 auto;padding:34px 24px 60px}
+h1{font-size:29px;margin:0 0 6px;letter-spacing:-.02em}
+h2{font-size:19px;margin:34px 0 12px;padding-left:10px;border-left:3px solid var(--blue)}
+.lead{color:var(--sub);margin:0 0 22px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:16px 20px;margin:12px 0}
+.kpis{display:grid;grid-template-columns:repeat(4,1fr);gap:12px;margin:18px 0 24px}
+.kpi{background:#fff;border:1px solid var(--line);border-radius:12px;padding:14px 16px}
+.kpi .t{font-size:12px;color:var(--sub)}.kpi .v{font-size:26px;font-weight:700;margin:2px 0}
+.kpi .s{font-size:12px;color:var(--sub)}
+table{width:100%;border-collapse:collapse;font-size:14px}
+th,td{padding:9px 10px;border-bottom:1px solid #eef0f4;text-align:left;vertical-align:top}
+th{font-size:12px;color:var(--sub);font-weight:600;background:#fafbfc}
+td.num,th.num{text-align:right;font-variant-numeric:tabular-nums}
+.strong{font-weight:700}.mini{font-size:12px;color:var(--sub);margin-top:4px}
+code{background:#f1f3f7;padding:1px 5px;border-radius:4px;font-size:12px}
+.tag{display:inline-block;padding:1px 7px;border-radius:99px;font-size:11px;font-weight:600}
+.tag.ok{background:#dcfce7;color:#166534}.tag.warn{background:#fef3c7;color:#92400e}
+.note{font-size:12px;color:var(--sub);margin:8px 0 0}
+ul{margin:8px 0 0;padding-left:20px}li{margin:4px 0}
+.foot{font-size:12px;color:var(--sub);margin-top:28px;border-top:1px solid var(--line);padding-top:14px}
+@media(max-width:760px){.kpis{grid-template-columns:repeat(2,1fr)}}
+</style></head><body><div class="wrap">
+<h1>opencode 内存复核：隔离重测结果</h1>
+<p class="lead">针对「CLI 与 Rune 内存占用异常偏高」的质疑，使用最小化环境、独立 cgroup、独立目录逐进程复测 · 2026-12-25</p>
+
+<div class="kpis">
+  <div class="kpi"><div class="t">CLI 稳定峰值 RSS（3 轮中位）</div><div class="v">605.8 MiB</div><div class="s">原报告 1292.5 MiB</div></div>
+  <div class="kpi"><div class="t">Rune 稳定峰值 RSS（3 轮中位）</div><div class="v">629.6 MiB</div><div class="s">原报告 824.5 MiB</div></div>
+  <div class="kpi"><div class="t">CLI 裸启动（Say OK.）</div><div class="v">522.4 MiB</div><div class="s">无工具调用，Bun 单文件基线</div></div>
+  <div class="kpi"><div class="t">CLI 偶发长对话峰值</div><div class="v">1070 MiB</div><div class="s">1/9 轮；与输出/对话长度相关</div></div>
+</div>
+
+<div class="card">
+<b>结论：原报告数值已被高估，但 opencode 确实明显高于 300–400 MiB 的直觉预期。</b>
+<ul>
+<li><b>opencode CLI（npm 1.19.6，Bun 单文件）</b>：严格隔离重测 3 轮，峰值 RSS 为 <code>608.0 / 580.3 / 605.8 MiB</code>（中位 605.8 MiB），对应 cgroup 峰值 <code>566.5 / 531.8 / 556.7 MiB</code>；空闲 <code>opencode serve</code> 为 228.6 MiB。三个不同启动方式（原 runner、最小环境、同 cgroup 顺序）均稳定在 570–610 MiB，说明真实基线约 600 MiB，非 1.29 GB。</li>
+<li><b>OpenCode (Rune) 桌面</b>：严格最小化环境 + 独立 cgroup 3 轮，峰值 RSS 为 <code>620.7 / 629.6 / 657.7 MiB</code>（中位 629.6 MiB），匿名内存 <code>319.5 / 329.5 / 349.8 MiB</code>；Rune GUI 约 225–238 MiB，内置 <code>opencode-cli serve --service</code> 约 340–520 MiB。原报告 825 MiB RSS 偏高，主要来自非最小化环境（含 DBus/GH_TOKEN 等）和首次运行的额外文件页。</li>
+<li><b>为什么仍会偶尔到 1 GB+</b>：在 9 次独立 CLI 运行中，有 1 次耗时 156 s、峰值 1070 MiB，内存从 t=44 s 到 t=130 s 呈「约每 10 s 涨 230 MiB、GC 回落约 200 MiB」的锯齿，最后在 t=141 s 后稳定在 528 MiB。对应模型生成了更长的输出/交互链；这是 Bun 运行时 + 长对话的偶发峰值，不是固定基线，也不是后台进程或缓存污染。</li>
+</ul>
+</div>
+
+<h2>1 · 隔离重测（每轮全新目录、HOME、XDG、cgroup）</h2>
+<div class="card">
+<table>
+<thead><tr><th>入口</th><th class="num">轮次</th><th class="num">任务用时</th><th class="num">峰值 RSS</th><th class="num">峰值 Anon</th><th class="num">cgroup 峰值</th><th class="num">验收</th></tr></thead>
+<tbody>
+<tr><td rowspan="4"><b>opencode CLI</b><div class="mini">npm opencode-ai 1.19.6 · Bun</div></td><td>1</td><td class="num">21.9 s</td><td class="num strong">608.0 MiB</td><td class="num">511.4 MiB</td><td class="num">566.5 MiB</td><td><span class="tag ok">通过</span></td></tr>
+<tr><td>2</td><td class="num">13.3 s</td><td class="num strong">580.3 MiB</td><td class="num">495.1 MiB</td><td class="num">531.8 MiB</td><td><span class="tag ok">通过</span></td></tr>
+<tr><td>3</td><td class="num">22.7 s</td><td class="num strong">605.8 MiB</td><td class="num">509.2 MiB</td><td class="num">556.7 MiB</td><td><span class="tag ok">通过</span></td></tr>
+<tr><td><b>中位</b></td><td class="num">21.9 s</td><td class="num strong">605.8 MiB</td><td class="num">509.2 MiB</td><td class="num">556.7 MiB</td><td></td></tr>
+<tr><td rowspan="4"><b>OpenCode (Rune)</b><div class="mini">Rust/GPUI + 内置 opencode-cli serve</div></td><td>1</td><td class="num">58.6 s</td><td class="num strong">620.7 MiB</td><td class="num">319.5 MiB</td><td class="num">1214.5 MiB</td><td><span class="tag ok">通过</span></td></tr>
+<tr><td>2</td><td class="num">24.5 s</td><td class="num strong">629.6 MiB</td><td class="num">329.5 MiB</td><td class="num">930.0 MiB</td><td><span class="tag ok">通过</span></td></tr>
+<tr><td>3</td><td class="num">17.5 s</td><td class="num strong">657.7 MiB</td><td class="num">349.8 MiB</td><td class="num">837.4 MiB</td><td><span class="tag ok">通过</span></td></tr>
+<tr><td><b>中位</b></td><td class="num">24.5 s</td><td class="num strong">629.6 MiB</td><td class="num">329.5 MiB</td><td class="num">930.0 MiB</td><td></td></tr>
+</tbody></table>
+<p class="note">严格环境白名单：<code>PATH, LANG, NO_PROXY, HOME, XDG_*, OPENCODE_DISABLE_AUTOUPDATE, OPENCODE_DISABLE_MODELS_FETCH</code>，Rune 另保留 <code>DISPLAY, TELEAI_API_KEY, VK_ICD_FILENAMES, LIBGL_ALWAYS_SOFTWARE</code>。每轮独立项目副本、独立 agent 目录、独立 cgroup v2 叶子，200 ms 进程树采样；任务结束后由外部 pytest 独立验证。Rune 的 cgroup 仍明显高于 RSS，是因为文件页（GPU/Vulkan/字体/二进制映射）计入 cgroup。</p>
+</div>
+
+<h2>2 · 原报告 vs 本次复核</h2>
+<div class="card">
+<table>
+<thead><tr><th>入口 / 指标</th><th class="num">原报告 3 轮中位</th><th class="num">隔离复核 3 轮中位</th><th class="num">差异</th><th>原因</th></tr></thead>
+<tbody>
+<tr><td><b>opencode CLI</b> 峰值 RSS</td><td class="num">1292.5 MiB</td><td class="num strong">605.8 MiB</td><td class="num">−686.7 MiB</td><td>原 3 轮均落在长输出/高 GC 路径；复核 3 轮均走正常短路径</td></tr>
+<tr><td><b>opencode CLI</b> cgroup 峰值</td><td class="num">1372.4 MiB</td><td class="num strong">556.7 MiB</td><td class="num">−815.7 MiB</td><td>同上（匿名内存为主）</td></tr>
+<tr><td><b>OpenCode (Rune)</b> 峰值 RSS</td><td class="num">824.5 MiB</td><td class="num strong">629.6 MiB</td><td class="num">−194.9 MiB</td><td>最小化环境减少 GUI/服务常驻映射；原环境含 DBus/GH_TOKEN 等</td></tr>
+<tr><td><b>OpenCode (Rune)</b> cgroup 峰值</td><td class="num">1294.6 MiB</td><td class="num strong">930.0 MiB</td><td class="num">−364.6 MiB</td><td>文件页减少（837–1215 MiB 仍随任务波动）</td></tr>
+</tbody></table>
+</div>
+
+<h2>3 · 干扰因素排查</h2>
+<div class="card">
+<ul>
+<li><b>cgroup 残留 / 缓存污染</b>：已用「同一 cgroup 先跑 CLI 再跑 Rune」验证，CLI 576.8 MiB、Rune 778.2 MiB、最终 cgroup memory.peak 1120.0 MiB；无累积效应。此前主表各轮使用独立 cgroup 叶子，不会串扰。</li>
+<li><b>后台进程</b>：复核前后检查进程列表，仅有 systemd rpi --webserver（3030）及本会话 rpi RPC 子进程，无 opencode/Chromium/Xvfb 残留；主机内存压力 <code>/proc/pressure/memory</code> 全 0。</li>
+<li><b>测试环境差异</b>：最小化环境与原 runner 使用完全相同的二进制、模型、提示词、<code>--variant low</code>、<code>rg_shim</code>、pytest 验证。原 runner 原样复测 1 轮得 569.7 MiB RSS / 523.3 cgroup；严格环境同命令 599.5 MiB；同 cgroup 顺序 576.8 MiB。三个独立路径一致。</li>
+<li><b>测量口径</b>：逐进程 200 ms 采样与内核 <code>memory.peak</code> 一致；CLI 峰值全部来自单个 Bun 进程（不是工具子进程）；Rune 峰值由 GUI（约 225–238 MiB）+ 内置 <code>opencode-cli serve --service</code>（约 340–522 MiB）构成，Xvfb 在 cgroup 外。</li>
+</ul>
+</div>
+
+<h2>4 · 如何修正主报告</h2>
+<div class="card">
+<p>主报告中的 opencode 两行应替换为本次隔离复核中位数，并保留「偶发长对话峰值」的说明：</p>
+<ul>
+<li>opencode CLI：<b>605.8 MiB RSS / 509.2 MiB Anon / 556.7 MiB cgroup</b>（脚注：另 1/9 轮出现 1070 MiB 长对话峰值）</li>
+<li>OpenCode (Rune)：<b>629.6 MiB RSS / 329.5 MiB Anon / 930.0 MiB cgroup</b></li>
+</ul>
+<p class="note">原始高值未删除，仍保留在 <code>results/c-main-r*-opencode-*.json</code>；本次复核数据在 <code>results/final-cli-r*.json</code>、<code>results/oc-recheck-rune-r*.json</code> 及 <code>results/oc-recheck-*.json</code>。</p>
+</div>
+
+<div class="foot">数据与脚本：<code>/home/ubuntu/rpi-perf-eval/results/</code> · <code>scripts/diag_opencode_mem.py</code> · <code>scripts/diag_opencode_recheck.py</code> · <code>scripts/diag_opencode_same_cgroup.py</code></div>
+</div></body></html>
