@@ -2,308 +2,613 @@
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8">
-<title>rpi 生态入口横评 · WorkrPi / rpi web / RPC / CLI / TUI / pi</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>rpi 生态入口内存横评 v2 · 同一真实任务 · 并发 · 插件变量</title>
 <style>
   * { box-sizing: border-box; }
-  body { margin: 0; padding: 36px 44px 60px; font-family: -apple-system, "Segoe UI", "PingFang SC", "Noto Sans CJK SC", "Microsoft YaHei", sans-serif; background: #f5f7fb; color: #0f172a; }
-  h1 { font-size: 30px; margin: 0 0 6px; letter-spacing: -0.3px; }
-  .subtitle { color: #64748b; font-size: 14px; margin-bottom: 26px; }
-  .badge { display: inline-block; padding: 2px 10px; border-radius: 999px; font-size: 12px; font-weight: 600; margin-right: 6px; }
-  .b-blue { background: #dbeafe; color: #1d4ed8; }
-  .b-purple { background: #ede9fe; color: #6d28d9; }
-  .b-orange { background: #ffedd5; color: #c2410c; }
-  .b-green { background: #dcfce7; color: #15803d; }
-  h2 { font-size: 19px; margin: 34px 0 12px; display: flex; align-items: center; gap: 8px; }
-  h2::before { content: ""; width: 4px; height: 18px; border-radius: 2px; background: #2563eb; display: inline-block; }
-  .card { background: #fff; border-radius: 14px; padding: 20px 22px; box-shadow: 0 1px 3px rgba(15,23,42,.07), 0 6px 18px -10px rgba(15,23,42,.12); margin-bottom: 18px; }
-  .grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 14px; margin-bottom: 18px; }
-  .kpi { background: #fff; border-radius: 12px; padding: 14px 16px; box-shadow: 0 1px 2px rgba(15,23,42,.06); border: 1px solid #e8edf6; }
-  .kpi .k { font-size: 12px; color: #64748b; margin-bottom: 4px; }
-  .kpi .v { font-size: 22px; font-weight: 700; letter-spacing: -0.4px; }
-  .kpi .d { font-size: 11px; color: #94a3b8; margin-top: 2px; }
-  table { width: 100%; border-collapse: collapse; font-size: 13px; }
-  th { text-align: left; font-size: 11.5px; text-transform: uppercase; letter-spacing: .4px; color: #64748b; padding: 8px 8px; border-bottom: 2px solid #e2e8f0; font-weight: 600; white-space: nowrap; }
-  td { padding: 9px 8px; border-bottom: 1px solid #eef2f7; vertical-align: top; }
-  td.num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
-  td.strong { font-weight: 700; }
-  td.note { color: #64748b; font-size: 12px; min-width: 200px; }
-  tr.kind-workrpi { background: #faf7ff; }
-  tr.kind-pi { background: #fffaf5; }
-  .dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 6px; }
-  .sub { font-size: 11px; color: #94a3b8; margin-top: 1px; }
-  .chart { width: 100%; height: auto; display: block; }
-  .bar-val { font-size: 11px; fill: #334155; font-weight: 600; }
-  .bar-lab { font-size: 10.5px; fill: #64748b; }
-  .charts { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
-  .legend { display: flex; gap: 16px; font-size: 12px; color: #475569; margin-bottom: 8px; }
-  .legend span::before { content: ""; display: inline-block; width: 10px; height: 10px; border-radius: 3px; margin-right: 5px; vertical-align: -1px; }
-  .l-rss::before { background: #2563eb; }
-  .l-anon::before { background: #06b6d4; }
-  .l-cg::before { background: #8b5cf6; }
-  .l-idle::before { background: #cbd5e1; }
-  .takeaways { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
-  .take { background: #f8fafc; border-radius: 10px; padding: 12px 14px; font-size: 13px; line-height: 1.55; border-left: 3px solid #2563eb; }
-  .take b { color: #1e293b; }
-  .take.purple { border-left-color: #7c3aed; }
-  .take.orange { border-left-color: #ea580c; }
-  .take.green { border-left-color: #16a34a; }
-  .foot { font-size: 11.5px; color: #94a3b8; margin-top: 22px; line-height: 1.6; }
-  .tag { display:inline-block; font-size:10.5px; font-weight:700; padding:1px 7px; border-radius:5px; background:#eef2ff; color:#4338ca; margin-left:6px; }
-  .win { color:#15803d; font-weight:700; }
+  body { margin:0; background:#f4f6f8; color:#1f2937;
+    font-family: system-ui,-apple-system,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;
+    line-height:1.55; }
+  .page { max-width: 1200px; margin: 0 auto; padding: 36px 28px 60px; }
+  h1 { font-size: 27px; margin: 0 0 6px; letter-spacing:-.01em; }
+  .lede { color:#64748b; font-size:13.5px; margin: 0 0 16px; }
+  .tags span { display:inline-block; font-size:12px; padding:3px 9px; border-radius:999px; margin-right:6px; background:#e2e8f0; color:#334155; }
+  .tags .t1 { background:#dbeafe; color:#1d4ed8; }
+  .tags .t2 { background:#ede9fe; color:#6d28d9; }
+  .tags .t3 { background:#ffedd5; color:#c2410c; }
+  .tags .t4 { background:#ccfbf1; color:#0f766e; }
+  .card { background:#fff; border:1px solid #e5e9f0; border-radius:14px; padding:20px 22px; margin-top:18px;
+    box-shadow: 0 1px 2px rgba(15,23,42,.04); }
+  h2 { font-size: 19px; margin: 30px 0 10px; border-left: 4px solid #2563eb; padding-left: 10px; }
+  h2 small { font-weight: 400; font-size: 12.5px; color:#64748b; margin-left:8px; }
+  table { width:100%; border-collapse: collapse; font-size: 13px; margin-top: 8px; }
+  th { text-align:left; font-weight:600; color:#475569; border-bottom:1.5px solid #e2e8f0;
+    padding: 8px 8px; font-size:12px; white-space:nowrap; }
+  td { padding: 9px 8px; border-bottom:1px solid #f1f5f9; vertical-align: top; }
+  tr:last-child td { border-bottom:none; }
+  td.num, th.num { text-align:right; white-space:nowrap; font-variant-numeric: tabular-nums; }
+  td.num { text-align:right; }
+  .sub { font-size:11.5px; color:#94a3b8; margin-top:2px; }
+  .rng { font-size:11px; color:#94a3b8; font-weight:400; }
+  .strong { font-weight:650; color:#0f172a; }
+  .ok { color:#15803d; }
+  .note { font-size:12px; color:#64748b; }
+  .dot { display:inline-block; width:8px; height:8px; border-radius:50%; margin-right:6px; }
+  .kpis { display:grid; grid-template-columns: repeat(4, 1fr); gap: 12px; margin-top: 16px; }
+  .kpi { background:#fff; border:1px solid #e5e9f0; border-radius:12px; padding:14px 16px; }
+  .kpi-label { font-size:12px; color:#64748b; }
+  .kpi-val { font-size:24px; font-weight:700; margin: 4px 0 2px; color:#0f172a; }
+  .kpi-sub { font-size:11.5px; color:#94a3b8; }
+  .task-box { display:grid; grid-template-columns: 1.1fr 1fr; gap: 16px; }
+  .task-box h3 { font-size:13px; margin: 0 0 4px; color:#334155; }
+  .task-box p, .task-box li { font-size:12.5px; color:#475569; margin: 4px 0; }
+  .task-box ul { margin: 2px 0 0; padding-left: 18px; }
+  code { font-family: ui-monospace,Consolas,monospace; font-size:11.5px; background:#f1f5f9; padding:1px 5px; border-radius:4px; }
+  .chart-line { display:grid; grid-template-columns: 170px 1fr 250px; align-items:center; gap:10px; padding:5px 0; }
+  .chart-name { font-size:12.5px; color:#334155; white-space:nowrap; }
+  .chart-bars { display:flex; flex-direction:column; gap:3px; }
+  .chart-meta { font-size:11.5px; color:#94a3b8; }
+  .bar-row { display:flex; align-items:center; gap:8px; }
+  .bar-track { flex:1; height:16px; background:#f1f5f9; border-radius:5px; overflow:hidden; }
+  .bar-fill { height:100%; border-radius:5px; }
+  .bar-val { font-size:11px; color:#475569; width: 96px; text-align:right; font-variant-numeric: tabular-nums; }
+  .grid2 { display:grid; grid-template-columns: 1fr 1fr; gap:18px; }
+  .foot { margin-top: 30px; font-size:11.5px; color:#94a3b8; line-height:1.7; }
+  .defs { display:grid; grid-template-columns: 1fr 1fr; gap: 10px 26px; }
+  .defs div { font-size:12.5px; color:#475569; }
+  .defs b { color:#1f2937; }
+  ol.rew { padding-left: 18px; margin: 6px 0; font-size:12.5px; color:#334155; }
+  ol.rew li { margin: 6px 0; }
+  .take { display:grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+  .take .card { margin-top: 0; border-radius:12px; padding: 14px 16px; }
+  .take b { font-size: 13px; }
+  .take p { font-size: 12.5px; color:#475569; margin: 5px 0 0; }
+  @media (max-width: 900px) {
+    .kpis { grid-template-columns: 1fr 1fr; }
+    .task-box, .grid2, .take, .defs { grid-template-columns: 1fr; }
+    .chart-line { grid-template-columns: 120px 1fr; }
+    .chart-meta { grid-column: 2; }
+  }
 </style>
 </head>
 <body>
+<div class="page">
+  <h1>rpi 生态入口内存横评 v2</h1>
+  <p class="lede">同一真实任务（shop_tdd） · 9 个入口 · 每入口 3 轮取中位数 · 并发 1/2/4 会话 · 插件变量对照 · 模型 teleai/Xing4.1-Preview（thinking=low） · 2026-12-25</p>
+  <div class="tags">
+    <span class="t1">rpi 内核四入口（web / RPC / CLI / TUI）</span>
+    <span class="t2">WorkrPi 无头 + 桌面</span>
+    <span class="t3">pi 1.11（竞品）</span>
+    <span class="t4">opencode CLI + OpenCode Rune（竞品）</span>
+  </div>
 
-<div style="display:flex; align-items:flex-start; justify-content:space-between;">
-  <div>
-    <h1>rpi 生态入口横评</h1>
-    <div class="subtitle">同一真实任务 · 同一模型 teleai/Xing4.1-Preview (thinking=low) · Ubuntu 24.04 / 4 vCPU / 3.7 GiB · cgroup v2 精确内存统计 · 2026-12-24</div>
-    <div>
-      <span class="badge b-blue">rpi web / RPC / CLI / TUI</span>
-      <span class="badge b-purple">WorkrPi 0.1.79 无头 + 桌面</span>
-      <span class="badge b-orange">pi 1.11.0（竞品）</span>
-      <span class="badge b-green">全部任务客观验收通过</span>
+  <div class="kpis">
+      <div class="kpi"><div class="kpi-label">最轻任务峰值（9 入口中）</div>
+        <div class="kpi-val">40.5 MiB</div>
+        <div class="kpi-sub">rpi TUI · 3 轮中位</div></div>
+      <div class="kpi"><div class="kpi-label">最重任务峰值</div>
+        <div class="kpi-val">1292.5 MiB</div>
+        <div class="kpi-sub">opencode CLI · 3 轮中位</div></div>
+      <div class="kpi"><div class="kpi-label">rpi-web 单会话边际（1→4 会话差分）</div>
+        <div class="kpi-val">≈52.7 MiB</div>
+        <div class="kpi-sub">并发 4 会话峰值 259.2 MiB</div></div>
+      <div class="kpi"><div class="kpi-label">同一真实任务</div>
+        <div class="kpi-val">shop_tdd</div>
+        <div class="kpi-sub">修 store.py+cart.py，5 个 pytest 全绿</div></div>
+    </div>
+
+  <div class="card" style="margin-top:14px">
+    <div class="task-box">
+      <div>
+        <h3>测试任务（所有入口完全相同）</h3>
+        <p>固定夹具 <code>shop_tdd</code>：一个小 Python 包 <code>shop/store.py</code> + <code>shop/cart.py</code>，内含 4 处已知 bug；
+        配套 <code>tests/test_shop_spec.py</code> 共 5 个测试。模型需要读代码、运行测试、修复全部 bug 并让 5 个测试全绿。</p>
+        <ul>
+          <li>统一模型：<code>teleai/Xing4.1-Preview</code>，<code>thinking=low</code></li>
+          <li>统一验证：任务结束后由外部 <code>pytest</code> 独立验证（不依赖模型自述）</li>
+          <li>统一隔离：每个入口独立 agent 配置目录 + 独立项目副本 + 独立 cgroup v2 叶子</li>
+        </ul>
+      </div>
+      <div>
+        <h3>每行数字怎么读</h3>
+        <ul>
+          <li><b>峰值 RSS / Anon / cgroup</b>：整棵进程树（入口本体 + 子进程 + 工具子进程）在整个任务期间的最大值</li>
+          <li><b>就绪</b>：入口可用所需时间（rpi CLI 为单次进程无就绪态，标 —）</li>
+          <li><b>3 轮中位</b>：每入口重复跑 3 轮取中位数；灰色小字是 3 轮的最小–最大范围</li>
+          <li><b>空载 RSS</b>：启动后什么都不做、稳定空闲时的 RSS（仅常驻型入口有）</li>
+        </ul>
+      </div>
     </div>
   </div>
-</div>
 
-<div class="grid" style="margin-top:22px;">
-  <div class="kpi"><div class="k">最轻入口 · 任务峰值 RSS</div><div class="v">69.9 MiB</div><div class="d">rpi CLI -p（树峰值）</div></div>
-  <div class="kpi"><div class="k">最轻空载 · 节点本体</div><div class="v">15.4 MiB</div><div class="d">WorkrPi 无头 serve（Anon 1.6）</div></div>
-  <div class="kpi"><div class="k">竞品对照 · pi 峰值 RSS</div><div class="v">127.5 MiB</div><div class="d">Anon 62.8 MiB · cgroup 70.7 MiB</div></div>
-  <div class="kpi"><div class="k">单会话边际内存（并发差分）</div><div class="v">53–63 MiB</div><div class="d">WorkrPi 无头 1/2/4 会话线性增长</div></div>
-</div>
-
-<div style="margin-top:18px;"><a href="../demo/" style="font-size:13px;color:#2563eb;text-decoration:none;">← 返回 demo 列表</a></div>
-<h2>1 · 横向对比总表（同一 shop_tdd 真实任务）</h2>
-<div class="card" style="overflow-x:auto;">
-<table>
-  <tr>
-    <th>入口</th><th>验收</th><th>任务用时</th><th>就绪/启动</th>
-    <th>峰值 RSS</th><th>峰值 Anon</th><th>cgroup 峰值</th><th>空载 RSS</th>
-    <th>工具调用</th><th>Tokens</th><th>说明</th>
-  </tr>
-  
-        <tr class="kind-rpi">
-          <td><span class="dot" style="background:#2563eb"></span><b>rpi web</b><div class="sub">rpi --webserver（HTTP API 驱动）</div></td>
-          <td class="num">✅</td>
-          <td class="num strong">24.9 s</td>
-          <td class="num">57.8 ms</td>
-          <td class="num">99.2 MiB</td>
-          <td class="num">19.7 MiB</td>
-          <td class="num">37.4 MiB</td>
-          <td class="num">33.9 MiB</td>
-          <td class="num">11</td>
-          <td class="num">42185</td>
-          <td class="note">服务 + 每会话 1 个 rpi --mode rpc 子进程</td>
-        </tr>
-        <tr class="kind-rpi">
-          <td><span class="dot" style="background:#2563eb"></span><b>rpi RPC</b><div class="sub">rpi --mode rpc（JSONL 协议）</div></td>
-          <td class="num">✅</td>
-          <td class="num strong">13.6 s</td>
-          <td class="num">41.0 ms</td>
-          <td class="num">73.8 MiB</td>
-          <td class="num">25.4 MiB</td>
-          <td class="num">30.8 MiB</td>
-          <td class="num">26.2 MiB</td>
-          <td class="num">6</td>
-          <td class="num">25786</td>
-          <td class="note">内核原生协议，工具子进程按需 fork</td>
-        </tr>
-        <tr class="kind-rpi">
-          <td><span class="dot" style="background:#2563eb"></span><b>rpi CLI -p</b><div class="sub">rpi -p（单次打印模式）</div></td>
-          <td class="num">✅</td>
-          <td class="num strong">11.4 s</td>
+  <h2>1 · 主对比表（同一 shop_tdd 任务 · 3 轮中位）<small>峰值均含入口自身 + 工具子进程</small></h2>
+  <div class="card" style="padding:10px 16px 14px;overflow-x:auto">
+    <table>
+      <thead><tr>
+        <th>入口</th><th class="num">验收</th><th class="num">任务用时</th><th class="num">就绪</th>
+        <th class="num">峰值 RSS</th><th class="num">峰值 Anon</th><th class="num">cgroup 峰值</th>
+        <th class="num">空载 RSS</th><th class="num">工具调用</th><th>说明</th>
+      </tr></thead>
+      <tbody>
+        <tr>
+          <td><span class="dot" style="background:#2563eb"></span><b>rpi web</b><div class="sub">rpi --webserver（HTTP API）</div></td>
+          <td class="num ok">✅ 3/3</td>
+          <td class="num">18.1 s<div class="rng">16.3–24.1 s</div></td>
+          <td class="num">251.6 ms</td>
+          <td class="num strong">101.2 MiB<div class="rng">83.73–110 MiB</div></td>
+          <td class="num">20.2 MiB<div class="rng">14.39–28.61 MiB</div></td>
+          <td class="num">39.2 MiB<div class="rng">35.36–41.62 MiB</div></td>
+          <td class="num">33.8 MiB</td>
           <td class="num">—</td>
-          <td class="num">69.9 MiB</td>
-          <td class="num">24.3 MiB</td>
-          <td class="num">26.3 MiB</td>
-          <td class="num">26.2 MiB</td>
-          <td class="num">6</td>
-          <td class="num">22777</td>
+          <td class="note">服务常驻 + 每会话 1 个 rpi --mode rpc 子进程；浏览器/API 入口</td>
+        </tr>
+        <tr>
+          <td><span class="dot" style="background:#2563eb"></span><b>rpi RPC</b><div class="sub">rpi --mode rpc（JSONL 协议）</div></td>
+          <td class="num ok">✅ 3/3</td>
+          <td class="num">18.3 s<div class="rng">14.8–23.7 s</div></td>
+          <td class="num">40.8 ms</td>
+          <td class="num strong">73.0 MiB<div class="rng">57.55–73.48 MiB</div></td>
+          <td class="num">24.9 MiB<div class="rng">13.36–25.02 MiB</div></td>
+          <td class="num">27.1 MiB<div class="rng">27.04–27.38 MiB</div></td>
+          <td class="num">25.7 MiB</td>
+          <td class="num">8</td>
+          <td class="note">内核原生 RPC 协议；工具子进程按需 fork</td>
+        </tr>
+        <tr>
+          <td><span class="dot" style="background:#2563eb"></span><b>rpi CLI -p</b><div class="sub">rpi -p（单次打印模式）</div></td>
+          <td class="num ok">✅ 3/3</td>
+          <td class="num">18.4 s<div class="rng">14.7–20.4 s</div></td>
+          <td class="num">—</td>
+          <td class="num strong">56.5 MiB<div class="rng">54.65–70.34 MiB</div></td>
+          <td class="num">14.7 MiB<div class="rng">12.13–25.13 MiB</div></td>
+          <td class="num">26.7 MiB<div class="rng">26.41–26.89 MiB</div></td>
+          <td class="num">—</td>
+          <td class="num">—</td>
           <td class="note">一次性进程，任务结束即退出</td>
         </tr>
-        <tr class="kind-rpi">
+        <tr>
           <td><span class="dot" style="background:#2563eb"></span><b>rpi TUI</b><div class="sub">rpi --native-tui（PTY 终端界面）</div></td>
-          <td class="num">✅</td>
-          <td class="num strong">25.8 s</td>
-          <td class="num">2.0k ms</td>
-          <td class="num">75.6 MiB</td>
-          <td class="num">25.7 MiB</td>
-          <td class="num">27.4 MiB</td>
-          <td class="num">30.2 MiB</td>
-          <td class="num">8</td>
-          <td class="num">28174</td>
-          <td class="note">单进程 TUI，工具按需 fork 子进程</td>
+          <td class="num ok">✅ 3/3</td>
+          <td class="num">12.6 s<div class="rng">7.2–19.4 s</div></td>
+          <td class="num">2030.9 ms</td>
+          <td class="num strong">40.5 MiB<div class="rng">39.39–61.29 MiB</div></td>
+          <td class="num">6.0 MiB<div class="rng">5.18–15.59 MiB</div></td>
+          <td class="num">7.9 MiB<div class="rng">6.61–27.83 MiB</div></td>
+          <td class="num">30.0 MiB</td>
+          <td class="num">—</td>
+          <td class="note">单进程原生 TUI；工具子进程按需 fork</td>
         </tr>
-        <tr class="kind-workrpi">
+        <tr>
           <td><span class="dot" style="background:#7c3aed"></span><b>WorkrPi 无头</b><div class="sub">rpi-work serve（HTTP API）</div></td>
-          <td class="num">✅</td>
-          <td class="num strong">23.1 s</td>
-          <td class="num">18.7 ms</td>
-          <td class="num">97.4 MiB</td>
-          <td class="num">30.2 MiB</td>
-          <td class="num">40.5 MiB</td>
-          <td class="num">15.4 MiB</td>
-          <td class="num">8</td>
-          <td class="num">31589</td>
+          <td class="num ok">✅ 3/3</td>
+          <td class="num">14.7 s<div class="rng">13.9–21.1 s</div></td>
+          <td class="num">16.9 ms</td>
+          <td class="num strong">99.5 MiB<div class="rng">85.18–99.53 MiB</div></td>
+          <td class="num">30.2 MiB<div class="rng">25.29–31.45 MiB</div></td>
+          <td class="num">33.0 MiB<div class="rng">32.4–36.91 MiB</div></td>
+          <td class="num">16.4 MiB</td>
+          <td class="num">—</td>
           <td class="note">节点本体极轻；会话打开后拉起 rpi --mode rpc 子进程</td>
         </tr>
-        <tr class="kind-workrpi">
+        <tr>
           <td><span class="dot" style="background:#7c3aed"></span><b>WorkrPi 桌面</b><div class="sub">WorkrPi 0.1.79 GPUI（Xvfb+lavapipe）</div></td>
-          <td class="num">✅</td>
-          <td class="num strong">11.8 s</td>
-          <td class="num">—</td>
-          <td class="num">396.8 MiB</td>
-          <td class="num">111.3 MiB</td>
-          <td class="num">266.2 MiB</td>
-          <td class="num">301.8 MiB</td>
-          <td class="num">9</td>
-          <td class="num">29744</td>
-          <td class="note">GUI + local-service + host-supervisor + rpi local host</td>
-        </tr>
-        <tr class="kind-pi">
-          <td><span class="dot" style="background:#ea580c"></span><b>pi 1.11（竞品）</b><div class="sub">pi-coding-agent 1.11.0 on Node 22（RPC）</div></td>
-          <td class="num">✅</td>
-          <td class="num strong">16.8 s</td>
-          <td class="num">25.0k ms</td>
-          <td class="num">127.5 MiB</td>
-          <td class="num">62.8 MiB</td>
-          <td class="num">70.7 MiB</td>
-          <td class="num">108.4 MiB</td>
-          <td class="num">9</td>
-          <td class="num">23986</td>
-          <td class="note">Node 22 + V8 堆；冷启动 326.6 ms</td>
-        </tr>
-</table>
-<div style="font-size:11.5px; color:#94a3b8; margin-top:8px;">峰值 RSS/Anon 为 200ms 采样的进程树峰值（含工具子进程）；cgroup 峰值为内核 memory.peak（含全部后代、不可漏计）；空载 RSS 为各自入口空闲状态。</div>
-</div>
-
-<h2>2 · 内存对比</h2>
-<div class="charts">
-  <div class="card">
-    <div class="legend"><span class="l-rss">峰值 RSS（进程树）</span></div>
-    <svg viewBox="0 0 920 220" class="chart">396<rect x="39.0" y="147.5" width="104.9" height="42.5" rx="4" fill="#2563eb" opacity="0.85"/><text x="91.4" y="141.5" text-anchor="middle" class="bar-val">99.17</text><text x="91.4" y="210" text-anchor="middle" class="bar-lab">rpi web</text><rect x="161.9" y="158.4" width="104.9" height="31.6" rx="4" fill="#2563eb" opacity="0.85"/><text x="214.3" y="152.4" text-anchor="middle" class="bar-val">73.8</text><text x="214.3" y="210" text-anchor="middle" class="bar-lab">rpi RPC</text><rect x="284.7" y="160.0" width="104.9" height="30.0" rx="4" fill="#2563eb" opacity="0.85"/><text x="337.1" y="154.0" text-anchor="middle" class="bar-val">69.93</text><text x="337.1" y="210" text-anchor="middle" class="bar-lab">rpi CLI</text><rect x="407.6" y="157.6" width="104.9" height="32.4" rx="4" fill="#2563eb" opacity="0.85"/><text x="460.0" y="151.6" text-anchor="middle" class="bar-val">75.59</text><text x="460.0" y="210" text-anchor="middle" class="bar-lab">rpi TUI</text><rect x="530.4" y="148.3" width="104.9" height="41.7" rx="4" fill="#2563eb" opacity="0.85"/><text x="582.9" y="142.3" text-anchor="middle" class="bar-val">97.37</text><text x="582.9" y="210" text-anchor="middle" class="bar-lab">WorkrPi 无头</text><rect x="653.3" y="20.0" width="104.9" height="170.0" rx="4" fill="#2563eb" opacity="0.85"/><text x="705.7" y="14.0" text-anchor="middle" class="bar-val">396.84</text><text x="705.7" y="210" text-anchor="middle" class="bar-lab">WorkrPi 桌面</text><rect x="776.1" y="135.4" width="104.9" height="54.6" rx="4" fill="#2563eb" opacity="0.85"/><text x="828.6" y="129.4" text-anchor="middle" class="bar-val">127.5</text><text x="828.6" y="210" text-anchor="middle" class="bar-lab">pi 1.11</text></svg>
-  </div>
-  <div class="card">
-    <div class="legend"><span class="l-anon">峰值 RssAnon（真实堆内存）</span></div>
-    <svg viewBox="0 0 920 220" class="chart">111<rect x="39.0" y="159.9" width="104.9" height="30.1" rx="4" fill="#06b6d4" opacity="0.85"/><text x="91.4" y="153.9" text-anchor="middle" class="bar-val">19.73</text><text x="91.4" y="210" text-anchor="middle" class="bar-lab">rpi web</text><rect x="161.9" y="151.3" width="104.9" height="38.7" rx="4" fill="#06b6d4" opacity="0.85"/><text x="214.3" y="145.3" text-anchor="middle" class="bar-val">25.36</text><text x="214.3" y="210" text-anchor="middle" class="bar-lab">rpi RPC</text><rect x="284.7" y="153.0" width="104.9" height="37.0" rx="4" fill="#06b6d4" opacity="0.85"/><text x="337.1" y="147.0" text-anchor="middle" class="bar-val">24.26</text><text x="337.1" y="210" text-anchor="middle" class="bar-lab">rpi CLI</text><rect x="407.6" y="150.8" width="104.9" height="39.2" rx="4" fill="#06b6d4" opacity="0.85"/><text x="460.0" y="144.8" text-anchor="middle" class="bar-val">25.67</text><text x="460.0" y="210" text-anchor="middle" class="bar-lab">rpi TUI</text><rect x="530.4" y="143.9" width="104.9" height="46.1" rx="4" fill="#06b6d4" opacity="0.85"/><text x="582.9" y="137.9" text-anchor="middle" class="bar-val">30.21</text><text x="582.9" y="210" text-anchor="middle" class="bar-lab">WorkrPi 无头</text><rect x="653.3" y="20.0" width="104.9" height="170.0" rx="4" fill="#06b6d4" opacity="0.85"/><text x="705.7" y="14.0" text-anchor="middle" class="bar-val">111.32</text><text x="705.7" y="210" text-anchor="middle" class="bar-lab">WorkrPi 桌面</text><rect x="776.1" y="94.2" width="104.9" height="95.8" rx="4" fill="#06b6d4" opacity="0.85"/><text x="828.6" y="88.2" text-anchor="middle" class="bar-val">62.75</text><text x="828.6" y="210" text-anchor="middle" class="bar-lab">pi 1.11</text></svg>
-  </div>
-  <div class="card">
-    <div class="legend"><span class="l-cg">cgroup memory.peak（内核精确，含子进程）</span></div>
-    <svg viewBox="0 0 920 220" class="chart">266<rect x="39.0" y="166.1" width="104.9" height="23.9" rx="4" fill="#8b5cf6" opacity="0.85"/><text x="91.4" y="160.1" text-anchor="middle" class="bar-val">37.4</text><text x="91.4" y="210" text-anchor="middle" class="bar-lab">rpi web</text><rect x="161.9" y="170.3" width="104.9" height="19.7" rx="4" fill="#8b5cf6" opacity="0.85"/><text x="214.3" y="164.3" text-anchor="middle" class="bar-val">30.78</text><text x="214.3" y="210" text-anchor="middle" class="bar-lab">rpi RPC</text><rect x="284.7" y="173.2" width="104.9" height="16.8" rx="4" fill="#8b5cf6" opacity="0.85"/><text x="337.1" y="167.2" text-anchor="middle" class="bar-val">26.28</text><text x="337.1" y="210" text-anchor="middle" class="bar-lab">rpi CLI</text><rect x="407.6" y="172.5" width="104.9" height="17.5" rx="4" fill="#8b5cf6" opacity="0.85"/><text x="460.0" y="166.5" text-anchor="middle" class="bar-val">27.42</text><text x="460.0" y="210" text-anchor="middle" class="bar-lab">rpi TUI</text><rect x="530.4" y="164.2" width="104.9" height="25.8" rx="4" fill="#8b5cf6" opacity="0.85"/><text x="582.9" y="158.2" text-anchor="middle" class="bar-val">40.47</text><text x="582.9" y="210" text-anchor="middle" class="bar-lab">WorkrPi 无头</text><rect x="653.3" y="20.0" width="104.9" height="170.0" rx="4" fill="#8b5cf6" opacity="0.85"/><text x="705.7" y="14.0" text-anchor="middle" class="bar-val">266.21</text><text x="705.7" y="210" text-anchor="middle" class="bar-lab">WorkrPi 桌面</text><rect x="776.1" y="144.9" width="104.9" height="45.1" rx="4" fill="#8b5cf6" opacity="0.85"/><text x="828.6" y="138.9" text-anchor="middle" class="bar-val">70.65</text><text x="828.6" y="210" text-anchor="middle" class="bar-lab">pi 1.11</text></svg>
-  </div>
-  <div class="card">
-    <div class="legend"><span class="l-idle">空闲 RSS 基线</span></div>
-    <svg viewBox="0 0 920 220" class="chart">301<rect x="39.0" y="170.9" width="104.9" height="19.1" rx="4" fill="#94a3b8" opacity="0.85"/><text x="91.4" y="164.9" text-anchor="middle" class="bar-val">33.89</text><text x="91.4" y="210" text-anchor="middle" class="bar-lab">rpi web</text><rect x="161.9" y="175.2" width="104.9" height="14.8" rx="4" fill="#94a3b8" opacity="0.85"/><text x="214.3" y="169.2" text-anchor="middle" class="bar-val">26.2</text><text x="214.3" y="210" text-anchor="middle" class="bar-lab">rpi RPC</text><rect x="284.7" y="175.2" width="104.9" height="14.8" rx="4" fill="#94a3b8" opacity="0.85"/><text x="337.1" y="169.2" text-anchor="middle" class="bar-val">26.2</text><text x="337.1" y="210" text-anchor="middle" class="bar-lab">rpi CLI</text><rect x="407.6" y="173.0" width="104.9" height="17.0" rx="4" fill="#94a3b8" opacity="0.85"/><text x="460.0" y="167.0" text-anchor="middle" class="bar-val">30.18</text><text x="460.0" y="210" text-anchor="middle" class="bar-lab">rpi TUI</text><rect x="530.4" y="181.3" width="104.9" height="8.7" rx="4" fill="#94a3b8" opacity="0.85"/><text x="582.9" y="175.3" text-anchor="middle" class="bar-val">15.41</text><text x="582.9" y="210" text-anchor="middle" class="bar-lab">WorkrPi 无头</text><rect x="653.3" y="20.0" width="104.9" height="170.0" rx="4" fill="#94a3b8" opacity="0.85"/><text x="705.7" y="14.0" text-anchor="middle" class="bar-val">301.8</text><text x="705.7" y="210" text-anchor="middle" class="bar-lab">WorkrPi 桌面</text><rect x="776.1" y="129.0" width="104.9" height="61.0" rx="4" fill="#94a3b8" opacity="0.85"/><text x="828.6" y="123.0" text-anchor="middle" class="bar-val">108.38</text><text x="828.6" y="210" text-anchor="middle" class="bar-lab">pi 1.11</text></svg>
-  </div>
-</div>
-
-<div class="card">
-  <div class="legend"><span class="l-rss">同一任务 wall time（秒）</span></div>
-  <svg viewBox="0 0 920 220" class="chart">25<rect x="39.0" y="25.9" width="104.9" height="164.1" rx="4" fill="#0ea5e9" opacity="0.85"/><text x="91.4" y="19.9" text-anchor="middle" class="bar-val">24.9</text><text x="91.4" y="210" text-anchor="middle" class="bar-lab">rpi web</text><rect x="161.9" y="100.4" width="104.9" height="89.6" rx="4" fill="#0ea5e9" opacity="0.85"/><text x="214.3" y="94.4" text-anchor="middle" class="bar-val">13.6</text><text x="214.3" y="210" text-anchor="middle" class="bar-lab">rpi RPC</text><rect x="284.7" y="114.9" width="104.9" height="75.1" rx="4" fill="#0ea5e9" opacity="0.85"/><text x="337.1" y="108.9" text-anchor="middle" class="bar-val">11.4</text><text x="337.1" y="210" text-anchor="middle" class="bar-lab">rpi CLI</text><rect x="407.6" y="20.0" width="104.9" height="170.0" rx="4" fill="#0ea5e9" opacity="0.85"/><text x="460.0" y="14.0" text-anchor="middle" class="bar-val">25.8</text><text x="460.0" y="210" text-anchor="middle" class="bar-lab">rpi TUI</text><rect x="530.4" y="37.8" width="104.9" height="152.2" rx="4" fill="#0ea5e9" opacity="0.85"/><text x="582.9" y="31.8" text-anchor="middle" class="bar-val">23.1</text><text x="582.9" y="210" text-anchor="middle" class="bar-lab">WorkrPi 无头</text><rect x="653.3" y="112.2" width="104.9" height="77.8" rx="4" fill="#0ea5e9" opacity="0.85"/><text x="705.7" y="106.2" text-anchor="middle" class="bar-val">11.8</text><text x="705.7" y="210" text-anchor="middle" class="bar-lab">WorkrPi 桌面</text><rect x="776.1" y="79.3" width="104.9" height="110.7" rx="4" fill="#0ea5e9" opacity="0.85"/><text x="828.6" y="73.3" text-anchor="middle" class="bar-val">16.8</text><text x="828.6" y="210" text-anchor="middle" class="bar-lab">pi 1.11</text></svg>
-</div>
-
-<h2>3 · 关键结论</h2>
-<div class="takeaways">
-  <div class="take"><b>rpi 内核四入口（web / RPC / CLI / TUI）表现一致：</b>同一任务峰值 RSS 70–99 MiB、cgroup 26–37 MiB，Anon 20–26 MiB。差异主要来自运行形态：web 因多一个 HTTP 服务层 + 会话子进程略高（99 MiB / 37 MiB cgroup），CLI -p 最低（69.9 MiB）。</div>
-  <div class="take green"><b>WorkrPi 无头节点最省：</b>空载仅 15.4 MiB（Anon 1.6 MiB），真实任务峰值 97.4 MiB RSS / 40.5 MiB cgroup——与 rpi 内核同一量级，多出来的只是节点壳（librpi_work）。</div>
-  <div class="take purple"><b>桌面 GUI 是重量主体：</b>WorkrPi 桌面空载 224 MiB（无会话）/ 302 MiB（带恢复会话），shop_tdd 任务峰值 396.8 MiB RSS / cgroup 266.2 MiB；但其中 GUI 主进程的大量 RSS 是 Vulkan/X11/字体的文件映射，<b>真正匿名内存只有 64–111 MiB</b>，空载 cgroup 183 MiB。</div>
-  <div class="take orange"><b>竞品 pi 1.11（Node 22）：</b>同一任务峰值 RSS 127.5 MiB（Anon 62.8 MiB / cgroup 70.7 MiB），约为 rpi CLI 的 1.8 倍、rpi web 的 1.3 倍；空载 108.4 MiB，冷启动 326.6 ms vs rpi 12.7 ms（25.8×）。</div>
-  <div class="take"><b>长会话：</b>WorkrPi 无头 6 轮后上下文 562k tokens，峰值 RSS 134 MiB / Anon 82 MiB / cgroup 91 MiB，未触发压缩；上下文内存约 0.14 MiB/1k tokens。</div>
-  <div class="take purple"><b>多会话并发：</b>WorkrPi 1 个 serve 节点下 1/2/4 会话并发峰值 78/139/228 MiB RSS，每会话边际 ≈53–63 MiB，线性增长无超线性。</div>
-</div>
-
-<h2>4 · WorkrPi 多会话并发与长上下文</h2>
-<div class="card" style="overflow-x:auto;">
-<table>
-  <tr><th>并发会话</th><th>全部完成</th><th>测试通过</th><th>峰值 RSS</th><th>峰值 Anon</th><th>cgroup 峰值</th><th>总 wall</th><th>CPU</th></tr>
-  
-        <tr>
-          <td class="num">1</td>
-          <td class="num">1/1</td>
-          <td class="num">✅</td>
-          <td class="num">78.3 MiB</td>
-          <td class="num">19.3 MiB</td>
-          <td class="num">32.7 MiB</td>
-          <td class="num">10.0 s</td>
-          <td class="num">0.57 s</td>
-        </tr>
-        <tr>
-          <td class="num">2</td>
-          <td class="num">2/2</td>
-          <td class="num">✅</td>
-          <td class="num">139.3 MiB</td>
-          <td class="num">37.9 MiB</td>
-          <td class="num">44.0 MiB</td>
-          <td class="num">36.1 s</td>
-          <td class="num">1.67 s</td>
-        </tr>
-        <tr>
-          <td class="num">4</td>
-          <td class="num">4/4</td>
-          <td class="num">✅</td>
+          <td class="num ok">✅ 3/3</td>
+          <td class="num">26.3 s<div class="rng">18.5–30.3 s</div></td>
+          <td class="num">500.0 ms</td>
+          <td class="num strong">414.0 MiB<div class="rng">404.42–416.19 MiB</div></td>
+          <td class="num">121.1 MiB<div class="rng">111.34–125.95 MiB</div></td>
+          <td class="num">174.0 MiB<div class="rng">162.64–180.09 MiB</div></td>
           <td class="num">228.1 MiB</td>
-          <td class="num">59.6 MiB</td>
-          <td class="num">69.4 MiB</td>
-          <td class="num">36.2 s</td>
-          <td class="num">2.72 s</td>
+          <td class="num">—</td>
+          <td class="note">GUI + local-service + host-supervisor + rpi 本地 host</td>
         </tr>
-</table>
-<div style="font-size:12px; color:#64748b; margin-top:8px;">每会话边际（RSS）≈ 53–63 MiB；4 会话同时跑真实编码任务全部通过 objective pytest 验证。</div>
-</div>
-
-<h2>5 · 空载启动基线（Part A 复测口径）</h2>
-<div class="card" style="overflow-x:auto;">
-<table>
-  <tr><th>配置</th><th>冷启动中位</th><th>就绪 RSS</th><th>RssAnon</th><th>PSS</th><th>工具数</th></tr>
-  
-        <tr><td>rpi 1.5.0（干净配置）</td>
-        <td class="num">12.7 ms</td>
-        <td class="num">26.0 MiB</td>
-        <td class="num">2.2 MiB</td>
-        <td class="num">23.7 MiB</td>
-        <td class="num">6</td></tr>
-        <tr><td>rpi 1.5.0（teleai 配置）</td>
-        <td class="num">15.2 ms</td>
-        <td class="num">26.2 MiB</td>
-        <td class="num">2.4 MiB</td>
-        <td class="num">23.9 MiB</td>
-        <td class="num">6</td></tr>
-        <tr><td>rpi 1.5.0（+9 个全局插件）</td>
-        <td class="num">22.9 ms</td>
-        <td class="num">39.4 MiB</td>
-        <td class="num">5.4 MiB</td>
-        <td class="num">36.6 MiB</td>
-        <td class="num">15</td></tr>
-        <tr><td>pi 1.11.0（Node 22，干净配置）</td>
-        <td class="num">326.6 ms</td>
-        <td class="num">108.4 MiB</td>
-        <td class="num">59.3 MiB</td>
-        <td class="num">106.1 MiB</td>
-        <td class="num">0</td></tr>
-</table>
-<div style="font-size:12px; color:#64748b; margin-top:8px;">冷启动 = spawn → get_state 响应；rpi 用 15 次中位，pi 为官方 bench-vs-pi.mjs 同口径。</div>
-</div>
-
-<h2>6 · 截图速览</h2>
-<div class="card">
-  <div class="charts">
-    <div><img src="shots/01-overview.png" style="width:100%;border-radius:8px;border:1px solid #e2e8f0" alt="总览与总表"></div>
-    <div><img src="shots/02-memory.png" style="width:100%;border-radius:8px;border:1px solid #e2e8f0" alt="内存对比"></div>
+        <tr>
+          <td><span class="dot" style="background:#ea580c"></span><b>pi 1.11（竞品）</b><div class="sub">pi-coding-agent 1.11.0 on Node 22（RPC）</div></td>
+          <td class="num ok">✅ 3/3</td>
+          <td class="num">19.2 s<div class="rng">9.3–19.4 s</div></td>
+          <td class="num">368.4 ms</td>
+          <td class="num strong">137.0 MiB<div class="rng">133.6–142.98 MiB</div></td>
+          <td class="num">69.6 MiB<div class="rng">68.91–78.22 MiB</div></td>
+          <td class="num">94.6 MiB<div class="rng">89.73–95.75 MiB</div></td>
+          <td class="num">108.8 MiB</td>
+          <td class="num">9</td>
+          <td class="note">Node 22 + V8 堆；默认内置工具 read/bash/edit/write（4 个）</td>
+        </tr>
+        <tr>
+          <td><span class="dot" style="background:#0d9488"></span><b>opencode CLI</b><div class="sub">opencode-ai 1.19.6（Bun，run 模式）</div></td>
+          <td class="num ok">✅ 3/3</td>
+          <td class="num">110.0 s<div class="rng">106.8–114.7 s</div></td>
+          <td class="num">—</td>
+          <td class="num strong">1292.5 MiB<div class="rng">1135.61–1346.03 MiB</div></td>
+          <td class="num">1204.3 MiB<div class="rng">1052.92–1257.75 MiB</div></td>
+          <td class="num">1372.4 MiB<div class="rng">1252.41–1460.56 MiB</div></td>
+          <td class="num">—</td>
+          <td class="num">—</td>
+          <td class="note">Bun 打包单文件；--variant low；单次 run</td>
+        </tr>
+        <tr>
+          <td><span class="dot" style="background:#0d9488"></span><b>OpenCode (Rune)</b><div class="sub">OpenCode Rune dev-611 桌面（Rust/GPUI 引擎）</div></td>
+          <td class="num ok">✅ 3/3</td>
+          <td class="num">19.6 s<div class="rng">14.6–29.7 s</div></td>
+          <td class="num">1201.3 ms</td>
+          <td class="num strong">824.5 MiB<div class="rng">820.33–828.2 MiB</div></td>
+          <td class="num">541.8 MiB<div class="rng">535.41–545.16 MiB</div></td>
+          <td class="num">1294.6 MiB<div class="rng">1279.89–1469.17 MiB</div></td>
+          <td class="num">707.8 MiB</td>
+          <td class="num">8</td>
+          <td class="note">GUI + 随附 opencode-cli serve --service；v2 API 驱动会话</td>
+        </tr></tbody>
+    </table>
+    <p class="note" style="margin-top:8px">「工具调用」为模型在该任务中发起的工具调用次数；「—」表示该入口未向驱动层暴露工具事件（或为不同协议不便于计数），不是 0 次调用。峰值 RSS/Anon/cgroup 均为 3 轮中位数，灰色小字为 3 轮的最小–最大范围。</p>
   </div>
-  <div class="charts" style="margin-top:14px">
-    <div><img src="shots/03-takeaways.png" style="width:100%;border-radius:8px;border:1px solid #e2e8f0" alt="关键结论"></div>
-    <div><img src="shots/04-detail.png" style="width:100%;border-radius:8px;border:1px solid #e2e8f0" alt="并发与基线"></div>
+
+  <h2>1b · 空载基线（常驻型入口启动完成后空闲态，5 秒采样尾部中位）</h2>
+  <div class="card" style="padding:10px 16px 14px;overflow-x:auto">
+    <table>
+      <thead><tr>
+        <th>入口</th><th class="num">空闲 RSS</th><th class="num">空闲 Anon</th>
+        <th class="num">空闲 cgroup</th><th class="num">进程数</th><th class="num">就绪</th>
+      </tr></thead>
+      <tbody>
+        <tr>
+          <td><span class="dot" style="background:#2563eb"></span><b>rpi RPC（--mode rpc）</b></td>
+          <td class="num strong">25.7 MiB</td>
+          <td class="num">2.2 MiB</td>
+          <td class="num">3.3 MiB</td>
+          <td class="num">1</td>
+          <td class="num">—</td>
+        </tr>
+        <tr>
+          <td><span class="dot" style="background:#2563eb"></span><b>rpi web（--webserver）</b></td>
+          <td class="num strong">33.8 MiB</td>
+          <td class="num">3.4 MiB</td>
+          <td class="num">6.4 MiB</td>
+          <td class="num">1</td>
+          <td class="num">—</td>
+        </tr>
+        <tr>
+          <td><span class="dot" style="background:#2563eb"></span><b>rpi TUI（--native-tui）</b></td>
+          <td class="num strong">30.0 MiB</td>
+          <td class="num">2.9 MiB</td>
+          <td class="num">6.1 MiB</td>
+          <td class="num">1</td>
+          <td class="num">—</td>
+        </tr>
+        <tr>
+          <td><span class="dot" style="background:#7c3aed"></span><b>WorkrPi 无头（rpi-work serve）</b></td>
+          <td class="num strong">16.4 MiB</td>
+          <td class="num">1.7 MiB</td>
+          <td class="num">2.7 MiB</td>
+          <td class="num">1</td>
+          <td class="num">—</td>
+        </tr>
+        <tr>
+          <td><span class="dot" style="background:#7c3aed"></span><b>WorkrPi 桌面（GPUI）</b></td>
+          <td class="num strong">228.1 MiB</td>
+          <td class="num">51.2 MiB</td>
+          <td class="num">59.6 MiB</td>
+          <td class="num">2</td>
+          <td class="num">—</td>
+        </tr>
+        <tr>
+          <td><span class="dot" style="background:#ea580c"></span><b>pi 1.11（Node 22, RPC）</b></td>
+          <td class="num strong">108.8 MiB</td>
+          <td class="num">59.5 MiB</td>
+          <td class="num">69.7 MiB</td>
+          <td class="num">1</td>
+          <td class="num">373.1 ms</td>
+        </tr>
+        <tr>
+          <td><span class="dot" style="background:#0d9488"></span><b>opencode serve（opencode CLI 后台服务）</b></td>
+          <td class="num strong">228.6 MiB</td>
+          <td class="num">170.6 MiB</td>
+          <td class="num">202.5 MiB</td>
+          <td class="num">1</td>
+          <td class="num">—</td>
+        </tr>
+        <tr>
+          <td><span class="dot" style="background:#0d9488"></span><b>OpenCode (Rune) 桌面（GUI + 内置 service）</b></td>
+          <td class="num strong">707.8 MiB</td>
+          <td class="num">424.9 MiB</td>
+          <td class="num">1038.7 MiB</td>
+          <td class="num">2</td>
+          <td class="num">—</td>
+        </tr></tbody>
+    </table>
+    <p class="note" style="margin-top:8px">一次性入口（rpi CLI -p、opencode run）没有空载态，不在此表。rpi TUI 空载为进入界面后无输入时的稳态。</p>
+  </div>
+
+  <h2>2 · 内存对比（峰值 RSS · 同一任务）</h2>
+  <div class="card">
+    
+        <div class="chart-line">
+          <div class="chart-name"><span class="dot" style="background:#2563eb"></span>rpi web</div>
+          <div class="chart-bars">
+            <div class="bar-row"><div class="bar-track"><div class="bar-fill" style="width:7.8%;background:#2563eb"></div></div><span class="bar-val">101.2 MiB</span></div>
+          </div>
+          <div class="chart-meta">空载 33.8 · Anon 20.2 · cgroup 39.2</div>
+        </div>
+        <div class="chart-line">
+          <div class="chart-name"><span class="dot" style="background:#2563eb"></span>rpi RPC</div>
+          <div class="chart-bars">
+            <div class="bar-row"><div class="bar-track"><div class="bar-fill" style="width:5.7%;background:#2563eb"></div></div><span class="bar-val">73.0 MiB</span></div>
+          </div>
+          <div class="chart-meta">空载 25.7 · Anon 24.9 · cgroup 27.1</div>
+        </div>
+        <div class="chart-line">
+          <div class="chart-name"><span class="dot" style="background:#2563eb"></span>rpi CLI -p</div>
+          <div class="chart-bars">
+            <div class="bar-row"><div class="bar-track"><div class="bar-fill" style="width:4.4%;background:#2563eb"></div></div><span class="bar-val">56.5 MiB</span></div>
+          </div>
+          <div class="chart-meta">空载 — · Anon 14.7 · cgroup 26.7</div>
+        </div>
+        <div class="chart-line">
+          <div class="chart-name"><span class="dot" style="background:#2563eb"></span>rpi TUI</div>
+          <div class="chart-bars">
+            <div class="bar-row"><div class="bar-track"><div class="bar-fill" style="width:3.1%;background:#2563eb"></div></div><span class="bar-val">40.5 MiB</span></div>
+          </div>
+          <div class="chart-meta">空载 30.0 · Anon 6.0 · cgroup 7.9</div>
+        </div>
+        <div class="chart-line">
+          <div class="chart-name"><span class="dot" style="background:#7c3aed"></span>WorkrPi 无头</div>
+          <div class="chart-bars">
+            <div class="bar-row"><div class="bar-track"><div class="bar-fill" style="width:7.7%;background:#7c3aed"></div></div><span class="bar-val">99.5 MiB</span></div>
+          </div>
+          <div class="chart-meta">空载 16.4 · Anon 30.2 · cgroup 33.0</div>
+        </div>
+        <div class="chart-line">
+          <div class="chart-name"><span class="dot" style="background:#7c3aed"></span>WorkrPi 桌面</div>
+          <div class="chart-bars">
+            <div class="bar-row"><div class="bar-track"><div class="bar-fill" style="width:32.0%;background:#7c3aed"></div></div><span class="bar-val">414.0 MiB</span></div>
+          </div>
+          <div class="chart-meta">空载 228.1 · Anon 121.1 · cgroup 174.0</div>
+        </div>
+        <div class="chart-line">
+          <div class="chart-name"><span class="dot" style="background:#ea580c"></span>pi 1.11（竞品）</div>
+          <div class="chart-bars">
+            <div class="bar-row"><div class="bar-track"><div class="bar-fill" style="width:10.6%;background:#ea580c"></div></div><span class="bar-val">137.0 MiB</span></div>
+          </div>
+          <div class="chart-meta">空载 108.8 · Anon 69.6 · cgroup 94.6</div>
+        </div>
+        <div class="chart-line">
+          <div class="chart-name"><span class="dot" style="background:#0d9488"></span>opencode CLI</div>
+          <div class="chart-bars">
+            <div class="bar-row"><div class="bar-track"><div class="bar-fill" style="width:100.0%;background:#0d9488"></div></div><span class="bar-val">1292.5 MiB</span></div>
+          </div>
+          <div class="chart-meta">空载 — · Anon 1204.3 · cgroup 1372.4</div>
+        </div>
+        <div class="chart-line">
+          <div class="chart-name"><span class="dot" style="background:#0d9488"></span>OpenCode (Rune)</div>
+          <div class="chart-bars">
+            <div class="bar-row"><div class="bar-track"><div class="bar-fill" style="width:63.8%;background:#0d9488"></div></div><span class="bar-val">824.5 MiB</span></div>
+          </div>
+          <div class="chart-meta">空载 707.8 · Anon 541.8 · cgroup 1294.6</div>
+        </div>
+    <p class="note" style="margin-top:10px">条长 = 峰值 RSS；下方小字为同轮的空载 RSS、峰值 Anon（真正私有匿名内存）与 cgroup 峰值（内核口径，含文件缓存）。cgroup 峰值在并发/桌面场景可能大于 RSS（文件页计入）；判断「真实堆内存」以 Anon 列为准。</p>
+  </div>
+
+  <h2>3 · 并发（1 / 2 / 4 会话或进程同时跑同一任务）<small>峰值 RSS，MiB</small></h2>
+  <div class="card" style="padding:10px 16px 14px;overflow-x:auto">
+    <table>
+      <thead><tr>
+        <th>入口</th><th class="num">1 个（主表 3 轮中位）</th><th class="num">2 个并行</th><th class="num">4 个并行</th>
+      </tr></thead>
+      <tbody>
+        <tr>
+          <td><span class="dot" style="background:#2563eb"></span><b>rpi web</b><div class="sub">rpi --webserver（HTTP API）</div></td>
+          <td class="num">101.2 MiB</td><td class="num strong">164.1 MiB<div class="rng">✅ cgroup 50.4 · 42.8 s</div></td><td class="num strong">259.2 MiB<div class="rng">✅ cgroup 74.9 · 44.0 s</div></td>
+        </tr>
+        <tr>
+          <td><span class="dot" style="background:#2563eb"></span><b>rpi RPC</b><div class="sub">rpi --mode rpc（JSONL 协议）</div></td>
+          <td class="num">73.0 MiB</td><td class="num strong">109.6 MiB<div class="rng">✅ cgroup 33.2 · 35.9 s</div></td><td class="num strong">189.1 MiB<div class="rng">✅ cgroup 51.6 · 40.3 s</div></td>
+        </tr>
+        <tr>
+          <td><span class="dot" style="background:#2563eb"></span><b>rpi CLI -p</b><div class="sub">rpi -p（单次打印模式）</div></td>
+          <td class="num">56.5 MiB</td><td class="num strong">96.5 MiB<div class="rng">✅ cgroup 42.6 · 47.9 s</div></td><td class="num strong">154.1 MiB<div class="rng">✅ cgroup 40.2 · 31.0 s</div></td>
+        </tr>
+        <tr>
+          <td><span class="dot" style="background:#7c3aed"></span><b>WorkrPi 无头</b><div class="sub">rpi-work serve（HTTP API）</div></td>
+          <td class="num">99.5 MiB</td><td class="num strong">145.6 MiB<div class="rng">✅ cgroup 66.5 · 38.9 s</div></td><td class="num strong">235.0 MiB<div class="rng">✅ cgroup 458.6 · 53.4 s</div></td>
+        </tr>
+        <tr>
+          <td><span class="dot" style="background:#ea580c"></span><b>pi 1.11（竞品）</b><div class="sub">pi-coding-agent 1.11.0 on Node 22（RPC）</div></td>
+          <td class="num">137.0 MiB</td><td class="num strong">244.7 MiB<div class="rng">✅ cgroup 173.3 · 35.6 s</div></td><td class="num strong">501.7 MiB<div class="rng">✅ cgroup 295.3 · 36.4 s</div></td>
+        </tr>
+        <tr>
+          <td><span class="dot" style="background:#0d9488"></span><b>opencode CLI</b><div class="sub">opencode-ai 1.19.6（Bun，run 模式）</div></td>
+          <td class="num">1292.5 MiB</td><td class="num strong">1440.0 MiB<div class="rng">✅ cgroup 1366.1 · 138.4 s</div></td><td class="num strong">2042.4 MiB<div class="rng">✅ cgroup 1830.3 · 40.7 s</div></td>
+        </tr></tbody>
+    </table>
+    <p class="note" style="margin-top:8px">每格：峰值 RSS（粗体）＋ 验收状态 · cgroup 峰值 · 全部完成的总用时。桌面类（WorkrPi 桌面 / OpenCode Rune）为单窗口应用，未做多开并发。注：WorkRPi 无头并发 4 时 cgroup 458 MiB 中约 343 MiB 是 pytest 产生的文件页缓存，匿名内存 60.6 MiB 与 RSS 235 MiB 一致。</p>
+  </div>
+  <div class="card">
+    <div class="chart-line" style="font-weight:600;color:#475569">
+      <div>并发内存增长</div><div class="chart-bars" style="flex-direction:row;gap:14px;font-size:11px">
+        <span><span class="bar-track" style="display:inline-block;width:12px;height:10px;background:#94a3b8;border-radius:3px"></span> 1 会话</span>
+        <span><span class="bar-track" style="display:inline-block;width:12px;height:10px;background:#2563eb;border-radius:3px"></span> 2 / 4 会话</span>
+      </div><div></div>
+    </div>
+    
+        <div class="chart-line">
+          <div class="chart-name"><span class="dot" style="background:#2563eb"></span>rpi web</div>
+          <div class="chart-bars">
+            <div class="bar-row"><div class="bar-track"><div class="bar-fill" style="width:5.0%;background:#94a3b8"></div></div><span class="bar-val">1 会话 101.2</span></div>
+            <div class="bar-row"><div class="bar-track"><div class="bar-fill" style="width:8.0%;background:#2563eb"></div></div><span class="bar-val">2 会话 164.1</span></div>
+            <div class="bar-row"><div class="bar-track"><div class="bar-fill" style="width:12.7%;background:#2563eb"></div></div><span class="bar-val">4 会话 259.2</span></div>
+          </div>
+        </div>
+        <div class="chart-line">
+          <div class="chart-name"><span class="dot" style="background:#2563eb"></span>rpi RPC</div>
+          <div class="chart-bars">
+            <div class="bar-row"><div class="bar-track"><div class="bar-fill" style="width:3.6%;background:#94a3b8"></div></div><span class="bar-val">1 会话 73.0</span></div>
+            <div class="bar-row"><div class="bar-track"><div class="bar-fill" style="width:5.4%;background:#2563eb"></div></div><span class="bar-val">2 会话 109.6</span></div>
+            <div class="bar-row"><div class="bar-track"><div class="bar-fill" style="width:9.3%;background:#2563eb"></div></div><span class="bar-val">4 会话 189.1</span></div>
+          </div>
+        </div>
+        <div class="chart-line">
+          <div class="chart-name"><span class="dot" style="background:#2563eb"></span>rpi CLI -p</div>
+          <div class="chart-bars">
+            <div class="bar-row"><div class="bar-track"><div class="bar-fill" style="width:2.8%;background:#94a3b8"></div></div><span class="bar-val">1 会话 56.5</span></div>
+            <div class="bar-row"><div class="bar-track"><div class="bar-fill" style="width:4.7%;background:#2563eb"></div></div><span class="bar-val">2 会话 96.5</span></div>
+            <div class="bar-row"><div class="bar-track"><div class="bar-fill" style="width:7.5%;background:#2563eb"></div></div><span class="bar-val">4 会话 154.1</span></div>
+          </div>
+        </div>
+        <div class="chart-line">
+          <div class="chart-name"><span class="dot" style="background:#7c3aed"></span>WorkrPi 无头</div>
+          <div class="chart-bars">
+            <div class="bar-row"><div class="bar-track"><div class="bar-fill" style="width:4.9%;background:#94a3b8"></div></div><span class="bar-val">1 会话 99.5</span></div>
+            <div class="bar-row"><div class="bar-track"><div class="bar-fill" style="width:7.1%;background:#7c3aed"></div></div><span class="bar-val">2 会话 145.6</span></div>
+            <div class="bar-row"><div class="bar-track"><div class="bar-fill" style="width:11.5%;background:#7c3aed"></div></div><span class="bar-val">4 会话 235.0</span></div>
+          </div>
+        </div>
+        <div class="chart-line">
+          <div class="chart-name"><span class="dot" style="background:#ea580c"></span>pi 1.11（竞品）</div>
+          <div class="chart-bars">
+            <div class="bar-row"><div class="bar-track"><div class="bar-fill" style="width:6.7%;background:#94a3b8"></div></div><span class="bar-val">1 会话 137.0</span></div>
+            <div class="bar-row"><div class="bar-track"><div class="bar-fill" style="width:12.0%;background:#ea580c"></div></div><span class="bar-val">2 会话 244.7</span></div>
+            <div class="bar-row"><div class="bar-track"><div class="bar-fill" style="width:24.6%;background:#ea580c"></div></div><span class="bar-val">4 会话 501.7</span></div>
+          </div>
+        </div>
+        <div class="chart-line">
+          <div class="chart-name"><span class="dot" style="background:#0d9488"></span>opencode CLI</div>
+          <div class="chart-bars">
+            <div class="bar-row"><div class="bar-track"><div class="bar-fill" style="width:63.3%;background:#94a3b8"></div></div><span class="bar-val">1 会话 1292.5</span></div>
+            <div class="bar-row"><div class="bar-track"><div class="bar-fill" style="width:70.5%;background:#0d9488"></div></div><span class="bar-val">2 会话 1440.0</span></div>
+            <div class="bar-row"><div class="bar-track"><div class="bar-fill" style="width:100.0%;background:#0d9488"></div></div><span class="bar-val">4 会话 2042.4</span></div>
+          </div>
+        </div>
+  </div>
+
+  <h2>4 · 插件变量对照（同一任务：无插件 vs 加载 9 个 rpi 插件）</h2>
+  <div class="card" style="padding:10px 16px 14px;overflow-x:auto">
+    <table>
+      <thead><tr>
+        <th>入口</th><th class="num">无插件 RSS</th><th class="num">无插件 cgroup</th>
+        <th class="num">+9 插件 RSS</th><th class="num">+9 插件 cgroup</th>
+        <th class="num">RSS 差</th><th class="num">cgroup 差</th><th class="num">验收 / 用时</th>
+      </tr></thead>
+      <tbody>
+        <tr>
+          <td><span class="dot" style="background:#2563eb"></span><b>rpi web</b><div class="sub">rpi --webserver（HTTP API）</div></td>
+          <td class="num">101.2 MiB</td>
+          <td class="num">39.2 MiB</td>
+          <td class="num strong">130.7 MiB</td>
+          <td class="num">48.2 MiB</td>
+          <td class="num">+29.5 MiB</td>
+          <td class="num">+8.9 MiB</td>
+          <td class="num">✅ 13.8 s</td>
+        </tr>
+        <tr>
+          <td><span class="dot" style="background:#2563eb"></span><b>rpi RPC</b><div class="sub">rpi --mode rpc（JSONL 协议）</div></td>
+          <td class="num">73.0 MiB</td>
+          <td class="num">27.1 MiB</td>
+          <td class="num strong">78.2 MiB</td>
+          <td class="num">31.9 MiB</td>
+          <td class="num">+5.2 MiB</td>
+          <td class="num">+4.8 MiB</td>
+          <td class="num">✅ 56.1 s</td>
+        </tr>
+        <tr>
+          <td><span class="dot" style="background:#2563eb"></span><b>rpi CLI -p</b><div class="sub">rpi -p（单次打印模式）</div></td>
+          <td class="num">56.5 MiB</td>
+          <td class="num">26.7 MiB</td>
+          <td class="num strong">76.1 MiB</td>
+          <td class="num">36.7 MiB</td>
+          <td class="num">+19.6 MiB</td>
+          <td class="num">+10.0 MiB</td>
+          <td class="num">✅ 20.6 s</td>
+        </tr>
+        <tr>
+          <td><span class="dot" style="background:#2563eb"></span><b>rpi TUI</b><div class="sub">rpi --native-tui（PTY 终端界面）</div></td>
+          <td class="num">40.5 MiB</td>
+          <td class="num">7.9 MiB</td>
+          <td class="num strong">89.2 MiB</td>
+          <td class="num">33.6 MiB</td>
+          <td class="num">+48.7 MiB</td>
+          <td class="num">+25.7 MiB</td>
+          <td class="num">✅ 22.7 s</td>
+        </tr>
+        <tr>
+          <td><span class="dot" style="background:#7c3aed"></span><b>WorkrPi 无头</b><div class="sub">rpi-work serve（HTTP API）</div></td>
+          <td class="num">99.5 MiB</td>
+          <td class="num">33.0 MiB</td>
+          <td class="num strong">107.7 MiB</td>
+          <td class="num">40.5 MiB</td>
+          <td class="num">+8.2 MiB</td>
+          <td class="num">+7.5 MiB</td>
+          <td class="num">✅ 21.9 s</td>
+        </tr>
+        <tr>
+          <td><span class="dot" style="background:#7c3aed"></span><b>WorkrPi 桌面</b><div class="sub">WorkrPi 0.1.79 GPUI（Xvfb+lavapipe）</div></td>
+          <td class="num">414.0 MiB</td>
+          <td class="num">174.0 MiB</td>
+          <td class="num strong">417.4 MiB</td>
+          <td class="num">245.8 MiB</td>
+          <td class="num">+3.4 MiB</td>
+          <td class="num">+71.8 MiB</td>
+          <td class="num">✅ 17.2 s</td>
+        </tr></tbody>
+    </table>
+    <p class="note" style="margin-top:8px">插件 = <code>~/.rpi/agent/extensions/*.so</code> 中的 9 个：ask_user / codemode / office / orchestrator / permission_gate / plan_mode / subagents / todo / voice_input（web 入口另需 rpi-web.so）。无插件列来自第 1 节 3 轮中位数，插件列是单轮；单轮会叠加模型工具路径波动（例如是否 fork bash 子进程），小幅差异（±20 MiB）不宜过度解读。</p>
+  </div>
+
+  <h2>5 · 长上下文（6 轮读取 8 个 ~400 KB bundle，上下文随轮次增长）</h2>
+  <div class="card" style="padding:10px 16px 14px;overflow-x:auto">
+    <table>
+      <thead><tr>
+        <th>入口</th><th class="num">验收</th><th class="num">总用时</th><th class="num">峰值 RSS</th>
+        <th class="num">cgroup 峰值</th><th>每轮用时</th>
+      </tr></thead>
+      <tbody>
+        <tr>
+          <td><span class="dot" style="background:#2563eb"></span><b>rpi RPC</b><div class="sub">rpi --mode rpc（JSONL 协议）</div></td>
+          <td class="num">✅ 8/8</td>
+          <td class="num">384.4 s</td>
+          <td class="num strong">67.5 MiB</td>
+          <td class="num">40.6 MiB</td>
+          <td class="note">37.2s / 63.7s / 93.4s / 117.3s / 64.5s / 8.1s</td>
+        </tr></tbody>
+    </table>
+    <p class="note" style="margin-top:8px">验收 = 最后一轮回答是否忆起 8 个特殊标记（≥6 个视为通过）。</p>
+  </div>
+
+  <h2>6 · 指标释义</h2>
+  <div class="card">
+    <div class="defs">
+      <div><b>峰值 RSS</b>：整棵进程树（含子进程、bash/python 工具进程）在 200ms 采样下的最大 RSS 总和。包含共享库与文件页，因此桌面 GUI 会被放大。</div>
+      <div><b>峰值 Anon（RssAnon）</b>：匿名私有内存，最能反映「真正的堆内存占用」。不受共享库、字体、纹理等文件映射的影响。</div>
+      <div><b>cgroup 峰值</b>：内核在专用 cgroup v2 叶子中记录的 <code>memory.peak</code>，含匿名内存 + 文件缓存，是最严格、不可漏采的整树口径。</div>
+      <div><b>空载 RSS</b>：常驻型入口启动完成后、不做任何事时的稳态 RSS（取采样尾部中位，避开启动瞬间）。</div>
+      <div><b>就绪</b>：从启动到入口可用（RPC 发出 ready / HTTP health 200 / TUI 首帧）的耗时；rpi CLI 为单次进程，无此状态。</div>
+      <div><b>工具调用</b>：模型实际发起的工具调用次数（不同入口对事件口径的暴露能力不同，— 表示该入口未暴露）。</div>
+      <div><b>3 轮中位数</b>：模型每次的工具调用路径不同（例如是否 fork bash 子进程），单轮会有波动；中位数 + 灰色范围能看出波动幅度。</div>
+      <div><b>测量方法</b>：每个入口单独放入一个 cgroup v2 叶子（<code>memory.peak</code>），同时每 200ms 采样一次整棵进程树的 <code>/proc</code> 数据；监督脚本仍在 cgroup 外，不计入结果。</div>
+    </div>
+  </div>
+
+  <h2>7 · 关键结论</h2>
+  <div class="take">
+    <div class="card"><b>rpi 内核四入口同量级</b>
+      <p>同一任务：CLI 56.5 / RPC 73.1 / TUI 40.5 / web 101.2 MiB 峰值 RSS（cgroup 26.7 / 27.1 / 7.9 / 39.2）。差异主要来自运行形态：web 多 HTTP 服务层与每会话子进程，CLI 是一次性进程。</p></div>
+    <div class="card"><b>WorkrPi 无头与 rpi 内核同量级</b>
+      <p>空载 16.4 MiB（最轻），任务峰值 99.5 MiB RSS / 33.0 cgroup。节点本体极轻，会话仍由 rpi RPC 子进程执行。</p></div>
+    <div class="card"><b>桌面 GUI 是重量级</b>
+      <p>WorkrPi 桌面任务峰值 414 MiB RSS / 174 cgroup；但大量 RSS 是 Vulkan / X11 / 字体的文件映射，真正的匿名内存只有 64–121 MiB。</p></div>
+    <div class="card"><b>竞品：pi 约 2× rpi；opencode 是另一个量级</b>
+      <p>pi 1.11（Node 22）：137 MiB RSS / 94.6 cgroup，约 rpi RPC 的 1.9×；opencode CLI（Bun）1.29 GB RSS / 1.37 GB cgroup，opencode Rune 桌面 825 MiB RSS / 1.29 GB cgroup — 一个数量级之上。</p></div>
+    <div class="card"><b>并发：rpi 系列线性可控</b>
+      <p>rpi-web 4 会话 259 MiB（1 会话 101），rpi-rpc 4 进程 189 MiB，WorkrPi 无头 4 会话 235 MiB；pi 4 进程 502 MiB；opencode 4 进程 2.04 GB。</p></div>
+    <div class="card"><b>插件会抬高内存，但量级不变</b>
+      <p>加载 9 个插件后，rpi 各入口峰值 RSS 增加约 5–27 MiB（web 101→131，CLI 56→76，RPC 73→78）；WorkrPi 桌面临界（414→417）。插件变量单独列出，不混入主表。</p></div>
+  </div>
+
+  <div class="foot">
+    模型：teleai/Xing4.1-Preview，thinking=low，1M 上下文。任务：shop_tdd（修 shop/store.py + shop/cart.py，5 个 pytest 全绿，外部独立验证）。<br>
+    测量：每入口独立 cgroup v2 叶子（内核 memory.peak）＋ 200ms 进程树采样（RSS / RssAnon / HWM / 线程 / FD）；Xvfb 显示服务器在 cgroup 外。<br>
+    控制变量：无插件为默认（仅注入 teleai provider 配置）；插件对照单独一组（同一 9 个 ~/.rpi/agent/extensions/*.so）；每入口独立 agent 目录与项目副本。<br>
+    说明：opencode CLI 因 Bun 运行时与依赖下载/模型响应特性，3 轮用时较长（107–115 s），已如实记录；rpi TUI 3 轮中模型有 2 轮未 fork bash 子进程，故 RSS 波动已在范围中标注。<br>
+    数据与脚本：/home/ubuntu/rpi-perf-eval/results/（c-*.json、part_c_summary.json）· scripts/part_c_*.py · scripts/aggregate_c.py。
   </div>
 </div>
-
-<div class="foot">
-  任务：同一 <code>shop_tdd</code>（修复 shop/store.py + cart.py 5 处 bug，使 tests/test_shop_spec.py 5 个测试全过，外部独立 pytest 验证）。<br>
-  测量：每个入口独立 cgroup v2 叶子（memory.peak 内核精确）+ 200ms 进程树采样（RSS / RssAnon / HWM / 线程 / FD）。监督进程在 cgroup 外。<br>
-  模型：teleai/Xing4.1-Preview，thinking=low，1M 上下文；所有入口固定同一参数。<br>
-  数据与脚本：<code>/home/ubuntu/rpi-perf-eval/results/</code> · <code>scripts/part_b5_entries.py</code> · 报告 <code>WORKRPI-PERF-REPORT.md</code>。
-</div>
-
 </body>
 </html>
