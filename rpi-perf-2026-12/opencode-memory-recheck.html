@@ -1,6 +1,6 @@
 <!DOCTYPE html>
 <html lang="zh-CN"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <title>opencode 内存复核 · 隔离重测</title>
 <style>
 :root{--bg:#f6f7fb;--card:#fff;--ink:#161b25;--sub:#6b7280;--line:#e5e7eb;--blue:#2563eb;--teal:#0d9488;--orange:#ea580c}
@@ -25,7 +25,26 @@ code{background:#f1f3f7;padding:1px 5px;border-radius:4px;font-size:12px}
 .note{font-size:12px;color:var(--sub);margin:8px 0 0}
 ul{margin:8px 0 0;padding-left:20px}li{margin:4px 0}
 .foot{font-size:12px;color:var(--sub);margin-top:28px;border-top:1px solid var(--line);padding-top:14px}
-@media(max-width:760px){.kpis{grid-template-columns:repeat(2,1fr)}}
+@media(max-width:760px){
+  html,body{max-width:100%;overflow-x:hidden}
+  .wrap{padding:22px 14px 44px}
+  h1{font-size:23px}
+  .kpis{grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+  .kpi{padding:11px 12px;min-width:0}
+  .kpi .v{font-size:20px}
+  .card{padding:14px;overflow-x:auto;min-width:0}
+  table{min-width:0}
+  thead{display:none}
+  table tbody,table tr,table td{display:block;width:100%}
+  table tr{border:1px solid #e5e9f0;border-radius:10px;padding:8px 10px;margin:0 0 10px;background:#fcfdff}
+  table td{border:none;padding:3px 0;text-align:left;white-space:normal;font-size:12.5px}
+  table td::before{content:attr(data-label);display:inline-block;min-width:84px;font-size:11px;color:#94a3b8;margin-right:8px}
+  table td:first-child{padding-bottom:5px;margin-bottom:4px;border-bottom:1px solid #eef2f7}
+  table td:first-child::before{display:none}
+  table td:first-child b{font-size:14px}
+  td.num,th.num{text-align:left}
+  .mini{margin-left:0}
+}
 </style></head><body><div class="wrap">
 <h1>opencode 内存复核：隔离重测结果</h1>
 <p class="lead">针对「CLI 与 Rune 内存占用异常偏高」的质疑，使用最小化环境、独立 cgroup、独立目录逐进程复测 · 2026-12-25</p>
@@ -51,14 +70,14 @@ ul{margin:8px 0 0;padding-left:20px}li{margin:4px 0}
 <table>
 <thead><tr><th>入口</th><th class="num">轮次</th><th class="num">任务用时</th><th class="num">峰值 RSS</th><th class="num">峰值 Anon</th><th class="num">cgroup 峰值</th><th class="num">验收</th></tr></thead>
 <tbody>
-<tr><td rowspan="4"><b>opencode CLI</b><div class="mini">npm opencode-ai 1.19.6 · Bun</div></td><td>1</td><td class="num">21.9 s</td><td class="num strong">608.0 MiB</td><td class="num">511.4 MiB</td><td class="num">566.5 MiB</td><td><span class="tag ok">通过</span></td></tr>
-<tr><td>2</td><td class="num">13.3 s</td><td class="num strong">580.3 MiB</td><td class="num">495.1 MiB</td><td class="num">531.8 MiB</td><td><span class="tag ok">通过</span></td></tr>
-<tr><td>3</td><td class="num">22.7 s</td><td class="num strong">605.8 MiB</td><td class="num">509.2 MiB</td><td class="num">556.7 MiB</td><td><span class="tag ok">通过</span></td></tr>
-<tr><td><b>中位</b></td><td class="num">21.9 s</td><td class="num strong">605.8 MiB</td><td class="num">509.2 MiB</td><td class="num">556.7 MiB</td><td></td></tr>
-<tr><td rowspan="4"><b>OpenCode (Rune)</b><div class="mini">Rust/GPUI + 内置 opencode-cli serve</div></td><td>1</td><td class="num">58.6 s</td><td class="num strong">620.7 MiB</td><td class="num">319.5 MiB</td><td class="num">1214.5 MiB</td><td><span class="tag ok">通过</span></td></tr>
-<tr><td>2</td><td class="num">24.5 s</td><td class="num strong">629.6 MiB</td><td class="num">329.5 MiB</td><td class="num">930.0 MiB</td><td><span class="tag ok">通过</span></td></tr>
-<tr><td>3</td><td class="num">17.5 s</td><td class="num strong">657.7 MiB</td><td class="num">349.8 MiB</td><td class="num">837.4 MiB</td><td><span class="tag ok">通过</span></td></tr>
-<tr><td><b>中位</b></td><td class="num">24.5 s</td><td class="num strong">629.6 MiB</td><td class="num">329.5 MiB</td><td class="num">930.0 MiB</td><td></td></tr>
+<tr><td data-label="入口" rowspan="4"><b>opencode CLI</b><div class="mini">npm opencode-ai 1.19.6 · Bun</div></td><td data-label="轮次">1</td><td data-label="任务用时" class="num">21.9 s</td><td data-label="峰值 RSS" class="num strong">608.0 MiB</td><td data-label="峰值 Anon" class="num">511.4 MiB</td><td data-label="cgroup 峰值" class="num">566.5 MiB</td><td data-label="验收"><span class="tag ok">通过</span></td></tr>
+<tr><td data-label="入口">2</td><td data-label="轮次" class="num">13.3 s</td><td data-label="任务用时" class="num strong">580.3 MiB</td><td data-label="峰值 RSS" class="num">495.1 MiB</td><td data-label="峰值 Anon" class="num">531.8 MiB</td><td data-label="cgroup 峰值"><span class="tag ok">通过</span></td></tr>
+<tr><td data-label="入口">3</td><td data-label="轮次" class="num">22.7 s</td><td data-label="任务用时" class="num strong">605.8 MiB</td><td data-label="峰值 RSS" class="num">509.2 MiB</td><td data-label="峰值 Anon" class="num">556.7 MiB</td><td data-label="cgroup 峰值"><span class="tag ok">通过</span></td></tr>
+<tr><td data-label="入口"><b>中位</b></td><td data-label="轮次" class="num">21.9 s</td><td data-label="任务用时" class="num strong">605.8 MiB</td><td data-label="峰值 RSS" class="num">509.2 MiB</td><td data-label="峰值 Anon" class="num">556.7 MiB</td><td data-label="cgroup 峰值"></td></tr>
+<tr><td data-label="入口" rowspan="4"><b>OpenCode (Rune)</b><div class="mini">Rust/GPUI + 内置 opencode-cli serve</div></td><td data-label="轮次">1</td><td data-label="任务用时" class="num">58.6 s</td><td data-label="峰值 RSS" class="num strong">620.7 MiB</td><td data-label="峰值 Anon" class="num">319.5 MiB</td><td data-label="cgroup 峰值" class="num">1214.5 MiB</td><td data-label="验收"><span class="tag ok">通过</span></td></tr>
+<tr><td data-label="入口">2</td><td data-label="轮次" class="num">24.5 s</td><td data-label="任务用时" class="num strong">629.6 MiB</td><td data-label="峰值 RSS" class="num">329.5 MiB</td><td data-label="峰值 Anon" class="num">930.0 MiB</td><td data-label="cgroup 峰值"><span class="tag ok">通过</span></td></tr>
+<tr><td data-label="入口">3</td><td data-label="轮次" class="num">17.5 s</td><td data-label="任务用时" class="num strong">657.7 MiB</td><td data-label="峰值 RSS" class="num">349.8 MiB</td><td data-label="峰值 Anon" class="num">837.4 MiB</td><td data-label="cgroup 峰值"><span class="tag ok">通过</span></td></tr>
+<tr><td data-label="入口"><b>中位</b></td><td data-label="轮次" class="num">24.5 s</td><td data-label="任务用时" class="num strong">629.6 MiB</td><td data-label="峰值 RSS" class="num">329.5 MiB</td><td data-label="峰值 Anon" class="num">930.0 MiB</td><td data-label="cgroup 峰值"></td></tr>
 </tbody></table>
 <p class="note">严格环境白名单：<code>PATH, LANG, NO_PROXY, HOME, XDG_*, OPENCODE_DISABLE_AUTOUPDATE, OPENCODE_DISABLE_MODELS_FETCH</code>，Rune 另保留 <code>DISPLAY, TELEAI_API_KEY, VK_ICD_FILENAMES, LIBGL_ALWAYS_SOFTWARE</code>。每轮独立项目副本、独立 agent 目录、独立 cgroup v2 叶子，200 ms 进程树采样；任务结束后由外部 pytest 独立验证。Rune 的 cgroup 仍明显高于 RSS，是因为文件页（GPU/Vulkan/字体/二进制映射）计入 cgroup。</p>
 </div>
@@ -68,10 +87,10 @@ ul{margin:8px 0 0;padding-left:20px}li{margin:4px 0}
 <table>
 <thead><tr><th>入口 / 指标</th><th class="num">原报告 3 轮中位</th><th class="num">隔离复核 3 轮中位</th><th class="num">差异</th><th>原因</th></tr></thead>
 <tbody>
-<tr><td><b>opencode CLI</b> 峰值 RSS</td><td class="num">1292.5 MiB</td><td class="num strong">605.8 MiB</td><td class="num">−686.7 MiB</td><td>原 3 轮均落在长输出/高 GC 路径；复核 3 轮均走正常短路径</td></tr>
-<tr><td><b>opencode CLI</b> cgroup 峰值</td><td class="num">1372.4 MiB</td><td class="num strong">556.7 MiB</td><td class="num">−815.7 MiB</td><td>同上（匿名内存为主）</td></tr>
-<tr><td><b>OpenCode (Rune)</b> 峰值 RSS</td><td class="num">824.5 MiB</td><td class="num strong">629.6 MiB</td><td class="num">−194.9 MiB</td><td>最小化环境减少 GUI/服务常驻映射；原环境含 DBus/GH_TOKEN 等</td></tr>
-<tr><td><b>OpenCode (Rune)</b> cgroup 峰值</td><td class="num">1294.6 MiB</td><td class="num strong">930.0 MiB</td><td class="num">−364.6 MiB</td><td>文件页减少（837–1215 MiB 仍随任务波动）</td></tr>
+<tr><td data-label="入口 / 指标"><b>opencode CLI</b> 峰值 RSS</td><td data-label="原报告 3 轮中位" class="num">1292.5 MiB</td><td data-label="隔离复核 3 轮中位" class="num strong">605.8 MiB</td><td data-label="差异" class="num">−686.7 MiB</td><td data-label="原因">原 3 轮均落在长输出/高 GC 路径；复核 3 轮均走正常短路径</td></tr>
+<tr><td data-label="入口 / 指标"><b>opencode CLI</b> cgroup 峰值</td><td data-label="原报告 3 轮中位" class="num">1372.4 MiB</td><td data-label="隔离复核 3 轮中位" class="num strong">556.7 MiB</td><td data-label="差异" class="num">−815.7 MiB</td><td data-label="原因">同上（匿名内存为主）</td></tr>
+<tr><td data-label="入口 / 指标"><b>OpenCode (Rune)</b> 峰值 RSS</td><td data-label="原报告 3 轮中位" class="num">824.5 MiB</td><td data-label="隔离复核 3 轮中位" class="num strong">629.6 MiB</td><td data-label="差异" class="num">−194.9 MiB</td><td data-label="原因">最小化环境减少 GUI/服务常驻映射；原环境含 DBus/GH_TOKEN 等</td></tr>
+<tr><td data-label="入口 / 指标"><b>OpenCode (Rune)</b> cgroup 峰值</td><td data-label="原报告 3 轮中位" class="num">1294.6 MiB</td><td data-label="隔离复核 3 轮中位" class="num strong">930.0 MiB</td><td data-label="差异" class="num">−364.6 MiB</td><td data-label="原因">文件页减少（837–1215 MiB 仍随任务波动）</td></tr>
 </tbody></table>
 </div>
 
