@@ -28,6 +28,7 @@ import uuid
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 from core import (  # noqa: E402
+    BENCH_ROOT,
     CgroupV2,
     NODE22,
     PI_1110_CLI,
@@ -412,8 +413,8 @@ def run_opencode_cli(label: str, mode: str = "teleai-noext", episodes: int = 1) 
     bin_dir = root / "bin"
     bin_dir.mkdir(exist_ok=True)
     rg = bin_dir / "rg"
-    rg.write_text("#!/bin/sh\nexec <BENCH_ROOT>/pyenv/bin/python "
-                  "<BENCH_ROOT>/scripts/rg_shim.py \"$@\"\n")
+    rg.write_text(f"#!/bin/sh\nexec {BENCH_ROOT}/pyenv/bin/python "
+                  f"{BENCH_ROOT}/scripts/rg_shim.py \"$@\"\n")
     rg.chmod(0o755)
     def episode_env(i: int) -> dict:
         """Separate XDG data/state per episode: opencode shares one SQLite DB in
@@ -427,7 +428,7 @@ def run_opencode_cli(label: str, mode: str = "teleai-noext", episodes: int = 1) 
             "XDG_STATE_HOME": str(root / f"oc-state{suffix}"),
             "OPENCODE_DISABLE_AUTOUPDATE": "true",
             "OPENCODE_DISABLE_MODELS_FETCH": "1",
-            "PATH": f"{bin_dir}:<BENCH_ROOT>/node22/bin:" + clean_env()["PATH"],
+            "PATH": f"{bin_dir}:{BENCH_ROOT}/node22/bin:" + clean_env()["PATH"],
         })
     (root / "home").mkdir(exist_ok=True)
     cg = CgroupV2(label)
@@ -562,7 +563,7 @@ class RuneDesktop:
             "TELEAI_API_KEY": p["apiKey"],
             "VK_ICD_FILENAMES": "/usr/share/vulkan/icd.d/lvp_icd.json",
             "LIBGL_ALWAYS_SOFTWARE": "1",
-            "PATH": "<BENCH_ROOT>/node22/bin:" + clean_env()["PATH"],
+            "PATH": f"{BENCH_ROOT}/node22/bin:" + clean_env()["PATH"],
             "NO_PROXY": "127.0.0.1,localhost",
         })
         self.cg = CgroupV2(self.label)
@@ -727,7 +728,7 @@ def run_opencode_rune(label: str, mode: str = "teleai-noext", episodes: int = 1)
 
 def run_workrpi_desktop(label: str, mode: str = "teleai-noext", episodes: int = 1) -> dict:
     """Reuse DesktopRun from part_b3; episodes=1 (single window desktop)."""
-    from part_b3_workrpi_desktop import DesktopRun
+    from desktop_runner import DesktopRun
     dr = DesktopRun(name=label, prompt=PROMPT, mode=mode, task_kind="shop_tdd")
     # DesktopRun already builds its own root; run() executes the full desktop task flow
     raw = dr.run()

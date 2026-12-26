@@ -13,9 +13,10 @@ Sections:
 from __future__ import annotations
 
 import json
+import os
 import pathlib
 
-BASE = pathlib.Path("/home/ubuntu/rpi-perf-eval")
+BASE = pathlib.Path(os.environ.get("BENCH_ROOT", pathlib.Path.home() / "rpi-perf-eval"))
 RES = BASE / "results"
 OUT = BASE / "rpi-entries-compare-v2.html"
 

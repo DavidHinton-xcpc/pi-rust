@@ -25,6 +25,7 @@ import uuid
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 from core import (  # noqa: E402
+    BENCH_ROOT,
     CgroupV2,
     NODE22,
     PI_1110_CLI,
@@ -38,7 +39,7 @@ from core import (  # noqa: E402
     read_proc,
 )
 
-BASE = pathlib.Path("/home/ubuntu/rpi-perf-eval")
+BASE = BENCH_ROOT
 OUT = BASE / "results"
 OUT.mkdir(parents=True, exist_ok=True)
 
@@ -53,16 +54,136 @@ RUNE_CLI = str(BASE / "downloads/rune-extract/squashfs-root/usr/share/opencode-r
 
 PROMPT = (
     "We have a small Python package `shop` in the current directory (store.py, cart.py) with known bugs. "
-    "Read the files and run the test suite using `<BENCH_ROOT>/pyenv/bin/python -m pytest -q` "
+    f"Read the files and run the test suite using `{BASE}/pyenv/bin/python -m pytest -q` "
     "(ignore any missing dependencies, our tests only use shop package). "
     "Fix ALL bugs in shop/store.py and shop/cart.py so every test in tests/test_shop_spec.py passes. "
     "Do NOT modify tests/test_shop_spec.py. Iterate until tests pass, then reply with a short summary."
 )
 
 
+def build_stock_fixture(d: pathlib.Path, with_bugs: bool = True):
+    """Create a small multi-module Python project for bug-fix / TDD tasks."""
+    (d / "shop").mkdir(parents=True, exist_ok=True)
+    (d / "shop/__init__.py").write_text("from .store import Store\nfrom .cart import Cart\n")
+    (d / "shop/store.py").write_text('''import json
+from pathlib import Path
+
+class Store:
+    def __init__(self, path):
+        self.path = Path(path)
+        self.items = {}
+        if self.path.exists():
+            self.items = json.loads(self.path.read_text())
+
+    def add_item(self, sku, name, price, stock=0):
+        if sku in self.items:
+            raise ValueError(f"duplicate sku: {sku}")
+        self.items[sku] = {"name": name, "price": price, "stock": stock}
+        self._save()
+
+    def _save(self):
+        self.path.write_text(json.dumps(self.items, indent=2, sort_keys=True))
+
+    def discount(self, percent):
+        """Apply percentage discount in-place to all item prices. BUG: negative discount increases."""
+        for item in self.items.values():
+            item["price"] = round(item["price"] * (1 - percent / 100), 2)
+        self._save()
+
+    def total_value(self):
+        return sum(i["price"] * i["stock"] for i in self.items.values())
+''')
+    (d / "shop/cart.py").write_text('''from .store import Store
+
+class Cart:
+    def __init__(self, store: Store):
+        self.store = store
+        self.lines = {}
+
+    def add(self, sku, qty=1):
+        # BUG: does not validate stock or qty > 0
+        self.lines[sku] = self.lines.get(sku, 0) + qty
+
+    def remove(self, sku, qty=1):
+        self.lines[sku] = self.lines.get(sku, 0) - qty
+        if self.lines[sku] <= 0:
+            self.lines.pop(sku, None)
+
+    def subtotal(self):
+        return round(sum(self.store.items[sku]["price"] * qty for sku, qty in self.lines.items()), 2)
+
+    def checkout(self):
+        """BUG: reduces stock AFTER saving nothing or in wrong order and double-charges on retries. Fix atomicity: validate all lines first; if any line fails (missing sku, insufficient stock, qty<=0), leave store and cart unchanged and raise ValueError. Otherwise persist stock decrement to disk via store._save() and clear cart. Return total price."""
+        total = self.subtotal()
+        for sku, qty in self.lines.items():
+            item = self.store.items[sku]
+            item["stock"] -= qty
+        self.store._save()
+        self.lines.clear()
+        return total
+''')
+    (d / "tests").mkdir(exist_ok=True)
+    (d / "tests/test_shop_spec.py").write_text('''import json, pytest
+from shop.store import Store
+from shop.cart import Cart
+
+def test_discount_rejects_negative(tmp_path):
+    s = Store(tmp_path / "s.json")
+    s.add_item("A", "Apple", 10.0, 5)
+    with pytest.raises(ValueError):
+        s.discount(-10)
+    assert s.items["A"]["price"] == 10.0
+
+def test_discount_range(tmp_path):
+    s = Store(tmp_path / "s.json")
+    s.add_item("A", "Apple", 100.0, 2)
+    s.discount(25)
+    assert s.items["A"]["price"] == 75.0
+    with pytest.raises(ValueError):
+        s.discount(150)
+
+def test_cart_rejects_overstock_and_nonpositive(tmp_path):
+    s = Store(tmp_path / "s.json")
+    s.add_item("A", "Apple", 3.5, 2)
+    c = Cart(s)
+    with pytest.raises(ValueError):
+        c.add("A", 5)
+    with pytest.raises(ValueError):
+        c.add("A", 0)
+    with pytest.raises(ValueError):
+        c.add("MISSING", 1)
+    c.add("A", 2)
+    assert c.subtotal() == 7.0
+
+def test_checkout_atomic_failure(tmp_path):
+    s = Store(tmp_path / "s.json")
+    s.add_item("A", "Apple", 5.0, 2)
+    s.add_item("B", "Banana", 2.0, 5)
+    c = Cart(s)
+    c.lines["A"] = 1
+    c.lines["B"] = 10  # too many!
+    with pytest.raises(ValueError):
+        c.checkout()
+    # Store on disk must still have 2 A and 5 B, and cart must be unchanged
+    s2 = Store(tmp_path / "s.json")
+    assert s2.items["A"]["stock"] == 2
+    assert s2.items["B"]["stock"] == 5
+    assert c.lines == {"A": 1, "B": 10}
+
+def test_checkout_success_and_persistence(tmp_path):
+    s = Store(tmp_path / "s.json")
+    s.add_item("A", "Apple", 5.0, 3)
+    c = Cart(s)
+    c.add("A", 2)
+    total = c.checkout()
+    assert total == 10.0
+    assert c.lines == {}
+    assert Store(tmp_path / "s.json").items["A"]["stock"] == 1
+''')
+
+
 def build_shop_fixture(proj: pathlib.Path):
     """shop_tdd fixture (identical to Part B)."""
-    from part_b1_real_tasks import build_stock_fixture
     proj.mkdir(parents=True, exist_ok=True)
     build_stock_fixture(proj)
 

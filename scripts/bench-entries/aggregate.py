@@ -12,10 +12,11 @@ from __future__ import annotations
 
 import glob
 import json
+import os
 import pathlib
 import statistics as st
 
-BASE = pathlib.Path("/home/ubuntu/rpi-perf-eval")
+BASE = pathlib.Path(os.environ.get("BENCH_ROOT", pathlib.Path.home() / "rpi-perf-eval"))
 RES = BASE / "results"
 OUT = RES / "bench_entries_summary.json"
 

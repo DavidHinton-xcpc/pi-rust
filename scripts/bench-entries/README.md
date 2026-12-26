@@ -10,12 +10,14 @@
 - `idle.py`、`longctx.py`、`desktop_conc.py`：空闲基线、长上下文、桌面端并发。
 - `run.py`：阶段性命令入口。
 - `aggregate.py`、`report.py`：汇总与 HTML 报告生成。
-- `cg_launch.c`：setuid 辅助程序源码（如需内核精确 `memory.peak` 时编译安装）。
 - `rg_shim.py`：离线环境 opencode 的本地 `rg` 兼容 shim。
 
 ## 使用前提
 
-- Linux + cgroup v2；被测进程需要能进入专用 cgroup 叶子（本机通过 `bin/cg-launch` setuid helper）。
+- Linux + cgroup v2；被测进程需要能进入专用 cgroup 叶子。**无需 setuid 或 sudo**：叶子的创建、进程加入和删除都用当前用户凭据完成。
+  默认在当前进程所属 cgroup 的**可写委派子树**中自动寻找位置；也可用 `BENCH_CGROUP_ROOT` 显式指定一个预先创建并委派给当前用户的 cgroup v2 目录。
+  （典型做法：用 systemd 的 user delegation 把 cgroup 子树交给本次运行的用户，或在一个已拥有 `memory` 控制器的用户 cgroup 内运行。）
+- `BENCH_ROOT`（默认 `$HOME/rpi-perf-eval`）：固定测试夹具与外部二进制根目录；可用同名环境变量覆盖。
 - Python 3.12、Node 22、Xvfb、xdotool。
 - 固定模型 provider 配置在 `~/.rpi/agent/models.json`。
 - 外部模型与竞品二进制（WorkrPi、pi、opencode CLI、OpenCode Rune）路径按本机环境在 `core.py` / `harness.py` 中配置。
@@ -31,7 +33,7 @@ python3 scripts/bench-entries/aggregate.py
 python3 scripts/bench-entries/report.py
 ```
 
-结果写入 `BENCH_ROOT/results/c-*.json`（默认 `/home/ubuntu/rpi-perf-eval`），由 `aggregate.py` 汇总为 `bench_entries_summary.json`，最终生成 HTML 报告。
+结果写入 `$BENCH_ROOT/results/c-*.json`（默认 `~/rpi-perf-eval/results`），由 `aggregate.py` 汇总为 `bench_entries_summary.json`，最终生成 HTML 报告。
 
 ## 口径
 

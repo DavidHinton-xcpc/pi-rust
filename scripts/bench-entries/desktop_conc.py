@@ -26,9 +26,92 @@ import time
 import uuid
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
-from core import CgroupV2, RPI_150, descendants, mib, read_proc
+from core import BENCH_ROOT, CgroupV2, RPI_150, descendants, mib, read_proc
 from harness import PROMPT, OUT, TreeSampler, build_shop_fixture, verify_shop, save
 from drivers.rpi import RpcSession
+
+
+class ProcTimeline:
+    """200ms sample with per-PID cmdline / rss / anon."""
+
+    def __init__(self, cg, roots_fn, interval=0.2):
+        self.cg = cg
+        self.roots_fn = roots_fn
+        self.interval = interval
+        self.samples = []
+        self._stop = False
+
+    def start(self):
+        threading.Thread(target=self._run, daemon=True).start()
+
+    def stop(self):
+        self._stop = True
+
+    def _run(self):
+        while not self._stop:
+            try:
+                roots = self.roots_fn()
+                if isinstance(roots, int):
+                    roots = [roots]
+                pids = []
+                for r in roots or []:
+                    if r:
+                        pids += [r] + descendants(r)
+                pids = sorted(set(pids))
+                procs = []
+                for p in pids:
+                    rp = read_proc(p)
+                    if rp:
+                        try:
+                            cmd = pathlib.Path(f"/proc/{p}/cmdline").read_bytes().replace(b"\0", b" ").decode(errors="replace").strip()
+                        except Exception:
+                            cmd = ""
+                        procs.append({"pid": p, "rss": rp["rss"], "anon": rp["anon"],
+                                      "file": rp["file"], "cmd": cmd[:220]})
+                st = self.cg.read() or {}
+                self.samples.append({
+                    "t": round(time.time(), 3),
+                    "procs": procs,
+                    "cg_peak": st.get("memory.peak"),
+                    "cg_current": st.get("memory.current"),
+                })
+            except Exception:
+                pass
+            time.sleep(self.interval)
+
+    def write(self, path: pathlib.Path):
+        # compact: keep only peak sample + every 2s + first/last
+        ss = self.samples
+        if not ss:
+            path.write_text("{}")
+            return
+        pk = max(ss, key=lambda s: sum(p["rss"] for p in s["procs"]))
+        idx = {0, len(ss) - 1, ss.index(pk)}
+        for i in range(0, len(ss), 10):
+            idx.add(i)
+        slim = []
+        for i in sorted(idx):
+            s = ss[i]
+            slim.append({
+                "t": round(s["t"] - ss[0]["t"], 2),
+                "rss_mib": round(mib(sum(p["rss"] for p in s["procs"])), 2),
+                "anon_mib": round(mib(sum(p["anon"] for p in s["procs"])), 2),
+                "cg_peak_mib": round(mib(s["cg_peak"] or 0), 2),
+                "cg_current_mib": round(mib(s["cg_current"] or 0), 2),
+                "procs": [
+                    {"pid": p["pid"], "rss_mib": round(mib(p["rss"]), 2),
+                     "anon_mib": round(mib(p["anon"]), 2), "cmd": p["cmd"]}
+                    for p in sorted(s["procs"], key=lambda x: -x["rss"])[:8]
+                ],
+            })
+        path.write_text(json.dumps({
+            "samples": len(ss), "duration_s": round(ss[-1]["t"] - ss[0]["t"], 2),
+            "peak_rss_mib": round(mib(sum(p["rss"] for p in pk["procs"])), 2),
+            "peak_anon_mib": round(mib(sum(p["anon"] for p in pk["procs"])), 2),
+            "cg_peak_mib": round(mib(max((s["cg_peak"] or 0) for s in ss)), 2),
+            "timeline": slim,
+        }, ensure_ascii=False, indent=1))
+
 
 
 def _wait_for(cond, timeout=40, step=0.4):
@@ -71,7 +154,7 @@ class DesktopConcurrent:
         time.sleep(1.0)
 
     def run(self) -> dict:
-        from part_b3_workrpi_desktop import DesktopRun
+        from desktop_runner import DesktopRun
         # Reuse DesktopRun._prepare only for home/project/host.json registration;
         # we launch the GUI ourselves inside our own cgroup.
         prep = DesktopRun(f"desk-conc-{self.label}", prompt=None, mode=self.mode,
@@ -93,7 +176,7 @@ class DesktopConcurrent:
             "DISPLAY": self.display, "HOME": str(root / "home"),
             "XDG_CACHE_HOME": str(root / "xdg"), "XDG_CONFIG_HOME": str(root / "xdg"),
             "XDG_DATA_HOME": str(root / "xdg"),
-            "PATH": "/home/ubuntu/.cargo/bin:/home/ubuntu/.local/bin:/usr/bin:/bin",
+            "PATH": f"{pathlib.Path.home()}/.cargo/bin:{pathlib.Path.home()}/.local/bin:/usr/bin:/bin",
             "RPI_CODING_AGENT_DIR": str(root / "home/.rpi/agent"),
             "VK_ICD_FILENAMES": "/usr/share/vulkan/icd.d/lvp_icd.json",
             "LIBGL_ALWAYS_SOFTWARE": "1",
@@ -105,7 +188,7 @@ class DesktopConcurrent:
         results: list[dict | None] = [None] * self.episodes
         try:
             t_all = time.time()
-            gui_bin = str(pathlib.Path("<BENCH_ROOT>/workrpi-desktop-0.1.79/WorkrPi"))
+            gui_bin = str(BENCH_ROOT / "workrpi-desktop-0.1.79/WorkrPi")
             self.gui = cg.popen([gui_bin], cwd=str(projs[0]), env=env,
                                 stdin=subprocess.DEVNULL,
                                 stdout=open(root / "gui.out.log", "w"),
@@ -279,10 +362,9 @@ def rune_strict_concurrent(label: str, episodes: int) -> dict:
     from drivers.others import RuneDesktop
     from harness import prep_root
     from core import load_teleai_provider, CgroupV2, mib
-    from diag_opencode_mem import ProcTimeline
 
     MINIMAL = {
-        "PATH": "<BENCH_ROOT>/node22/bin:/usr/local/bin:/usr/bin:/bin",
+        "PATH": f"{BENCH_ROOT}/node22/bin:/usr/local/bin:/usr/bin:/bin",
         "LANG": "C.UTF-8", "NO_PROXY": "127.0.0.1,localhost", "no_proxy": "127.0.0.1,localhost",
     }
     tag = "rconc" + uuid.uuid4().hex[:6]

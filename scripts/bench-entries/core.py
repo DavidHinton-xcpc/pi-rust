@@ -6,10 +6,12 @@ Memory layers:
    VmSize, Threads, FDs, Private_Dirty, Pss, Pss_Anon, VmSwap, utime/stime jiffies.
 2. Process-tree sums following PPID edges from the measured root ONLY (never
    touches unrelated user/system processes).
-3. Dedicated cgroup v2 leaf (owned by root, populated by fork+setuid child before
-   exec) -> kernel-exact memory.peak, memory.current, memory.stat (anon/file),
-   cpu.stat (usage/user/system). The Python supervisor itself stays OUTSIDE the
-   measured cgroup, so zero supervisor overhead is counted.
+3. Dedicated cgroup v2 leaf inside a cgroup delegated to the invoking user
+   (never a setuid helper; the leaf is created, joined and removed with the
+   caller's own credentials) -> kernel-exact memory.peak, memory.current,
+   memory.stat (anon/file), cpu.stat (usage/user/system). The Python supervisor
+   itself stays OUTSIDE the measured cgroup, so zero supervisor overhead is
+   counted.
 
 Secrets (API keys, passwords) are never written into results.
 """
@@ -28,13 +30,16 @@ from typing import Any, Callable, Iterable
 CLK_TCK = os.sysconf("SC_CLK_TCK")
 PAGE_SIZE = os.sysconf("SC_PAGE_SIZE")
 
-RPI_140 = "<BENCH_ROOT>/bin/rpi-1.4.0"
-RPI_150 = "<BENCH_ROOT>/bin/rpi-1.5.0"
-RPI_WORK = "<BENCH_ROOT>/workrpi-0.1.79/rpi-work"
-WORKRPI_DESKTOP = "<BENCH_ROOT>/workrpi-desktop-0.1.79/WorkrPi"
-NODE22 = "<BENCH_ROOT>/node22/bin/node"
-PI_1110_CLI = "<BENCH_ROOT>/pi-latest/node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js"
-USER_MODELS_JSON = "/home/ubuntu/.rpi/agent/models.json"
+# Root of the local benchmark fixtures and results. Override with BENCH_ROOT.
+BENCH_ROOT = pathlib.Path(os.environ.get("BENCH_ROOT", pathlib.Path.home() / "rpi-perf-eval"))
+
+RPI_140 = str(BENCH_ROOT / "bin/rpi-1.4.0")
+RPI_150 = str(BENCH_ROOT / "bin/rpi-1.5.0")
+RPI_WORK = str(BENCH_ROOT / "workrpi-0.1.79/rpi-work")
+WORKRPI_DESKTOP = str(BENCH_ROOT / "workrpi-desktop-0.1.79/WorkrPi")
+NODE22 = str(BENCH_ROOT / "node22/bin/node")
+PI_1110_CLI = str(BENCH_ROOT / "pi-latest/node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js")
+USER_MODELS_JSON = str(pathlib.Path.home() / ".rpi/agent/models.json")
 
 
 def load_teleai_provider() -> dict:
@@ -238,43 +243,87 @@ def tree_sample(root_pid: int, include_cmd: bool = False) -> dict[str, Any]:
 
 
 class CgroupV2:
-    """Dedicated cgroup v2 leaf with exact kernel memory.peak accounting."""
+    """Dedicated cgroup v2 leaf with exact kernel memory.peak accounting.
 
-    BASE = pathlib.Path("/sys/fs/cgroup/rpi-eval")
+    The leaf is created inside a cgroup v2 subtree that is already delegated to
+    the invoking user (a writable ancestor of the caller's current cgroup, or
+    ``BENCH_CGROUP_ROOT``). No setuid helper and no sudo are involved: the leaf
+    is created, populated and removed with the caller's own credentials.
+    """
 
     @classmethod
-    def _ensure_base(cls):
-        script = r"""
-import pathlib, os, signal
-base = pathlib.Path('/sys/fs/cgroup/rpi-eval')
-base.mkdir(exist_ok=True)
-try:
-    pathlib.Path('/sys/fs/cgroup/cgroup.subtree_control').write_text('+memory +cpu')
-except Exception:
-    pass
-try:
-    (base / 'cgroup.subtree_control').write_text('+memory +cpu')
-except Exception:
-    pass
-"""
-        subprocess.run(["sudo", "-n", "python3", "-c", script], check=True)
+    def _can_host_leaf(cls, base: pathlib.Path) -> bool:
+        """True when `base` is writable and children of it get the memory controller."""
+        try:
+            if not base.is_dir() or not os.access(base, os.W_OK | os.X_OK):
+                return False
+            if not (base / "cgroup.procs").exists():
+                return False
+            controllers = (base / "cgroup.controllers").read_text().split()
+            subtree = (base / "cgroup.subtree_control").read_text().split()
+        except OSError:
+            return False
+        return "memory" in controllers and "memory" in subtree
+
+    @classmethod
+    def _find_base(cls, explicit: str | None = None) -> pathlib.Path:
+        if explicit:
+            base = pathlib.Path(explicit)
+            if not cls._can_host_leaf(base):
+                raise RuntimeError(
+                    f"BENCH_CGROUP_ROOT must be a writable cgroup v2 directory whose "
+                    f"children get the memory controller (memory in cgroup.controllers "
+                    f"and cgroup.subtree_control): {base}")
+            return base
+        if cls.BASE_OVERRIDE is not None:
+            return cls.BASE_OVERRIDE
+        try:
+            rel = pathlib.Path("/proc/self/cgroup").read_text().strip().split("::", 1)[1]
+        except Exception:
+            rel = "/"
+        here = pathlib.Path("/sys/fs/cgroup") / rel.lstrip("/")
+        while True:
+            if cls._can_host_leaf(here):
+                return here
+            if here == pathlib.Path("/sys/fs/cgroup") or here.parent == here:
+                break
+            here = here.parent
+        raise RuntimeError(
+            "no writable cgroup v2 subtree with the memory controller delegated to this user; "
+            "run inside a delegated cgroup (for example a user slice/scope that enables "
+            "memory in cgroup.subtree_control) or set BENCH_CGROUP_ROOT")
+
+    BASE_OVERRIDE: pathlib.Path | None = None
 
     def __init__(self, name: str):
         self.name = "".join(c if c.isalnum() or c in "-_" else "_" for c in name)[:80]
-        self.path = self.BASE / f"{self.name}-{os.getpid()}-{int(time.time()*1000)}"
-        self._ensure_base()
-        subprocess.run(["sudo", "-n", "mkdir", "-p", str(self.path)], check=True)
+        base = self._find_base(os.environ.get("BENCH_CGROUP_ROOT"))
+        self.path = base / f"{self.name}-{os.getpid()}-{int(time.time()*1000)}"
+        self.path.mkdir()
+        if not (self.path / "memory.peak").exists():
+            try:
+                self.path.rmdir()
+            except OSError:
+                pass
+            raise RuntimeError(
+                f"created cgroup leaf {self.path} does not expose memory.peak; "
+                "the parent must enable the memory controller in cgroup.subtree_control")
         self.enabled = False
 
     def popen(self, argv: list[str], **kwargs) -> subprocess.Popen:
-        """Spawn argv placed directly in this leaf cgroup with same PID (no wrapper procs)."""
+        """Spawn argv placed directly in this leaf cgroup with same PID (no wrapper procs).
+
+        The shell writes its own PID into this leaf's cgroup.procs and execs the
+        target, so the resulting process keeps its PID and there is no wrapper
+        process left in the tree. Runs with the caller's own privileges.
+        """
         self.enabled = True
-        wrapped = ["<BENCH_ROOT>/bin/cg-launch", str(self.path / "cgroup.procs"),
-                   str(os.getuid()), str(os.getgid())] + list(argv)
+        procs = str(self.path / "cgroup.procs")
+        wrapped = ["/bin/sh", "-c", 'echo $$ > "$1"; shift; exec "$@"', "sh", procs] + list(argv)
         return subprocess.Popen(wrapped, **kwargs)
 
     def read(self) -> dict[str, Any]:
-        # All these files are 0444 in 0755 dirs: read directly as uid 1000 with zero subprocess overhead.
+        # All these files are 0444 in 0755 dirs: read directly with zero subprocess overhead.
         out: dict[str, Any] = {"memory.current": None, "memory.peak": None,
                               "memory.stat.anon": None, "memory.stat.file": None,
                               "cpu.usage_usec": None, "cpu.user_usec": None, "cpu.system_usec": None,
@@ -296,24 +345,22 @@ except Exception:
         return out
 
     def cleanup(self):
-        # Kill any leftover procs inside, then rmdir via sudo
-        script = r"""
-import pathlib, sys, os, signal, time
-d = pathlib.Path(sys.argv[1])
-if d.exists():
-    try:
-        pids = [int(x) for x in (d / 'cgroup.procs').read_text().split()]
-    except Exception:
-        pids = []
-    for p in pids:
-        try: os.kill(p, signal.SIGKILL)
-        except Exception: pass
-    if pids:
-        time.sleep(0.3)
-    try: d.rmdir()
-    except Exception: pass
-"""
-        subprocess.run(["sudo", "-n", "python3", "-c", script, str(self.path)], check=False)
+        # Kill any leftover procs inside, then remove the leaf with the caller's credentials.
+        try:
+            pids = [int(x) for x in (self.path / "cgroup.procs").read_text().split()]
+        except Exception:
+            pids = []
+        for p in pids:
+            try:
+                os.kill(p, signal.SIGKILL)
+            except Exception:
+                pass
+        if pids:
+            time.sleep(0.3)
+        try:
+            self.path.rmdir()
+        except Exception:
+            pass
 
 
 class TreeMonitor:
@@ -453,7 +500,7 @@ def clean_env(agent_dir: str | pathlib.Path | None = None, extra: dict[str, str]
         if k in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy"):
             continue
         env[k] = v
-    env["PATH"] = "/home/ubuntu/.cargo/bin:/home/ubuntu/.local/bin:/usr/local/bin:/usr/bin:/bin"
+    env["PATH"] = f"{pathlib.Path.home()}/.cargo/bin:{pathlib.Path.home()}/.local/bin:/usr/local/bin:/usr/bin:/bin"
     env["NO_PROXY"] = "127.0.0.1,localhost"
     env["no_proxy"] = "127.0.0.1,localhost"
     if agent_dir is not None:

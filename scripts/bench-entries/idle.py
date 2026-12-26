@@ -25,7 +25,7 @@ import sys
 import time
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
-from core import CgroupV2, NODE22, PI_1110_CLI, RPI_150, RPI_WORK, WORKRPI_DESKTOP, clean_env  # noqa: E402
+from core import BENCH_ROOT, CgroupV2, NODE22, PI_1110_CLI, RPI_150, RPI_WORK, WORKRPI_DESKTOP, clean_env  # noqa: E402
 from harness import (  # noqa: E402
     OPCODE_BIN,
     RUNE_BIN,
@@ -302,15 +302,15 @@ def idle_opencode_serve(label: str, mode: str = "teleai-noext") -> dict:
     bin_dir = root / "bin"
     bin_dir.mkdir(exist_ok=True)
     rg = bin_dir / "rg"
-    rg.write_text("#!/bin/sh\nexec <BENCH_ROOT>/pyenv/bin/python "
-                  "<BENCH_ROOT>/scripts/rg_shim.py \"$@\"\n")
+    rg.write_text(f"#!/bin/sh\nexec {BENCH_ROOT}/pyenv/bin/python "
+                  f"{BENCH_ROOT}/scripts/rg_shim.py \"$@\"\n")
     rg.chmod(0o755)
     env = clean_env(None, extra={
         "HOME": str(root / "home"), "XDG_CONFIG_HOME": str(cfg),
         "XDG_DATA_HOME": str(root / "oc-data"), "XDG_CACHE_HOME": str(root / "oc-cache"),
         "XDG_STATE_HOME": str(root / "oc-state"),
         "OPENCODE_DISABLE_AUTOUPDATE": "true", "OPENCODE_DISABLE_MODELS_FETCH": "1",
-        "PATH": f"{bin_dir}:<BENCH_ROOT>/node22/bin:" + clean_env()["PATH"],
+        "PATH": f"{bin_dir}:{BENCH_ROOT}/node22/bin:" + clean_env()["PATH"],
         "NO_PROXY": "127.0.0.1,localhost",
     })
     (root / "home").mkdir(exist_ok=True)
@@ -393,7 +393,7 @@ def idle_opencode_rune(label: str, mode: str = "teleai-noext", wait_s: float = 1
 
 def idle_workrpi_desktop(label: str, mode: str = "teleai-noext") -> dict:
     """Reuse DesktopRun's idle measurement (prepare + launch + 8s settle, no prompt)."""
-    from part_b3_workrpi_desktop import DesktopRun
+    from desktop_runner import DesktopRun
     dr = DesktopRun(name=label, prompt=None, mode=mode, task_kind="shop_tdd")
     try:
         raw = dr.run()
