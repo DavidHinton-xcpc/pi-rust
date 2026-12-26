@@ -126,6 +126,7 @@
 <div class="page">
   <h1>rpi 生态入口内存横评 v2</h1>
   <p class="lede">同一真实任务（shop_tdd） · 9 个入口 · 每入口 3 轮取中位数 · 并发 1/2/4 会话 · 插件变量对照 · 模型 teleai/Xing4.1-Preview（thinking=low） · 2026-12-25（opencode 已按隔离复核更新）</p>
+  <p style="font-size:12px;color:#6b7280;margin:0 0 14px">新增：<a href="#sec-occonc" style="color:#2563eb">opencode CLI 并发架构对照（run 独立进程 vs serve 共享）</a></p>
   <div class="tags">
     <span class="t1">rpi 内核四入口（web / RPC / CLI / TUI）</span>
     <span class="t2">WorkrPi 无头 + 桌面</span>
@@ -720,6 +721,23 @@
     <p class="note" style="margin-top:8px">验收 = 最后一轮回答是否忆起 8 个特殊标记（≥6 个视为通过）。</p>
   </div>
 
+  <h2 id="sec-occonc">3c · opencode CLI 并发架构（run 独立进程 vs serve 共享服务器）<small>内存叠加 · 吞吐排队</small></h2>
+  <div class="card" style="padding:10px 16px 14px;overflow-x:auto">
+    <table>
+      <thead><tr>
+        <th>模式 / 会话数</th><th class="num">总 RSS</th><th class="num">cgroup 峰值</th><th class="num">Anon</th><th class="num">验收 / 用时</th><th>说明</th>
+      </tr></thead>
+      <tbody>
+        <tr><td data-label="模式 / 会话数"><b>run · 1 会话</b>（主表 3 轮中位）</td><td data-label="总 RSS" class="num">605.8 MiB</td><td data-label="cgroup 峰值" class="num">556.7 MiB</td><td data-label="Anon" class="num">509.2 MiB</td><td data-label="验收 / 用时" class="num">✅ 21.9 s</td><td data-label="说明">默认入口：每会话一个独立 Bun 进程</td></tr>
+        <tr><td data-label="模式 / 会话数"><b>run · 4 会话（4 个独立进程）</b></td><td data-label="总 RSS" class="num strong">2119.7 MiB</td><td data-label="cgroup 峰值" class="num strong">1913.3 MiB</td><td data-label="Anon" class="num strong">1804.7 MiB</td><td data-label="验收 / 用时" class="num">✅ 全部完成</td><td data-label="说明">每进程 RSS 521.9 MiB–537.3 MiB，<b>不共享、线性叠加</b>（4 × ~530 ≈ 2120）</td></tr>
+        <tr><td data-label="模式 / 会话数"><b>serve · 1 会话</b>（常驻 server）</td><td data-label="总 RSS" class="num">228.6 MiB</td><td data-label="cgroup 峰值" class="num">202.5 MiB</td><td data-label="Anon" class="num">170.6 MiB</td><td data-label="验收 / 用时" class="num">—</td><td data-label="说明">单个 Bun 常驻进程（空载口径）</td></tr>
+        <tr><td data-label="模式 / 会话数"><b>serve · 2 会话</b></td><td data-label="总 RSS" class="num">460.7 MiB</td><td data-label="cgroup 峰值" class="num">330.0 MiB</td><td data-label="Anon" class="num">—</td><td data-label="验收 / 用时" class="num">❌ — 超时</td><td data-label="说明">共享一个 Bun 进程：内存不再叠加，但并发会话<b>排队等待模型调用</b></td></tr>
+        <tr><td data-label="模式 / 会话数"><b>serve · 4 会话</b></td><td data-label="总 RSS" class="num">514.8 MiB</td><td data-label="cgroup 峰值" class="num">402.8 MiB</td><td data-label="Anon" class="num">—</td><td data-label="验收 / 用时" class="num">❌ — 超时</td><td data-label="说明">同上：内存省 4×，但 4 个并发任务在 240 s 内未跑完</td></tr>
+      </tbody>
+    </table>
+    <p class="note" style="margin-top:8px">信息：✅ run 模式每会话独立 <code>opencode run</code> 进程（主表量化的入口），每个进程加载独立 Bun 运行时与模型客户端，进程间不共享 —— <b>并发时内存线性叠加</b>（4 会话 2120 MiB RSS = 4 × ~530 MiB）。serve 模式（一个 <code>opencode serve</code> 常驻 Bun 进程承接 N 会话）内存上明显共享（4 会话 cgroup 515 MiB，对比 run 的 1913 MiB），代价是并发吞吐：2 和 4 会话都会话超时未完成（240/420 s 上限），模型调用在共享服务里排队。rpi 的等价设计（<code>rpi --host</code> local host）同样共享内存（4 会话省 33%），但会话并行执行、4 会话全部通过验收 —— 说明 opencode serve 的并发调度把模型调用序列化了，有改进空间。</p>
+  </div>
+
   <h2>6 · 指标释义</h2>
   <div class="card">
     <div class="defs">
@@ -748,6 +766,8 @@
       <p>rpi-web 4 会话 259 MiB（1 会话 101），rpi-rpc 4 进程 189 MiB，WorkrPi 无头 4 会话 235 MiB；pi 4 进程 502 MiB；opencode 4 进程 2.04 GB（并发组为原环境数据，未做隔离复核）。桌面端：WorkRPi 桌面 1→4 会话 362→422 MiB（cgroup 109→137），Rune 1→4 会话 642→716 MiB（cgroup 759→973），增幅都远小于它们的常驻基线。</p></div>
     <div class="card"><b>rpi local Host：4 并发省 33% 内存，顺序复用就绪 2–4×</b>
       <p>同一 <code>rpi --host</code> 常驻进程：4 会话 RSS 188→126 MiB（−33%、cgroup 46→42），1 会话反而 +13%（多了一次常驻 host 基线）；顺序复用同一 host 时，就绪从冷启动 81 ms 降到 21–41 ms。host 空载仅 29 MiB RSS / 3 MiB Anon / 6 MiB cgroup；会话期间 host 占进程树 RSS 的 77%（1 会话）到 50%（4 会话），每轻客户端约 11 MiB。</p></div>
+    <div class="card"><b>opencode CLI 并发：run 不共享、serve 省内存但吞吐排队</b>
+      <p>默认 <code>opencode run</code> 每会话一个独立 Bun 进程，4 并发 RSS 线性叠加（2120 MiB = 4 × ~530，Anon 1805）；其 <code>serve</code> 共享模式一个 Bun 进程承接 4 会话，内存省 4×（cgroup 515），但并发任务排队超时（2/4 会话 240/420 s 未完成）。rpi 的 <code>--host</code> 是同思路但会话不排队。</p></div>
     <div class="card"><b>插件会抬高内存，但量级不变</b>
       <p>加载 9 个插件后，rpi 各入口峰值 RSS 增加约 5–27 MiB（web 101→131，CLI 56→76，RPC 73→78）；WorkrPi 桌面临界（414→417）。插件变量单独列出，不混入主表。</p></div>
   </div>
