@@ -102,15 +102,22 @@
     .card table tr { border: 1px solid #e5e9f0; border-radius: 10px; padding: 8px 10px; margin: 0 0 10px; background: #fcfdff; }
     .card table tr:last-child { margin-bottom: 0; }
     .card table td { border: none; padding: 3px 0; text-align: left; white-space: normal; font-size: 12.5px; }
-    .card table td::before { content: attr(data-label); display: inline-block; min-width: 76px; font-size: 11px; color: #94a3b8; margin-right: 8px; }
-    .card table td:first-child { padding-bottom: 6px; margin-bottom: 4px; border-bottom: 1px solid #eef2f7; }
+    /* Stacked cards: each cell becomes a two-column grid — column label on the
+       left (fixed 92px, long labels wrap inside it) and the value on the right.
+       Values stay aligned in one column, and a card stays compact. */
+    .card table td { display: grid; grid-template-columns: 92px minmax(0, 1fr); column-gap: 8px; align-items: baseline; padding: 3px 0; }
+    .card table td::before { content: attr(data-label); font-size: 10.5px; line-height: 1.4; color: #94a3b8; letter-spacing: .01em; font-weight: 400; }
+    .card table td > * { grid-column: 2; }
+    .card table td:first-child { display: block; padding-bottom: 6px; margin-bottom: 4px; border-bottom: 1px solid #eef2f7; }
     .card table td:first-child::before { display: none; }
     .card table td:first-child b { font-size: 14px; }
     .card table td.num { text-align: left; }
     .card table td.num::before { content: attr(data-label); }
-    .card table td .rng { display: block; margin-left: 84px; }
-    .card table td .sub { display: block; margin-left: 0; }
+    .card table td .rng { font-size: 10.5px; }
+    .card table td .sub { display: block; }
     .card table td strong { font-size: 13.5px; }
+    .card table td b { color: #0f172a; }
+    .card table td .rng, .card table td .sub { grid-column: 2; }
     .scroll-hint { display: none; }
     /* keep compact 2-column layout for host comparison table cells */
     .host-tbl tr { padding: 8px 10px; }
@@ -118,7 +125,16 @@
   }
   @media (max-width: 380px) {
     .kpi-val { font-size: 17px; }
-    .card table td .rng { margin-left: 0; }
+    .card table td { grid-template-columns: 76px minmax(0, 1fr); }
+  }
+  @media (max-width: 640px) {
+    /* Touch comfort: inline links get a little vertical padding and don't sit tight to text. */
+    a { padding: 2px 0; }
+    /* Charts: 4 rows per entry stack cleanly; keep the value column narrow and legible. */
+    .chart-bars { gap: 4px; }
+    .bar-row { gap: 8px; }
+    .bar-track { height: 18px; }
+    .bar-val { width: 92px; font-size: 11px; }
   }
 </style>
 </head>
