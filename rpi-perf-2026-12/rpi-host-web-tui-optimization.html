@@ -1,0 +1,178 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>rpi CPU / 内存物理极限优化 · 实测报告</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#f4f6f8;color:#1f2937;font-family:system-ui,-apple-system,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;line-height:1.55}
+.page{max-width:1240px;margin:0 auto;padding:34px 28px 70px}
+h1{font-size:28px;margin:0 0 6px;letter-spacing:-.01em}
+h2{font-size:20px;margin:34px 0 12px;border-left:4px solid #2563eb;padding-left:10px}
+h3{font-size:14px;color:#334155;margin:18px 0 6px}
+.lede{color:#64748b;font-size:13.5px;margin:0 0 16px}
+.tags span{display:inline-block;font-size:12px;padding:3px 9px;border-radius:999px;margin:0 6px 6px 0;background:#e2e8f0;color:#334155}
+.tags .b{background:#dbeafe;color:#1d4ed8} .tags .g{background:#dcfce7;color:#15803d} .tags .o{background:#ffedd5;color:#c2410c}
+.card{background:#fff;border:1px solid #e5e9f0;border-radius:14px;padding:20px 22px;margin-top:16px;box-shadow:0 1px 2px rgba(15,23,42,.04)}
+.kpis{display:grid;grid-template-columns:repeat(4,1fr);gap:12px;margin:16px 0 6px}
+.kpi{background:#fff;border:1px solid #e5e9f0;border-radius:12px;padding:14px 16px}
+.kpi-label{font-size:12px;color:#64748b} .kpi-val{font-size:23px;font-weight:750;margin:4px 0 2px;color:#0f172a}
+.kpi-sub{font-size:11.5px;color:#94a3b8}
+table{width:100%;border-collapse:collapse;font-size:12.5px;margin-top:8px}
+th,td{padding:8px 8px;border-bottom:1px solid #f1f5f9;vertical-align:top}
+th{text-align:left;font-weight:650;color:#475569;border-bottom:1.5px solid #e2e8f0;font-size:11.5px;white-space:nowrap}
+td.num{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
+tr.opt td{background:#f0fdf4} tr.regress td{background:#fff7ed}
+.good{color:#15803d;font-weight:650} .warn{color:#c2410c;font-weight:650} .flat{color:#64748b}
+.delta{font-size:11px;font-weight:600}
+.charts{margin:8px 0 14px}
+.chart-row{display:grid;grid-template-columns:170px 1fr 74px;align-items:center;gap:10px;padding:5px 0}
+.cname{font-size:12.5px;color:#334155;white-space:nowrap}
+.cbars{display:flex;flex-direction:column;gap:3px}
+.bar{height:17px;background:#f1f5f9;border-radius:5px;position:relative;overflow:hidden}
+.fill{display:block;height:100%;border-radius:5px}
+.fill.base{background:#cbd5e1} .fill.opt{background:#2563eb}
+.val{position:absolute;right:7px;top:0;font-size:10.5px;color:#0f172a;font-variant-numeric:tabular-nums;line-height:17px}
+.cdelta{text-align:right;font-size:12px}
+.callout{border-radius:10px;padding:12px 15px;font-size:12.5px;margin:14px 0}
+.callout.warn{background:#fffbeb;border:1px solid #fde68a;color:#78350f}
+.callout.info{background:#eff6ff;border:1px solid #bfdbfe;color:#1e3a8a}
+code{font-family:ui-monospace,Consolas,monospace;font-size:11.5px;background:#f1f5f9;padding:1px 5px;border-radius:4px}
+.note{font-size:12px;color:#64748b}
+ul,ol{font-size:12.5px;color:#334155}
+.foot{margin-top:32px;font-size:11.5px;color:#94a3b8;line-height:1.7}
+@media(max-width:760px){
+  .page{padding:22px 14px 50px} .kpis{grid-template-columns:repeat(2,1fr)}
+  .chart-row{grid-template-columns:1fr 74px} .cname{grid-column:1/-1}
+  table{font-size:11.5px} th,td{padding:6px 5px}
+  .scroll{overflow-x:auto}
+}
+</style>
+</head><body><div class="page">
+<h1>rpi CPU / 内存物理极限优化 · 实测报告</h1>
+<p class="lede">宿主、RPI Web、RPI TUI 与官网 1000 Agent 基准同口径复现 · 2026-12-30 · 已安装并生效于本机 RPI Web</p>
+<div class="tags"><span class="b">4 核 / 3.7 GiB</span><span class="g">RPI Web 3030 health=200</span><span class="o">1000× 物理不可达，如实报告</span></div>
+
+<div class="kpis">
+  <div class="kpi"><div class="kpi-label">宿主 100 并发 cgroup RSS</div><div class="kpi-val">371.5 → 48.1 MiB</div><div class="kpi-sub">-87.1% · 100 进程 → 1</div></div>
+  <div class="kpi"><div class="kpi-label">RPI Web 100 并发 cgroup RSS</div><div class="kpi-val">574.1 → 102.0 MiB</div><div class="kpi-sub">-82.2% · 101 进程 → 2</div></div>
+  <div class="kpi"><div class="kpi-label">RPI TUI 100 PTY 总 RSS</div><div class="kpi-val">4427.6 → 1500.4 MiB</div><div class="kpi-sub">-66.1% · 200 进程 → 101</div></div>
+  <div class="kpi"><div class="kpi-label">1000 Agent 共享宿主 RSS</div><div class="kpi-val">516.34 → 278.18 MiB</div><div class="kpi-sub">-46.1% vs 1.5.0 原版 · 1008 → 8 线程</div></div>
+</div>
+
+<div class="callout info">
+<b>核心结论</b>：最大的内存杠杆是原生共享宿主 <code>__rpi_local_host</code> + 内核层对象/线程优化。
+原版共享宿主本身已是共享进程；优化点在于自动接入、按工作区 hash 分桶（<code>w-&lt;30hex&gt;</code>）隔离 <code>cwd</code>、安全回退，
+以及 <code>SuggestService</code> 懒启动（消除每会话 1 条 <code>ext-suggest-worker</code> OS 线程）、消息 <code>Arc</code> COW、Schema 分片缓存、
+共享 <code>reqwest::Client</code>、异步 RPC writer、mimalloc 与 TUI ioctl。
+</div>
+
+<h2>1. 宿主单独物理极限（1→100 并发，stdio 基线 vs 优化共享宿主）</h2>
+<div class="card"><h3>cgroup 当前内存（MiB）</h3><div class="charts"><div class="chart-row"><div class="cname">N=1</div>
+          <div class="cbars"><div class="bar"><span class="fill base" style="width:1.0%"></span><span class="val">3.7 MiB</span></div>
+          <div class="bar"><span class="fill opt" style="width:1.1%"></span><span class="val">4.2 MiB</span></div></div>
+          <div class="cdelta warn">+13.5%</div></div><div class="chart-row"><div class="cname">N=10</div>
+          <div class="cbars"><div class="bar"><span class="fill base" style="width:9.0%"></span><span class="val">35.9 MiB</span></div>
+          <div class="bar"><span class="fill opt" style="width:2.2%"></span><span class="val">8.8 MiB</span></div></div>
+          <div class="cdelta good">-75.5%</div></div><div class="chart-row"><div class="cname">N=32</div>
+          <div class="cbars"><div class="bar"><span class="fill base" style="width:28.8%"></span><span class="val">115.2 MiB</span></div>
+          <div class="bar"><span class="fill opt" style="width:4.8%"></span><span class="val">19.1 MiB</span></div></div>
+          <div class="cdelta good">-83.4%</div></div><div class="chart-row"><div class="cname">N=64</div>
+          <div class="cbars"><div class="bar"><span class="fill base" style="width:58.2%"></span><span class="val">233.0 MiB</span></div>
+          <div class="bar"><span class="fill opt" style="width:8.2%"></span><span class="val">32.6 MiB</span></div></div>
+          <div class="cdelta good">-86.0%</div></div><div class="chart-row"><div class="cname">N=100</div>
+          <div class="cbars"><div class="bar"><span class="fill base" style="width:92.9%"></span><span class="val">371.5 MiB</span></div>
+          <div class="bar"><span class="fill opt" style="width:12.0%"></span><span class="val">48.1 MiB</span></div></div>
+          <div class="cdelta good">-87.1%</div></div></div>
+<p class="note">100 并发：cgroup <b>371.5→48.1 MiB (-87.1%)</b>，RSS 总和 <b>2890.1→73.1 MiB (-97.5%)</b>，进程 100→1，
+RPC <b>13102→13923 req/s (+6.3%)</b>，CPU 0.288→0.063s。1 会话时优化版略高 0.5 MiB 来自共享 Client/mimalloc 初始开销。</p></div>
+
+<h2>2. 原生 Host 公平对照（同为原生 <code>__rpi_local_host</code>，排除“架构红利”误判）</h2>
+<div class="card"><div class="scroll"><table>
+<thead><tr><th>并发</th><th>cgroup MiB</th><th>RSS 总和 MiB</th><th>创建秒</th><th>RPC req/s</th><th>CPU 秒</th><th>进程</th></tr></thead><tbody>
+<tr><td><b>1</b></td><td>4.6 → 4.3</td><td>29.9 → 31.6</td><td>0.28 → 0.26</td><td>2,240 → 12,208</td><td>0.001 → 0.001</td><td>1 → 1</td></tr><tr><td><b>10</b></td><td>22.8 → 8.9</td><td>47.5 → 36.1</td><td>0.59 → 0.35</td><td>11,854 → 12,849</td><td>0.010 → 0.007</td><td>1 → 1</td></tr><tr><td><b>32</b></td><td>62.2 → 19.0</td><td>84.6 → 45.8</td><td>1.47 → 0.66</td><td>13,259 → 13,600</td><td>0.027 → 0.020</td><td>1 → 1</td></tr><tr><td><b>64</b></td><td>120.7 → 32.6</td><td>140.4 → 58.9</td><td>3.07 → 1.46</td><td>12,807 → 14,222</td><td>0.060 → 0.040</td><td>1 → 1</td></tr><tr><td><b>100</b></td><td>186.5 → 48.2</td><td>203.2 → 73.5</td><td>5.41 → 2.82</td><td>13,689 → 14,607</td><td>0.092 → 0.062</td><td>1 → 1</td></tr>
+</tbody></table></div>
+<p class="note">100 并发：cgroup <b>186.5→48.2 MiB (-74.1%)</b>，RSS <b>203.2→73.5 MiB (-63.8%)</b>，创建 5.41→2.82s (-48%)，
+RPC 13689→14607 req/s (+6.7%)，CPU 0.092→0.062s (-33%)。这排除了 stdio 多进程基线带来的“架构红利”误判。</p></div>
+
+<h2>3. RPI Web 协同极限（1→100 并发，新建会话 + SSE + API）</h2>
+<div class="card"><h3>cgroup 当前内存（MiB）</h3><div class="charts"><div class="chart-row"><div class="cname">N=1</div>
+          <div class="cbars"><div class="bar"><span class="fill base" style="width:2.2%"></span><span class="val">13.5 MiB</span></div>
+          <div class="bar"><span class="fill opt" style="width:6.8%"></span><span class="val">40.5 MiB</span></div></div>
+          <div class="cdelta warn">+200.0%</div></div><div class="chart-row"><div class="cname">N=10</div>
+          <div class="cbars"><div class="bar"><span class="fill base" style="width:10.4%"></span><span class="val">62.1 MiB</span></div>
+          <div class="bar"><span class="fill opt" style="width:7.7%"></span><span class="val">46.3 MiB</span></div></div>
+          <div class="cdelta flat">-25.4%</div></div><div class="chart-row"><div class="cname">N=32</div>
+          <div class="cbars"><div class="bar"><span class="fill base" style="width:30.9%"></span><span class="val">185.4 MiB</span></div>
+          <div class="bar"><span class="fill opt" style="width:10.1%"></span><span class="val">60.9 MiB</span></div></div>
+          <div class="cdelta good">-67.2%</div></div><div class="chart-row"><div class="cname">N=64</div>
+          <div class="cbars"><div class="bar"><span class="fill base" style="width:61.0%"></span><span class="val">365.9 MiB</span></div>
+          <div class="bar"><span class="fill opt" style="width:13.2%"></span><span class="val">79.5 MiB</span></div></div>
+          <div class="cdelta good">-78.3%</div></div><div class="chart-row"><div class="cname">N=100</div>
+          <div class="cbars"><div class="bar"><span class="fill base" style="width:95.7%"></span><span class="val">574.1 MiB</span></div>
+          <div class="bar"><span class="fill opt" style="width:17.0%"></span><span class="val">102.0 MiB</span></div></div>
+          <div class="cdelta good">-82.2%</div></div></div>
+<div class="scroll"><table>
+<thead><tr><th>并发</th><th>cgroup MiB</th><th>RSS 总和 MiB</th><th>创建秒</th><th>API req/s</th><th>服务端 CPU 秒</th><th>进程</th></tr></thead><tbody>
+<tr><td><b>1</b></td><td>13.5 → 40.5 <span class="delta warn">+200.0%</span></td><td>74.6 → 76.1 <span class="delta warn">+2.0%</span></td><td>0.0 → 0.1 <span class="delta warn">+300.0%</span></td><td>853.6 → 1430.6 <span class="delta warn">+67.6%</span></td><td>0.0 → 0.0 <span class="delta good">-33.3%</span></td><td>2 → 2</td></tr><tr><td><b>10</b></td><td>62.1 → 46.3 <span class="delta flat">-25.4%</span></td><td>397.4 → 81.9 <span class="delta good">-79.4%</span></td><td>0.2 → 0.2 <span class="delta flat">-4.8%</span></td><td>2126.9 → 2420.4 <span class="delta warn">+13.8%</span></td><td>0.0 → 0.0 <span class="delta good">-34.8%</span></td><td>11 → 2</td></tr><tr><td><b>32</b></td><td>185.4 → 60.9 <span class="delta good">-67.2%</span></td><td>1181.9 → 95.1 <span class="delta good">-92.0%</span></td><td>0.8 → 0.6 <span class="delta flat">-20.8%</span></td><td>2162.1 → 2475.3 <span class="delta warn">+14.5%</span></td><td>0.1 → 0.0 <span class="delta good">-39.7%</span></td><td>33 → 2</td></tr><tr><td><b>64</b></td><td>365.9 → 79.5 <span class="delta good">-78.3%</span></td><td>2335.5 → 113.7 <span class="delta good">-95.1%</span></td><td>1.9 → 1.5 <span class="delta flat">-19.1%</span></td><td>2229.3 → 2554.5 <span class="delta warn">+14.6%</span></td><td>0.2 → 0.1 <span class="delta good">-39.6%</span></td><td>65 → 2</td></tr><tr><td><b>100</b></td><td>574.1 → 102.0 <span class="delta good">-82.2%</span></td><td>3644.9 → 136.1 <span class="delta good">-96.3%</span></td><td>3.6 → 3.0 <span class="delta flat">-16.4%</span></td><td>2209.5 → 2537.1 <span class="delta warn">+14.8%</span></td><td>0.3 → 0.1 <span class="delta good">-41.9%</span></td><td>101 → 2</td></tr>
+</tbody></table></div>
+<p class="note">100 并发：cgroup <b>574.1→102.0 MiB (-82.2%)</b>，RSS 总和 <b>3644.9→136.1 MiB (-96.3%)</b>，
+API <b>2210→2537 req/s (+14.8%)</b>，创建 3.60→3.01s，CPU 0.253→0.147s。进程 101→2（Web + 1 个共享宿主）。</p></div>
+
+<h2>4. RPI TUI 协同极限（100 个独立 PTY 前端）</h2>
+<div class="card"><h3>cgroup 当前内存（MiB）</h3><div class="charts"><div class="chart-row"><div class="cname">N=1</div>
+          <div class="cbars"><div class="bar"><span class="fill base" style="width:1.0%"></span><span class="val">6.6 MiB</span></div>
+          <div class="bar"><span class="fill opt" style="width:1.0%"></span><span class="val">7.1 MiB</span></div></div>
+          <div class="cdelta warn">+7.6%</div></div><div class="chart-row"><div class="cname">N=10</div>
+          <div class="cbars"><div class="bar"><span class="fill base" style="width:9.2%"></span><span class="val">64.4 MiB</span></div>
+          <div class="bar"><span class="fill opt" style="width:5.9%"></span><span class="val">41.5 MiB</span></div></div>
+          <div class="cdelta good">-35.6%</div></div><div class="chart-row"><div class="cname">N=32</div>
+          <div class="cbars"><div class="bar"><span class="fill base" style="width:29.4%"></span><span class="val">206.1 MiB</span></div>
+          <div class="bar"><span class="fill opt" style="width:17.0%"></span><span class="val">119.2 MiB</span></div></div>
+          <div class="cdelta good">-42.2%</div></div><div class="chart-row"><div class="cname">N=64</div>
+          <div class="cbars"><div class="bar"><span class="fill base" style="width:59.2%"></span><span class="val">414.7 MiB</span></div>
+          <div class="bar"><span class="fill opt" style="width:34.8%"></span><span class="val">243.3 MiB</span></div></div>
+          <div class="cdelta good">-41.3%</div></div><div class="chart-row"><div class="cname">N=100</div>
+          <div class="cbars"><div class="bar"><span class="fill base" style="width:91.9%"></span><span class="val">643.5 MiB</span></div>
+          <div class="bar"><span class="fill opt" style="width:52.0%"></span><span class="val">364.3 MiB</span></div></div>
+          <div class="cdelta good">-43.4%</div></div></div>
+<p class="note">100 实例：RSS 总和 <b>4427.6→1500.4 MiB (-66.1%)</b>，cgroup <b>643.5→364.3 MiB (-43.4%)</b>，进程 200→101。
+cgroup 未达 -50% 的物理原因：100 个独立终端前端进程自身私有匿名内存约 230 MiB 无法跨 PTY 合并；
+前端自身空闲 VmRSS 24.7→14.0 MiB，RssAnon 3.64→2.31 MiB，空闲 CPU 4.2%→2.4%。</p></div>
+
+<h2>5. 官网博客 1000 Agent 基准复现与三方共享对照</h2>
+<div class="callout warn">
+<b>重要口径说明</b>：官网博客原文 <i>《1000 个 Agent 并发，rpi 只用了 410.43 MiB 内存》</i> 在 macOS M6 上使用 <code>phys_footprint</code>，
+中位数为 standalone <b>3985.23 MiB</b>、host_socket <b>410.43 MiB</b>（含 1 个 Python 批量客户端 ~30 MiB）。
+本机 Linux 复现使用 <code>/proc/&lt;pid&gt;/status</code> 的 <code>VmRSS</code>/<code>RssAnon</code> 求和，
+且 host_socket 仅统计 4 个 host daemon，不含 Python 客户端；<b>跨 OS 绝对值不可直接相减</b>，三档同口径内部可比。
+</div>
+<div class="card"><div class="scroll"><table>
+<thead><tr><th>口径</th><th class="num">RSS 中位数 MiB</th><th class="num">Anon 中位数 MiB</th><th class="num">线程</th><th class="num">FD</th><th class="num">进程</th><th class="num">barrier</th><th class="num">放行后</th></tr></thead><tbody>
+<tr><td><b>v0.31.0 原版 · 独立 Mini</b></td><td>21,938.29</td><td>1,727.29</td><td>3,000</td><td>12,000</td><td>1,000</td><td>1.51s</td><td>0.57s</td></tr><tr class="regress"><td><b>1.5.0 优化 · 独立 Mini</b></td><td>24,378.19</td><td>2,530.36</td><td>2,000</td><td>12,000</td><td>1,000</td><td>3.03s</td><td>0.78s</td></tr><tr><td><b>v0.31.0 原版 · 4 共享 Host</b></td><td>394.09</td><td>312.10</td><td>1,008</td><td>4,044</td><td>4</td><td>0.60s</td><td>0.27s</td></tr><tr><td><b>1.5.0 原版 · 4 共享 Host</b></td><td>516.34</td><td>421.32</td><td>1,008</td><td>4,044</td><td>4</td><td>1.70s</td><td>0.35s</td></tr><tr class="opt"><td><b>1.5.0 优化 · 4 共享 Host</b></td><td>278.18</td><td>187.39</td><td>8</td><td>4,044</td><td>4</td><td>0.58s</td><td>0.32s</td></tr>
+</tbody></table></div>
+<p class="note">3 轮中位数，所有组 <code>completed=1000/1000</code>，fixture 0 错误。独立 Mini 回归如实列出：优化版 1.5.0 相对 v0.31.0
+RSS <b>+11.1%</b>、Anon <b>+46.5%</b>（mimalloc purge_delay=0 与进程级共享 Client 在一次性独立 Mini 中放大开销）；
+后续应把进程级缓存/激进 purge 限制到共享 Host daemon。</p>
+<p class="note"><b>1008 线程的来源</b>：原版（v0.31.0 与 1.5.0）每创建一个 Mini/RPC session 就立即创建 1 条 <code>ext-suggest-worker</code> OS 线程；
+4 daemon × (1 主线程 + 1 Tokio worker + 250 <code>ext-suggest-worker</code>) = <b>1008 线程</b>。
+优化版改成懒启动后仅 8 线程（4×2）。</p></div>
+
+<h2>6. 功能验证与线上生效状态</h2>
+<div class="card"><ul>
+<li>已安装并生效：宿主 <code>/home/ubuntu/.cargo/bin/rpi</code> (<code>d353bb0a…</code>)、
+<code>~/.rpi/agent/extensions/rpi-web.so</code> (<code>9e12fd39…</code>)、
+<code>/home/ubuntu/work/tui-preview-541/rpi-tui</code> (<code>46c5ee47…</code>)。</li>
+<li>已重启 <code>rpi-agent.service</code>；新 Web 进程 <code>3512996</code> 已拉起共享宿主 <code>__rpi_local_host w-78f5193…</code>，
+独立 <code>--mode rpc</code> 子进程为 0，<code>/api/v1/health = 200</code>。</li>
+<li>真实模型 <code>teleai/Xing4.1-Preview</code> 端到端 14 项全过：Web 创建/快照/重命名/克隆/删除、bash 工具往返、共享宿主 8 会话模型隔离 8/8、TUI + 共享宿主真实模型且 <code>private_rpc_children=0</code>。</li>
+<li>单元测试：<code>rpi-extcore --lib</code> 619、<code>rpi-httpcore --lib</code> 73、<code>rpi-web --lib</code> 29、
+<code>rpi-cli --test local_host</code> 21、<code>rpi-harness --lib</code> 653（2 项 <code>startup_image</code> 失败在原始基线即存在，与本次改动无关）。</li>
+<li>WorkrPi：若通过 <code>rpi-extcore Service</code> 则替换宿主后自动接入；若直接 spawn <code>rpi --mode rpc</code> 需 <code>RPI_RPC_SHARED_HOST=1</code>；随包自带二进制则不受影响。</li>
+</ul></div>
+
+<div class="foot">数据来源：<code>/tmp/final-results/{host,web,tui}.json</code>、<code>/tmp/fair-compare.json</code>、<code>/tmp/blog-1000-repro.json</code>。
+官网博客：<a href="https://blog.bigfisharc.cn/blog/rpi-host-1000-agent/">《1000 个 Agent 并发，rpi 只用了410.43 MiB 内存》</a>。
+本报告仅本机 alpha 验证，未提交 PR、未做生产发布承诺。</div>
+</div></body></html>
