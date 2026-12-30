@@ -1,62 +1,62 @@
 <!DOCTYPE html>
-<html lang="zh-CN">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
-<title>rpi CPU / 内存物理极限优化 · 实测报告</title>
-<style>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>rpi CPU / 内存物理极限优化 · 实测报告（柱状图）</title><style>
 *{box-sizing:border-box}
 body{margin:0;background:#f4f6f8;color:#1f2937;font-family:system-ui,-apple-system,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;line-height:1.55}
-.page{max-width:1240px;margin:0 auto;padding:34px 28px 70px}
+.page{max-width:1200px;margin:0 auto;padding:34px 28px 70px}
 h1{font-size:28px;margin:0 0 6px;letter-spacing:-.01em}
-h2{font-size:20px;margin:34px 0 12px;border-left:4px solid #2563eb;padding-left:10px}
-h3{font-size:14px;color:#334155;margin:18px 0 6px}
+h2{font-size:20px;margin:36px 0 12px;border-left:4px solid #2563eb;padding-left:10px}
+h3{font-size:14px;color:#334155;margin:20px 0 8px}
 .lede{color:#64748b;font-size:13.5px;margin:0 0 16px}
 .tags span{display:inline-block;font-size:12px;padding:3px 9px;border-radius:999px;margin:0 6px 6px 0;background:#e2e8f0;color:#334155}
 .tags .b{background:#dbeafe;color:#1d4ed8} .tags .g{background:#dcfce7;color:#15803d} .tags .o{background:#ffedd5;color:#c2410c}
-.card{background:#fff;border:1px solid #e5e9f0;border-radius:14px;padding:20px 22px;margin-top:16px;box-shadow:0 1px 2px rgba(15,23,42,.04)}
 .kpis{display:grid;grid-template-columns:repeat(4,1fr);gap:12px;margin:16px 0 6px}
 .kpi{background:#fff;border:1px solid #e5e9f0;border-radius:12px;padding:14px 16px}
 .kpi-label{font-size:12px;color:#64748b} .kpi-val{font-size:23px;font-weight:750;margin:4px 0 2px;color:#0f172a}
 .kpi-sub{font-size:11.5px;color:#94a3b8}
-table{width:100%;border-collapse:collapse;font-size:12.5px;margin-top:8px}
-th,td{padding:8px 8px;border-bottom:1px solid #f1f5f9;vertical-align:top}
-th{text-align:left;font-weight:650;color:#475569;border-bottom:1.5px solid #e2e8f0;font-size:11.5px;white-space:nowrap}
-td.num{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
-tr.opt td{background:#f0fdf4} tr.regress td{background:#fff7ed}
-.good{color:#15803d;font-weight:650} .warn{color:#c2410c;font-weight:650} .flat{color:#64748b}
-.delta{font-size:11px;font-weight:600}
-.charts{margin:8px 0 14px}
-.chart-row{display:grid;grid-template-columns:170px 1fr 74px;align-items:center;gap:10px;padding:5px 0}
-.cname{font-size:12.5px;color:#334155;white-space:nowrap}
-.cbars{display:flex;flex-direction:column;gap:3px}
-.bar{height:17px;background:#f1f5f9;border-radius:5px;position:relative;overflow:hidden}
-.fill{display:block;height:100%;border-radius:5px}
-.fill.base{background:#cbd5e1} .fill.opt{background:#2563eb}
-.val{position:absolute;right:7px;top:0;font-size:10.5px;color:#0f172a;font-variant-numeric:tabular-nums;line-height:17px}
-.cdelta{text-align:right;font-size:12px}
+.grid2{display:grid;grid-template-columns:1fr 1fr;gap:14px}
+.chart-card{background:#fff;border:1px solid #e5e9f0;border-radius:12px;padding:14px 16px;margin-top:14px;box-shadow:0 1px 2px rgba(15,23,42,.04)}
+.ctitle{font-size:14px;font-weight:650;color:#1e293b}
+.legend{margin-top:4px;font-size:11.5px;color:#64748b}
+.lg{margin-right:14px;display:inline-flex;align-items:center;gap:5px}
+.lg i{display:inline-block;width:10px;height:10px;border-radius:3px}
+.scale{font-size:10.5px;color:#94a3b8;margin-top:2px}
+.chart-body{margin-top:10px}
+.g{display:grid;grid-template-columns:64px 1fr 70px;gap:8px;align-items:start;padding:7px 0;border-top:1px solid #f1f5f9}
+.g:first-child{border-top:none}
+.grow-label{font-size:12.5px;color:#334155;font-weight:600;padding-top:3px;white-space:nowrap}
+.grow-bars{display:flex;flex-direction:column;gap:4px}
+.barline{display:grid;grid-template-columns:86px 1fr 104px;gap:7px;align-items:center}
+.blabel{font-size:10.5px;color:#64748b;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.track{height:15px;background:#f1f5f9;border-radius:4px;overflow:hidden}
+.fill{display:block;height:100%;border-radius:4px}
+.fill.base{background:#94a3b8}
+.fill.opt{background:#2563eb}
+.fill.stock{background:#f97316}
+.fill.orig{background:#64748b}
+.fill.good{background:#16a34a}
+.bval{font-size:10.5px;color:#0f172a;text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
+.gdelta{font-size:12px;text-align:right;padding-top:2px}
+.good{color:#15803d;font-weight:700} .warn{color:#c2410c;font-weight:700} .flat{color:#64748b;font-weight:600}
+.cnote{font-size:11.5px;color:#64748b;margin-top:8px}
 .callout{border-radius:10px;padding:12px 15px;font-size:12.5px;margin:14px 0}
 .callout.warn{background:#fffbeb;border:1px solid #fde68a;color:#78350f}
 .callout.info{background:#eff6ff;border:1px solid #bfdbfe;color:#1e3a8a}
 code{font-family:ui-monospace,Consolas,monospace;font-size:11.5px;background:#f1f5f9;padding:1px 5px;border-radius:4px}
-.note{font-size:12px;color:#64748b}
-ul,ol{font-size:12.5px;color:#334155}
+ul{font-size:12.5px;color:#334155}
 .foot{margin-top:32px;font-size:11.5px;color:#94a3b8;line-height:1.7}
-@media(max-width:760px){
-  .page{padding:22px 14px 50px} .kpis{grid-template-columns:repeat(2,1fr)}
-  .chart-row{grid-template-columns:1fr 74px} .cname{grid-column:1/-1}
-  table{font-size:11.5px} th,td{padding:6px 5px}
-  .scroll{overflow-x:auto}
-}
-</style>
-</head><body><div class="page">
+@media(max-width:820px){.grid2{grid-template-columns:1fr}.page{padding:22px 14px 50px}
+  .g{grid-template-columns:56px 1fr 58px}.barline{grid-template-columns:74px 1fr 82px}
+  .blabel,.bval{font-size:9.5px}}
+</style></head>
+<body><div class="page">
 <h1>rpi CPU / 内存物理极限优化 · 实测报告</h1>
-<p class="lede">宿主、RPI Web、RPI TUI 与官网 1000 Agent 基准同口径复现 · 2026-12-30 · 已安装并生效于本机 RPI Web</p>
+<p class="lede">宿主、RPI Web、RPI TUI 与官网 1000 Agent 基准同口径复现 · 2026-12-30 · 全部对比数据以柱状图呈现</p>
 <div class="tags"><span class="b">4 核 / 3.7 GiB</span><span class="g">RPI Web 3030 health=200</span><span class="o">1000× 物理不可达，如实报告</span></div>
 
 <div class="kpis">
-  <div class="kpi"><div class="kpi-label">宿主 100 并发 cgroup RSS</div><div class="kpi-val">371.5 → 48.1 MiB</div><div class="kpi-sub">-87.1% · 100 进程 → 1</div></div>
-  <div class="kpi"><div class="kpi-label">RPI Web 100 并发 cgroup RSS</div><div class="kpi-val">574.1 → 102.0 MiB</div><div class="kpi-sub">-82.2% · 101 进程 → 2</div></div>
+  <div class="kpi"><div class="kpi-label">宿主 100 并发 cgroup</div><div class="kpi-val">371.5 → 48.1 MiB</div><div class="kpi-sub">-87.1% · 100 进程 → 1</div></div>
+  <div class="kpi"><div class="kpi-label">RPI Web 100 并发 cgroup</div><div class="kpi-val">574.1 → 102.0 MiB</div><div class="kpi-sub">-82.2% · 101 进程 → 2</div></div>
   <div class="kpi"><div class="kpi-label">RPI TUI 100 PTY 总 RSS</div><div class="kpi-val">4427.6 → 1500.4 MiB</div><div class="kpi-sub">-66.1% · 200 进程 → 101</div></div>
   <div class="kpi"><div class="kpi-label">1000 Agent 共享宿主 RSS</div><div class="kpi-val">516.34 → 278.18 MiB</div><div class="kpi-sub">-46.1% vs 1.5.0 原版 · 1008 → 8 线程</div></div>
 </div>
@@ -68,78 +68,532 @@ ul,ol{font-size:12.5px;color:#334155}
 共享 <code>reqwest::Client</code>、异步 RPC writer、mimalloc 与 TUI ioctl。
 </div>
 
-<h2>1. 宿主单独物理极限（1→100 并发，stdio 基线 vs 优化共享宿主）</h2>
-<div class="card"><h3>cgroup 当前内存（MiB）</h3><div class="charts"><div class="chart-row"><div class="cname">N=1</div>
-          <div class="cbars"><div class="bar"><span class="fill base" style="width:1.0%"></span><span class="val">3.7 MiB</span></div>
-          <div class="bar"><span class="fill opt" style="width:1.1%"></span><span class="val">4.2 MiB</span></div></div>
-          <div class="cdelta warn">+13.5%</div></div><div class="chart-row"><div class="cname">N=10</div>
-          <div class="cbars"><div class="bar"><span class="fill base" style="width:9.0%"></span><span class="val">35.9 MiB</span></div>
-          <div class="bar"><span class="fill opt" style="width:2.2%"></span><span class="val">8.8 MiB</span></div></div>
-          <div class="cdelta good">-75.5%</div></div><div class="chart-row"><div class="cname">N=32</div>
-          <div class="cbars"><div class="bar"><span class="fill base" style="width:28.8%"></span><span class="val">115.2 MiB</span></div>
-          <div class="bar"><span class="fill opt" style="width:4.8%"></span><span class="val">19.1 MiB</span></div></div>
-          <div class="cdelta good">-83.4%</div></div><div class="chart-row"><div class="cname">N=64</div>
-          <div class="cbars"><div class="bar"><span class="fill base" style="width:58.2%"></span><span class="val">233.0 MiB</span></div>
-          <div class="bar"><span class="fill opt" style="width:8.2%"></span><span class="val">32.6 MiB</span></div></div>
-          <div class="cdelta good">-86.0%</div></div><div class="chart-row"><div class="cname">N=100</div>
-          <div class="cbars"><div class="bar"><span class="fill base" style="width:92.9%"></span><span class="val">371.5 MiB</span></div>
-          <div class="bar"><span class="fill opt" style="width:12.0%"></span><span class="val">48.1 MiB</span></div></div>
-          <div class="cdelta good">-87.1%</div></div></div>
-<p class="note">100 并发：cgroup <b>371.5→48.1 MiB (-87.1%)</b>，RSS 总和 <b>2890.1→73.1 MiB (-97.5%)</b>，进程 100→1，
-RPC <b>13102→13923 req/s (+6.3%)</b>，CPU 0.288→0.063s。1 会话时优化版略高 0.5 MiB 来自共享 Client/mimalloc 初始开销。</p></div>
+<h2>1. 宿主单独极限（stdio 每会话子进程 vs 优化共享宿主）</h2>
+<div class="grid2">
+<div class="chart-card"><div class="ctitle">cgroup 当前内存</div>
+      <div class="legend"><span class="lg"><i class="base"></i>原版/基线</span><span class="lg"><i class="opt"></i>优化版</span></div><div class="scale">尺度 0 – 400.00 MiB</div>
+      <div class="chart-body"><div class="g"><div class="grow-label">N=1</div><div class="grow-bars"><div class="barline"><span class="blabel">原版/基线</span>
+              <div class="track"><span class="fill base" style="width:0.93%"></span></div>
+              <span class="bval">3.70 MiB</span></div><div class="barline"><span class="blabel">优化版</span>
+              <div class="track"><span class="fill opt" style="width:1.05%"></span></div>
+              <span class="bval">4.20 MiB</span></div></div><div class="gdelta warn">+13.5%</div></div><div class="g"><div class="grow-label">N=10</div><div class="grow-bars"><div class="barline"><span class="blabel">原版/基线</span>
+              <div class="track"><span class="fill base" style="width:8.97%"></span></div>
+              <span class="bval">35.90 MiB</span></div><div class="barline"><span class="blabel">优化版</span>
+              <div class="track"><span class="fill opt" style="width:2.20%"></span></div>
+              <span class="bval">8.80 MiB</span></div></div><div class="gdelta good">-75.5%</div></div><div class="g"><div class="grow-label">N=32</div><div class="grow-bars"><div class="barline"><span class="blabel">原版/基线</span>
+              <div class="track"><span class="fill base" style="width:28.80%"></span></div>
+              <span class="bval">115.20 MiB</span></div><div class="barline"><span class="blabel">优化版</span>
+              <div class="track"><span class="fill opt" style="width:4.78%"></span></div>
+              <span class="bval">19.10 MiB</span></div></div><div class="gdelta good">-83.4%</div></div><div class="g"><div class="grow-label">N=64</div><div class="grow-bars"><div class="barline"><span class="blabel">原版/基线</span>
+              <div class="track"><span class="fill base" style="width:58.25%"></span></div>
+              <span class="bval">233.00 MiB</span></div><div class="barline"><span class="blabel">优化版</span>
+              <div class="track"><span class="fill opt" style="width:8.15%"></span></div>
+              <span class="bval">32.60 MiB</span></div></div><div class="gdelta good">-86.0%</div></div><div class="g"><div class="grow-label">N=100</div><div class="grow-bars"><div class="barline"><span class="blabel">原版/基线</span>
+              <div class="track"><span class="fill base" style="width:92.88%"></span></div>
+              <span class="bval">371.50 MiB</span></div><div class="barline"><span class="blabel">优化版</span>
+              <div class="track"><span class="fill opt" style="width:12.03%"></span></div>
+              <span class="bval">48.10 MiB</span></div></div><div class="gdelta good">-87.1%</div></div></div>
+      </div>
+<div class="chart-card"><div class="ctitle">进程 RSS 总和</div>
+      <div class="legend"><span class="lg"><i class="base"></i>原版/基线</span><span class="lg"><i class="opt"></i>优化版</span></div><div class="scale">尺度 0 – 3,000.00 MiB</div>
+      <div class="chart-body"><div class="g"><div class="grow-label">N=1</div><div class="grow-bars"><div class="barline"><span class="blabel">原版/基线</span>
+              <div class="track"><span class="fill base" style="width:0.95%"></span></div>
+              <span class="bval">28.60 MiB</span></div><div class="barline"><span class="blabel">优化版</span>
+              <div class="track"><span class="fill opt" style="width:0.98%"></span></div>
+              <span class="bval">29.50 MiB</span></div></div><div class="gdelta flat">+3.1%</div></div><div class="g"><div class="grow-label">N=10</div><div class="grow-bars"><div class="barline"><span class="blabel">原版/基线</span>
+              <div class="track"><span class="fill base" style="width:9.68%"></span></div>
+              <span class="bval">290.30 MiB</span></div><div class="barline"><span class="blabel">优化版</span>
+              <div class="track"><span class="fill opt" style="width:1.15%"></span></div>
+              <span class="bval">34.40 MiB</span></div></div><div class="gdelta good">-88.2%</div></div><div class="g"><div class="grow-label">N=32</div><div class="grow-bars"><div class="barline"><span class="blabel">原版/基线</span>
+              <div class="track"><span class="fill base" style="width:30.67%"></span></div>
+              <span class="bval">920.00 MiB</span></div><div class="barline"><span class="blabel">优化版</span>
+              <div class="track"><span class="fill opt" style="width:1.46%"></span></div>
+              <span class="bval">43.80 MiB</span></div></div><div class="gdelta good">-95.2%</div></div><div class="g"><div class="grow-label">N=64</div><div class="grow-bars"><div class="barline"><span class="blabel">原版/基线</span>
+              <div class="track"><span class="fill base" style="width:61.94%"></span></div>
+              <span class="bval">1,858.10 MiB</span></div><div class="barline"><span class="blabel">优化版</span>
+              <div class="track"><span class="fill opt" style="width:1.88%"></span></div>
+              <span class="bval">56.30 MiB</span></div></div><div class="gdelta good">-97.0%</div></div><div class="g"><div class="grow-label">N=100</div><div class="grow-bars"><div class="barline"><span class="blabel">原版/基线</span>
+              <div class="track"><span class="fill base" style="width:96.34%"></span></div>
+              <span class="bval">2,890.10 MiB</span></div><div class="barline"><span class="blabel">优化版</span>
+              <div class="track"><span class="fill opt" style="width:2.44%"></span></div>
+              <span class="bval">73.10 MiB</span></div></div><div class="gdelta good">-97.5%</div></div></div>
+      </div>
+</div>
+<div class="grid2">
+<div class="chart-card"><div class="ctitle">RPC 吞吐</div>
+      <div class="legend"><span class="lg"><i class="base"></i>原版/基线</span><span class="lg"><i class="opt"></i>优化版</span></div><div class="scale">尺度 0 – 15,000.00 req/s</div>
+      <div class="chart-body"><div class="g"><div class="grow-label">N=1</div><div class="grow-bars"><div class="barline"><span class="blabel">原版/基线</span>
+              <div class="track"><span class="fill base" style="width:20.96%"></span></div>
+              <span class="bval">3,144.10 req/s</span></div><div class="barline"><span class="blabel">优化版</span>
+              <div class="track"><span class="fill opt" style="width:80.74%"></span></div>
+              <span class="bval">12,111.50 req/s</span></div></div><div class="gdelta warn">+285.2%</div></div><div class="g"><div class="grow-label">N=10</div><div class="grow-bars"><div class="barline"><span class="blabel">原版/基线</span>
+              <div class="track"><span class="fill base" style="width:82.04%"></span></div>
+              <span class="bval">12,306.50 req/s</span></div><div class="barline"><span class="blabel">优化版</span>
+              <div class="track"><span class="fill opt" style="width:85.31%"></span></div>
+              <span class="bval">12,796.80 req/s</span></div></div><div class="gdelta flat">+4.0%</div></div><div class="g"><div class="grow-label">N=32</div><div class="grow-bars"><div class="barline"><span class="blabel">原版/基线</span>
+              <div class="track"><span class="fill base" style="width:83.73%"></span></div>
+              <span class="bval">12,559.10 req/s</span></div><div class="barline"><span class="blabel">优化版</span>
+              <div class="track"><span class="fill opt" style="width:91.03%"></span></div>
+              <span class="bval">13,654.50 req/s</span></div></div><div class="gdelta flat">+8.7%</div></div><div class="g"><div class="grow-label">N=64</div><div class="grow-bars"><div class="barline"><span class="blabel">原版/基线</span>
+              <div class="track"><span class="fill base" style="width:88.09%"></span></div>
+              <span class="bval">13,213.30 req/s</span></div><div class="barline"><span class="blabel">优化版</span>
+              <div class="track"><span class="fill opt" style="width:94.44%"></span></div>
+              <span class="bval">14,166.50 req/s</span></div></div><div class="gdelta flat">+7.2%</div></div><div class="g"><div class="grow-label">N=100</div><div class="grow-bars"><div class="barline"><span class="blabel">原版/基线</span>
+              <div class="track"><span class="fill base" style="width:87.35%"></span></div>
+              <span class="bval">13,102.50 req/s</span></div><div class="barline"><span class="blabel">优化版</span>
+              <div class="track"><span class="fill opt" style="width:92.82%"></span></div>
+              <span class="bval">13,922.80 req/s</span></div></div><div class="gdelta flat">+6.3%</div></div></div>
+      </div>
+<div class="chart-card"><div class="ctitle">RPC 期间服务端 CPU</div>
+      <div class="legend"><span class="lg"><i class="base"></i>原版/基线</span><span class="lg"><i class="opt"></i>优化版</span></div><div class="scale">尺度 0 – 0.32 秒</div>
+      <div class="chart-body"><div class="g"><div class="grow-label">N=1</div><div class="grow-bars"><div class="barline"><span class="blabel">原版/基线</span>
+              <div class="track"><span class="fill base" style="width:0.94%"></span></div>
+              <span class="bval">0.00 秒</span></div><div class="barline"><span class="blabel">优化版</span>
+              <div class="track"><span class="fill opt" style="width:0.80%"></span></div>
+              <span class="bval">0.00 秒</span></div></div><div class="gdelta good">-66.7%</div></div><div class="g"><div class="grow-label">N=10</div><div class="grow-bars"><div class="barline"><span class="blabel">原版/基线</span>
+              <div class="track"><span class="fill base" style="width:7.50%"></span></div>
+              <span class="bval">0.02 秒</span></div><div class="barline"><span class="blabel">优化版</span>
+              <div class="track"><span class="fill opt" style="width:1.88%"></span></div>
+              <span class="bval">0.01 秒</span></div></div><div class="gdelta good">-75.0%</div></div><div class="g"><div class="grow-label">N=32</div><div class="grow-bars"><div class="barline"><span class="blabel">原版/基线</span>
+              <div class="track"><span class="fill base" style="width:25.31%"></span></div>
+              <span class="bval">0.08 秒</span></div><div class="barline"><span class="blabel">优化版</span>
+              <div class="track"><span class="fill opt" style="width:6.25%"></span></div>
+              <span class="bval">0.02 秒</span></div></div><div class="gdelta good">-75.3%</div></div><div class="g"><div class="grow-label">N=64</div><div class="grow-bars"><div class="barline"><span class="blabel">原版/基线</span>
+              <div class="track"><span class="fill base" style="width:52.81%"></span></div>
+              <span class="bval">0.17 秒</span></div><div class="barline"><span class="blabel">优化版</span>
+              <div class="track"><span class="fill opt" style="width:12.50%"></span></div>
+              <span class="bval">0.04 秒</span></div></div><div class="gdelta good">-76.3%</div></div><div class="g"><div class="grow-label">N=100</div><div class="grow-bars"><div class="barline"><span class="blabel">原版/基线</span>
+              <div class="track"><span class="fill base" style="width:90.00%"></span></div>
+              <span class="bval">0.29 秒</span></div><div class="barline"><span class="blabel">优化版</span>
+              <div class="track"><span class="fill opt" style="width:19.69%"></span></div>
+              <span class="bval">0.06 秒</span></div></div><div class="gdelta good">-78.1%</div></div></div>
+      </div>
+</div>
+<div class="chart-card"><div class="ctitle">进程数</div>
+      <div class="legend"><span class="lg"><i class="base"></i>原版/基线</span><span class="lg"><i class="opt"></i>优化版</span></div><div class="scale">尺度 0 – 100.00 个</div>
+      <div class="chart-body"><div class="g"><div class="grow-label">N=1</div><div class="grow-bars"><div class="barline"><span class="blabel">原版/基线</span>
+              <div class="track"><span class="fill base" style="width:1.00%"></span></div>
+              <span class="bval">1.00 个</span></div><div class="barline"><span class="blabel">优化版</span>
+              <div class="track"><span class="fill opt" style="width:1.00%"></span></div>
+              <span class="bval">1.00 个</span></div></div><div class="gdelta flat">+0.0%</div></div><div class="g"><div class="grow-label">N=10</div><div class="grow-bars"><div class="barline"><span class="blabel">原版/基线</span>
+              <div class="track"><span class="fill base" style="width:10.00%"></span></div>
+              <span class="bval">10.00 个</span></div><div class="barline"><span class="blabel">优化版</span>
+              <div class="track"><span class="fill opt" style="width:1.00%"></span></div>
+              <span class="bval">1.00 个</span></div></div><div class="gdelta good">-90.0%</div></div><div class="g"><div class="grow-label">N=32</div><div class="grow-bars"><div class="barline"><span class="blabel">原版/基线</span>
+              <div class="track"><span class="fill base" style="width:32.00%"></span></div>
+              <span class="bval">32.00 个</span></div><div class="barline"><span class="blabel">优化版</span>
+              <div class="track"><span class="fill opt" style="width:1.00%"></span></div>
+              <span class="bval">1.00 个</span></div></div><div class="gdelta good">-96.9%</div></div><div class="g"><div class="grow-label">N=64</div><div class="grow-bars"><div class="barline"><span class="blabel">原版/基线</span>
+              <div class="track"><span class="fill base" style="width:64.00%"></span></div>
+              <span class="bval">64.00 个</span></div><div class="barline"><span class="blabel">优化版</span>
+              <div class="track"><span class="fill opt" style="width:1.00%"></span></div>
+              <span class="bval">1.00 个</span></div></div><div class="gdelta good">-98.4%</div></div><div class="g"><div class="grow-label">N=100</div><div class="grow-bars"><div class="barline"><span class="blabel">原版/基线</span>
+              <div class="track"><span class="fill base" style="width:100.00%"></span></div>
+              <span class="bval">100.00 个</span></div><div class="barline"><span class="blabel">优化版</span>
+              <div class="track"><span class="fill opt" style="width:1.00%"></span></div>
+              <span class="bval">1.00 个</span></div></div><div class="gdelta good">-99.0%</div></div></div>
+      </div>
+<p class="note" style="font-size:12px;color:#64748b">100 并发：cgroup 371.5→48.1 MiB (-87.1%)，RSS 2890.1→73.1 MiB (-97.5%)，RPC 13102→13923 req/s (+6.3%)，CPU 0.288→0.063s。1 会话优化版略高 0.5 MiB 来自共享 Client/mimalloc 初始开销。</p>
 
-<h2>2. 原生 Host 公平对照（同为原生 <code>__rpi_local_host</code>，排除“架构红利”误判）</h2>
-<div class="card"><div class="scroll"><table>
-<thead><tr><th>并发</th><th>cgroup MiB</th><th>RSS 总和 MiB</th><th>创建秒</th><th>RPC req/s</th><th>CPU 秒</th><th>进程</th></tr></thead><tbody>
-<tr><td><b>1</b></td><td>4.6 → 4.3</td><td>29.9 → 31.6</td><td>0.28 → 0.26</td><td>2,240 → 12,208</td><td>0.001 → 0.001</td><td>1 → 1</td></tr><tr><td><b>10</b></td><td>22.8 → 8.9</td><td>47.5 → 36.1</td><td>0.59 → 0.35</td><td>11,854 → 12,849</td><td>0.010 → 0.007</td><td>1 → 1</td></tr><tr><td><b>32</b></td><td>62.2 → 19.0</td><td>84.6 → 45.8</td><td>1.47 → 0.66</td><td>13,259 → 13,600</td><td>0.027 → 0.020</td><td>1 → 1</td></tr><tr><td><b>64</b></td><td>120.7 → 32.6</td><td>140.4 → 58.9</td><td>3.07 → 1.46</td><td>12,807 → 14,222</td><td>0.060 → 0.040</td><td>1 → 1</td></tr><tr><td><b>100</b></td><td>186.5 → 48.2</td><td>203.2 → 73.5</td><td>5.41 → 2.82</td><td>13,689 → 14,607</td><td>0.092 → 0.062</td><td>1 → 1</td></tr>
-</tbody></table></div>
-<p class="note">100 并发：cgroup <b>186.5→48.2 MiB (-74.1%)</b>，RSS <b>203.2→73.5 MiB (-63.8%)</b>，创建 5.41→2.82s (-48%)，
-RPC 13689→14607 req/s (+6.7%)，CPU 0.092→0.062s (-33%)。这排除了 stdio 多进程基线带来的“架构红利”误判。</p></div>
+<h2>2. 原生 Host 公平对照（同为原生 <code>__rpi_local_host</code>）</h2>
+<div class="grid2">
+<div class="chart-card"><div class="ctitle">cgroup 当前内存</div>
+      <div class="legend"><span class="lg"><i class="base"></i>原版 1.5.0</span><span class="lg"><i class="opt"></i>优化 1.5.0</span></div><div class="scale">尺度 0 – 200.00 MiB</div>
+      <div class="chart-body"><div class="g"><div class="grow-label">N=1</div><div class="grow-bars"><div class="barline"><span class="blabel">原版 1.5.0</span>
+              <div class="track"><span class="fill base" style="width:2.30%"></span></div>
+              <span class="bval">4.60 MiB</span></div><div class="barline"><span class="blabel">优化 1.5.0</span>
+              <div class="track"><span class="fill opt" style="width:2.15%"></span></div>
+              <span class="bval">4.30 MiB</span></div></div><div class="gdelta flat">-6.5%</div></div><div class="g"><div class="grow-label">N=10</div><div class="grow-bars"><div class="barline"><span class="blabel">原版 1.5.0</span>
+              <div class="track"><span class="fill base" style="width:11.40%"></span></div>
+              <span class="bval">22.80 MiB</span></div><div class="barline"><span class="blabel">优化 1.5.0</span>
+              <div class="track"><span class="fill opt" style="width:4.45%"></span></div>
+              <span class="bval">8.90 MiB</span></div></div><div class="gdelta good">-61.0%</div></div><div class="g"><div class="grow-label">N=32</div><div class="grow-bars"><div class="barline"><span class="blabel">原版 1.5.0</span>
+              <div class="track"><span class="fill base" style="width:31.10%"></span></div>
+              <span class="bval">62.20 MiB</span></div><div class="barline"><span class="blabel">优化 1.5.0</span>
+              <div class="track"><span class="fill opt" style="width:9.50%"></span></div>
+              <span class="bval">19.00 MiB</span></div></div><div class="gdelta good">-69.5%</div></div><div class="g"><div class="grow-label">N=64</div><div class="grow-bars"><div class="barline"><span class="blabel">原版 1.5.0</span>
+              <div class="track"><span class="fill base" style="width:60.35%"></span></div>
+              <span class="bval">120.70 MiB</span></div><div class="barline"><span class="blabel">优化 1.5.0</span>
+              <div class="track"><span class="fill opt" style="width:16.30%"></span></div>
+              <span class="bval">32.60 MiB</span></div></div><div class="gdelta good">-73.0%</div></div><div class="g"><div class="grow-label">N=100</div><div class="grow-bars"><div class="barline"><span class="blabel">原版 1.5.0</span>
+              <div class="track"><span class="fill base" style="width:93.25%"></span></div>
+              <span class="bval">186.50 MiB</span></div><div class="barline"><span class="blabel">优化 1.5.0</span>
+              <div class="track"><span class="fill opt" style="width:24.10%"></span></div>
+              <span class="bval">48.20 MiB</span></div></div><div class="gdelta good">-74.2%</div></div></div>
+      </div>
+<div class="chart-card"><div class="ctitle">进程 RSS 总和</div>
+      <div class="legend"><span class="lg"><i class="base"></i>原版 1.5.0</span><span class="lg"><i class="opt"></i>优化 1.5.0</span></div><div class="scale">尺度 0 – 220.00 MiB</div>
+      <div class="chart-body"><div class="g"><div class="grow-label">N=1</div><div class="grow-bars"><div class="barline"><span class="blabel">原版 1.5.0</span>
+              <div class="track"><span class="fill base" style="width:13.59%"></span></div>
+              <span class="bval">29.90 MiB</span></div><div class="barline"><span class="blabel">优化 1.5.0</span>
+              <div class="track"><span class="fill opt" style="width:14.36%"></span></div>
+              <span class="bval">31.60 MiB</span></div></div><div class="gdelta flat">+5.7%</div></div><div class="g"><div class="grow-label">N=10</div><div class="grow-bars"><div class="barline"><span class="blabel">原版 1.5.0</span>
+              <div class="track"><span class="fill base" style="width:21.59%"></span></div>
+              <span class="bval">47.50 MiB</span></div><div class="barline"><span class="blabel">优化 1.5.0</span>
+              <div class="track"><span class="fill opt" style="width:16.41%"></span></div>
+              <span class="bval">36.10 MiB</span></div></div><div class="gdelta good">-24.0%</div></div><div class="g"><div class="grow-label">N=32</div><div class="grow-bars"><div class="barline"><span class="blabel">原版 1.5.0</span>
+              <div class="track"><span class="fill base" style="width:38.45%"></span></div>
+              <span class="bval">84.60 MiB</span></div><div class="barline"><span class="blabel">优化 1.5.0</span>
+              <div class="track"><span class="fill opt" style="width:20.82%"></span></div>
+              <span class="bval">45.80 MiB</span></div></div><div class="gdelta good">-45.9%</div></div><div class="g"><div class="grow-label">N=64</div><div class="grow-bars"><div class="barline"><span class="blabel">原版 1.5.0</span>
+              <div class="track"><span class="fill base" style="width:63.82%"></span></div>
+              <span class="bval">140.40 MiB</span></div><div class="barline"><span class="blabel">优化 1.5.0</span>
+              <div class="track"><span class="fill opt" style="width:26.77%"></span></div>
+              <span class="bval">58.90 MiB</span></div></div><div class="gdelta good">-58.0%</div></div><div class="g"><div class="grow-label">N=100</div><div class="grow-bars"><div class="barline"><span class="blabel">原版 1.5.0</span>
+              <div class="track"><span class="fill base" style="width:92.36%"></span></div>
+              <span class="bval">203.20 MiB</span></div><div class="barline"><span class="blabel">优化 1.5.0</span>
+              <div class="track"><span class="fill opt" style="width:33.41%"></span></div>
+              <span class="bval">73.50 MiB</span></div></div><div class="gdelta good">-63.8%</div></div></div>
+      </div>
+</div>
+<div class="grid2">
+<div class="chart-card"><div class="ctitle">会话创建耗时</div>
+      <div class="legend"><span class="lg"><i class="base"></i>原版 1.5.0</span><span class="lg"><i class="opt"></i>优化 1.5.0</span></div><div class="scale">尺度 0 – 6.00 秒</div>
+      <div class="chart-body"><div class="g"><div class="grow-label">N=1</div><div class="grow-bars"><div class="barline"><span class="blabel">原版 1.5.0</span>
+              <div class="track"><span class="fill base" style="width:4.67%"></span></div>
+              <span class="bval">0.28 秒</span></div><div class="barline"><span class="blabel">优化 1.5.0</span>
+              <div class="track"><span class="fill opt" style="width:4.33%"></span></div>
+              <span class="bval">0.26 秒</span></div></div><div class="gdelta flat">-7.1%</div></div><div class="g"><div class="grow-label">N=10</div><div class="grow-bars"><div class="barline"><span class="blabel">原版 1.5.0</span>
+              <div class="track"><span class="fill base" style="width:9.83%"></span></div>
+              <span class="bval">0.59 秒</span></div><div class="barline"><span class="blabel">优化 1.5.0</span>
+              <div class="track"><span class="fill opt" style="width:5.83%"></span></div>
+              <span class="bval">0.35 秒</span></div></div><div class="gdelta good">-40.7%</div></div><div class="g"><div class="grow-label">N=32</div><div class="grow-bars"><div class="barline"><span class="blabel">原版 1.5.0</span>
+              <div class="track"><span class="fill base" style="width:24.50%"></span></div>
+              <span class="bval">1.47 秒</span></div><div class="barline"><span class="blabel">优化 1.5.0</span>
+              <div class="track"><span class="fill opt" style="width:11.00%"></span></div>
+              <span class="bval">0.66 秒</span></div></div><div class="gdelta good">-55.1%</div></div><div class="g"><div class="grow-label">N=64</div><div class="grow-bars"><div class="barline"><span class="blabel">原版 1.5.0</span>
+              <div class="track"><span class="fill base" style="width:51.17%"></span></div>
+              <span class="bval">3.07 秒</span></div><div class="barline"><span class="blabel">优化 1.5.0</span>
+              <div class="track"><span class="fill opt" style="width:24.33%"></span></div>
+              <span class="bval">1.46 秒</span></div></div><div class="gdelta good">-52.4%</div></div><div class="g"><div class="grow-label">N=100</div><div class="grow-bars"><div class="barline"><span class="blabel">原版 1.5.0</span>
+              <div class="track"><span class="fill base" style="width:90.17%"></span></div>
+              <span class="bval">5.41 秒</span></div><div class="barline"><span class="blabel">优化 1.5.0</span>
+              <div class="track"><span class="fill opt" style="width:47.00%"></span></div>
+              <span class="bval">2.82 秒</span></div></div><div class="gdelta good">-47.9%</div></div></div>
+      </div>
+<div class="chart-card"><div class="ctitle">RPC 吞吐</div>
+      <div class="legend"><span class="lg"><i class="base"></i>原版 1.5.0</span><span class="lg"><i class="opt"></i>优化 1.5.0</span></div><div class="scale">尺度 0 – 15,000.00 req/s</div>
+      <div class="chart-body"><div class="g"><div class="grow-label">N=1</div><div class="grow-bars"><div class="barline"><span class="blabel">原版 1.5.0</span>
+              <div class="track"><span class="fill base" style="width:14.93%"></span></div>
+              <span class="bval">2,239.80 req/s</span></div><div class="barline"><span class="blabel">优化 1.5.0</span>
+              <div class="track"><span class="fill opt" style="width:81.39%"></span></div>
+              <span class="bval">12,208.40 req/s</span></div></div><div class="gdelta warn">+445.1%</div></div><div class="g"><div class="grow-label">N=10</div><div class="grow-bars"><div class="barline"><span class="blabel">原版 1.5.0</span>
+              <div class="track"><span class="fill base" style="width:79.03%"></span></div>
+              <span class="bval">11,853.80 req/s</span></div><div class="barline"><span class="blabel">优化 1.5.0</span>
+              <div class="track"><span class="fill opt" style="width:85.66%"></span></div>
+              <span class="bval">12,848.90 req/s</span></div></div><div class="gdelta flat">+8.4%</div></div><div class="g"><div class="grow-label">N=32</div><div class="grow-bars"><div class="barline"><span class="blabel">原版 1.5.0</span>
+              <div class="track"><span class="fill base" style="width:88.39%"></span></div>
+              <span class="bval">13,258.80 req/s</span></div><div class="barline"><span class="blabel">优化 1.5.0</span>
+              <div class="track"><span class="fill opt" style="width:90.66%"></span></div>
+              <span class="bval">13,599.70 req/s</span></div></div><div class="gdelta flat">+2.6%</div></div><div class="g"><div class="grow-label">N=64</div><div class="grow-bars"><div class="barline"><span class="blabel">原版 1.5.0</span>
+              <div class="track"><span class="fill base" style="width:85.38%"></span></div>
+              <span class="bval">12,806.70 req/s</span></div><div class="barline"><span class="blabel">优化 1.5.0</span>
+              <div class="track"><span class="fill opt" style="width:94.81%"></span></div>
+              <span class="bval">14,221.60 req/s</span></div></div><div class="gdelta warn">+11.0%</div></div><div class="g"><div class="grow-label">N=100</div><div class="grow-bars"><div class="barline"><span class="blabel">原版 1.5.0</span>
+              <div class="track"><span class="fill base" style="width:91.26%"></span></div>
+              <span class="bval">13,689.40 req/s</span></div><div class="barline"><span class="blabel">优化 1.5.0</span>
+              <div class="track"><span class="fill opt" style="width:97.38%"></span></div>
+              <span class="bval">14,606.90 req/s</span></div></div><div class="gdelta flat">+6.7%</div></div></div>
+      </div>
+</div>
+<div class="chart-card"><div class="ctitle">RPC 期间服务端 CPU</div>
+      <div class="legend"><span class="lg"><i class="base"></i>原版 1.5.0</span><span class="lg"><i class="opt"></i>优化 1.5.0</span></div><div class="scale">尺度 0 – 0.11 秒</div>
+      <div class="chart-body"><div class="g"><div class="grow-label">N=1</div><div class="grow-bars"><div class="barline"><span class="blabel">原版 1.5.0</span>
+              <div class="track"><span class="fill base" style="width:0.91%"></span></div>
+              <span class="bval">0.00 秒</span></div><div class="barline"><span class="blabel">优化 1.5.0</span>
+              <div class="track"><span class="fill opt" style="width:0.91%"></span></div>
+              <span class="bval">0.00 秒</span></div></div><div class="gdelta flat">+0.0%</div></div><div class="g"><div class="grow-label">N=10</div><div class="grow-bars"><div class="barline"><span class="blabel">原版 1.5.0</span>
+              <div class="track"><span class="fill base" style="width:9.09%"></span></div>
+              <span class="bval">0.01 秒</span></div><div class="barline"><span class="blabel">优化 1.5.0</span>
+              <div class="track"><span class="fill opt" style="width:6.36%"></span></div>
+              <span class="bval">0.01 秒</span></div></div><div class="gdelta good">-30.0%</div></div><div class="g"><div class="grow-label">N=32</div><div class="grow-bars"><div class="barline"><span class="blabel">原版 1.5.0</span>
+              <div class="track"><span class="fill base" style="width:24.55%"></span></div>
+              <span class="bval">0.03 秒</span></div><div class="barline"><span class="blabel">优化 1.5.0</span>
+              <div class="track"><span class="fill opt" style="width:18.18%"></span></div>
+              <span class="bval">0.02 秒</span></div></div><div class="gdelta good">-25.9%</div></div><div class="g"><div class="grow-label">N=64</div><div class="grow-bars"><div class="barline"><span class="blabel">原版 1.5.0</span>
+              <div class="track"><span class="fill base" style="width:54.55%"></span></div>
+              <span class="bval">0.06 秒</span></div><div class="barline"><span class="blabel">优化 1.5.0</span>
+              <div class="track"><span class="fill opt" style="width:36.36%"></span></div>
+              <span class="bval">0.04 秒</span></div></div><div class="gdelta good">-33.3%</div></div><div class="g"><div class="grow-label">N=100</div><div class="grow-bars"><div class="barline"><span class="blabel">原版 1.5.0</span>
+              <div class="track"><span class="fill base" style="width:83.64%"></span></div>
+              <span class="bval">0.09 秒</span></div><div class="barline"><span class="blabel">优化 1.5.0</span>
+              <div class="track"><span class="fill opt" style="width:56.36%"></span></div>
+              <span class="bval">0.06 秒</span></div></div><div class="gdelta good">-32.6%</div></div></div>
+      </div>
+<p class="note" style="font-size:12px;color:#64748b">100 并发：cgroup 186.5→48.2 MiB (-74.1%)，RSS 203.2→73.5 MiB (-63.8%)，创建 5.41→2.82s (-48%)，RPC 13689→14607 req/s (+6.7%)，CPU 0.092→0.062s (-33%)。排除了 stdio 多进程基线带来的“架构红利”误判。</p>
 
-<h2>3. RPI Web 协同极限（1→100 并发，新建会话 + SSE + API）</h2>
-<div class="card"><h3>cgroup 当前内存（MiB）</h3><div class="charts"><div class="chart-row"><div class="cname">N=1</div>
-          <div class="cbars"><div class="bar"><span class="fill base" style="width:2.2%"></span><span class="val">13.5 MiB</span></div>
-          <div class="bar"><span class="fill opt" style="width:6.8%"></span><span class="val">40.5 MiB</span></div></div>
-          <div class="cdelta warn">+200.0%</div></div><div class="chart-row"><div class="cname">N=10</div>
-          <div class="cbars"><div class="bar"><span class="fill base" style="width:10.4%"></span><span class="val">62.1 MiB</span></div>
-          <div class="bar"><span class="fill opt" style="width:7.7%"></span><span class="val">46.3 MiB</span></div></div>
-          <div class="cdelta flat">-25.4%</div></div><div class="chart-row"><div class="cname">N=32</div>
-          <div class="cbars"><div class="bar"><span class="fill base" style="width:30.9%"></span><span class="val">185.4 MiB</span></div>
-          <div class="bar"><span class="fill opt" style="width:10.1%"></span><span class="val">60.9 MiB</span></div></div>
-          <div class="cdelta good">-67.2%</div></div><div class="chart-row"><div class="cname">N=64</div>
-          <div class="cbars"><div class="bar"><span class="fill base" style="width:61.0%"></span><span class="val">365.9 MiB</span></div>
-          <div class="bar"><span class="fill opt" style="width:13.2%"></span><span class="val">79.5 MiB</span></div></div>
-          <div class="cdelta good">-78.3%</div></div><div class="chart-row"><div class="cname">N=100</div>
-          <div class="cbars"><div class="bar"><span class="fill base" style="width:95.7%"></span><span class="val">574.1 MiB</span></div>
-          <div class="bar"><span class="fill opt" style="width:17.0%"></span><span class="val">102.0 MiB</span></div></div>
-          <div class="cdelta good">-82.2%</div></div></div>
-<div class="scroll"><table>
-<thead><tr><th>并发</th><th>cgroup MiB</th><th>RSS 总和 MiB</th><th>创建秒</th><th>API req/s</th><th>服务端 CPU 秒</th><th>进程</th></tr></thead><tbody>
-<tr><td><b>1</b></td><td>13.5 → 40.5 <span class="delta warn">+200.0%</span></td><td>74.6 → 76.1 <span class="delta warn">+2.0%</span></td><td>0.0 → 0.1 <span class="delta warn">+300.0%</span></td><td>853.6 → 1430.6 <span class="delta warn">+67.6%</span></td><td>0.0 → 0.0 <span class="delta good">-33.3%</span></td><td>2 → 2</td></tr><tr><td><b>10</b></td><td>62.1 → 46.3 <span class="delta flat">-25.4%</span></td><td>397.4 → 81.9 <span class="delta good">-79.4%</span></td><td>0.2 → 0.2 <span class="delta flat">-4.8%</span></td><td>2126.9 → 2420.4 <span class="delta warn">+13.8%</span></td><td>0.0 → 0.0 <span class="delta good">-34.8%</span></td><td>11 → 2</td></tr><tr><td><b>32</b></td><td>185.4 → 60.9 <span class="delta good">-67.2%</span></td><td>1181.9 → 95.1 <span class="delta good">-92.0%</span></td><td>0.8 → 0.6 <span class="delta flat">-20.8%</span></td><td>2162.1 → 2475.3 <span class="delta warn">+14.5%</span></td><td>0.1 → 0.0 <span class="delta good">-39.7%</span></td><td>33 → 2</td></tr><tr><td><b>64</b></td><td>365.9 → 79.5 <span class="delta good">-78.3%</span></td><td>2335.5 → 113.7 <span class="delta good">-95.1%</span></td><td>1.9 → 1.5 <span class="delta flat">-19.1%</span></td><td>2229.3 → 2554.5 <span class="delta warn">+14.6%</span></td><td>0.2 → 0.1 <span class="delta good">-39.6%</span></td><td>65 → 2</td></tr><tr><td><b>100</b></td><td>574.1 → 102.0 <span class="delta good">-82.2%</span></td><td>3644.9 → 136.1 <span class="delta good">-96.3%</span></td><td>3.6 → 3.0 <span class="delta flat">-16.4%</span></td><td>2209.5 → 2537.1 <span class="delta warn">+14.8%</span></td><td>0.3 → 0.1 <span class="delta good">-41.9%</span></td><td>101 → 2</td></tr>
-</tbody></table></div>
-<p class="note">100 并发：cgroup <b>574.1→102.0 MiB (-82.2%)</b>，RSS 总和 <b>3644.9→136.1 MiB (-96.3%)</b>，
-API <b>2210→2537 req/s (+14.8%)</b>，创建 3.60→3.01s，CPU 0.253→0.147s。进程 101→2（Web + 1 个共享宿主）。</p></div>
+<h2>3. RPI Web 协同极限（新建会话 + SSE + API）</h2>
+<div class="grid2">
+<div class="chart-card"><div class="ctitle">cgroup 当前内存</div>
+      <div class="legend"><span class="lg"><i class="base"></i>原版/基线</span><span class="lg"><i class="opt"></i>优化版</span></div><div class="scale">尺度 0 – 600.00 MiB</div>
+      <div class="chart-body"><div class="g"><div class="grow-label">N=1</div><div class="grow-bars"><div class="barline"><span class="blabel">原版/基线</span>
+              <div class="track"><span class="fill base" style="width:2.25%"></span></div>
+              <span class="bval">13.50 MiB</span></div><div class="barline"><span class="blabel">优化版</span>
+              <div class="track"><span class="fill opt" style="width:6.75%"></span></div>
+              <span class="bval">40.50 MiB</span></div></div><div class="gdelta warn">+200.0%</div></div><div class="g"><div class="grow-label">N=10</div><div class="grow-bars"><div class="barline"><span class="blabel">原版/基线</span>
+              <div class="track"><span class="fill base" style="width:10.35%"></span></div>
+              <span class="bval">62.10 MiB</span></div><div class="barline"><span class="blabel">优化版</span>
+              <div class="track"><span class="fill opt" style="width:7.72%"></span></div>
+              <span class="bval">46.30 MiB</span></div></div><div class="gdelta good">-25.4%</div></div><div class="g"><div class="grow-label">N=32</div><div class="grow-bars"><div class="barline"><span class="blabel">原版/基线</span>
+              <div class="track"><span class="fill base" style="width:30.90%"></span></div>
+              <span class="bval">185.40 MiB</span></div><div class="barline"><span class="blabel">优化版</span>
+              <div class="track"><span class="fill opt" style="width:10.15%"></span></div>
+              <span class="bval">60.90 MiB</span></div></div><div class="gdelta good">-67.2%</div></div><div class="g"><div class="grow-label">N=64</div><div class="grow-bars"><div class="barline"><span class="blabel">原版/基线</span>
+              <div class="track"><span class="fill base" style="width:60.98%"></span></div>
+              <span class="bval">365.90 MiB</span></div><div class="barline"><span class="blabel">优化版</span>
+              <div class="track"><span class="fill opt" style="width:13.25%"></span></div>
+              <span class="bval">79.50 MiB</span></div></div><div class="gdelta good">-78.3%</div></div><div class="g"><div class="grow-label">N=100</div><div class="grow-bars"><div class="barline"><span class="blabel">原版/基线</span>
+              <div class="track"><span class="fill base" style="width:95.68%"></span></div>
+              <span class="bval">574.10 MiB</span></div><div class="barline"><span class="blabel">优化版</span>
+              <div class="track"><span class="fill opt" style="width:17.00%"></span></div>
+              <span class="bval">102.00 MiB</span></div></div><div class="gdelta good">-82.2%</div></div></div>
+      </div>
+<div class="chart-card"><div class="ctitle">进程 RSS 总和</div>
+      <div class="legend"><span class="lg"><i class="base"></i>原版/基线</span><span class="lg"><i class="opt"></i>优化版</span></div><div class="scale">尺度 0 – 3,800.00 MiB</div>
+      <div class="chart-body"><div class="g"><div class="grow-label">N=1</div><div class="grow-bars"><div class="barline"><span class="blabel">原版/基线</span>
+              <div class="track"><span class="fill base" style="width:1.96%"></span></div>
+              <span class="bval">74.60 MiB</span></div><div class="barline"><span class="blabel">优化版</span>
+              <div class="track"><span class="fill opt" style="width:2.00%"></span></div>
+              <span class="bval">76.10 MiB</span></div></div><div class="gdelta flat">+2.0%</div></div><div class="g"><div class="grow-label">N=10</div><div class="grow-bars"><div class="barline"><span class="blabel">原版/基线</span>
+              <div class="track"><span class="fill base" style="width:10.46%"></span></div>
+              <span class="bval">397.40 MiB</span></div><div class="barline"><span class="blabel">优化版</span>
+              <div class="track"><span class="fill opt" style="width:2.16%"></span></div>
+              <span class="bval">81.90 MiB</span></div></div><div class="gdelta good">-79.4%</div></div><div class="g"><div class="grow-label">N=32</div><div class="grow-bars"><div class="barline"><span class="blabel">原版/基线</span>
+              <div class="track"><span class="fill base" style="width:31.10%"></span></div>
+              <span class="bval">1,181.90 MiB</span></div><div class="barline"><span class="blabel">优化版</span>
+              <div class="track"><span class="fill opt" style="width:2.50%"></span></div>
+              <span class="bval">95.10 MiB</span></div></div><div class="gdelta good">-92.0%</div></div><div class="g"><div class="grow-label">N=64</div><div class="grow-bars"><div class="barline"><span class="blabel">原版/基线</span>
+              <div class="track"><span class="fill base" style="width:61.46%"></span></div>
+              <span class="bval">2,335.50 MiB</span></div><div class="barline"><span class="blabel">优化版</span>
+              <div class="track"><span class="fill opt" style="width:2.99%"></span></div>
+              <span class="bval">113.70 MiB</span></div></div><div class="gdelta good">-95.1%</div></div><div class="g"><div class="grow-label">N=100</div><div class="grow-bars"><div class="barline"><span class="blabel">原版/基线</span>
+              <div class="track"><span class="fill base" style="width:95.92%"></span></div>
+              <span class="bval">3,644.90 MiB</span></div><div class="barline"><span class="blabel">优化版</span>
+              <div class="track"><span class="fill opt" style="width:3.58%"></span></div>
+              <span class="bval">136.10 MiB</span></div></div><div class="gdelta good">-96.3%</div></div></div>
+      </div>
+</div>
+<div class="grid2">
+<div class="chart-card"><div class="ctitle">100 会话创建总耗时</div>
+      <div class="legend"><span class="lg"><i class="base"></i>原版/基线</span><span class="lg"><i class="opt"></i>优化版</span></div><div class="scale">尺度 0 – 4.00 秒</div>
+      <div class="chart-body"><div class="g"><div class="grow-label">N=1</div><div class="grow-bars"><div class="barline"><span class="blabel">原版/基线</span>
+              <div class="track"><span class="fill base" style="width:0.80%"></span></div>
+              <span class="bval">0.02 秒</span></div><div class="barline"><span class="blabel">优化版</span>
+              <div class="track"><span class="fill opt" style="width:2.00%"></span></div>
+              <span class="bval">0.08 秒</span></div></div><div class="gdelta warn">+300.0%</div></div><div class="g"><div class="grow-label">N=10</div><div class="grow-bars"><div class="barline"><span class="blabel">原版/基线</span>
+              <div class="track"><span class="fill base" style="width:5.25%"></span></div>
+              <span class="bval">0.21 秒</span></div><div class="barline"><span class="blabel">优化版</span>
+              <div class="track"><span class="fill opt" style="width:5.00%"></span></div>
+              <span class="bval">0.20 秒</span></div></div><div class="gdelta flat">-4.8%</div></div><div class="g"><div class="grow-label">N=32</div><div class="grow-bars"><div class="barline"><span class="blabel">原版/基线</span>
+              <div class="track"><span class="fill base" style="width:19.25%"></span></div>
+              <span class="bval">0.77 秒</span></div><div class="barline"><span class="blabel">优化版</span>
+              <div class="track"><span class="fill opt" style="width:15.25%"></span></div>
+              <span class="bval">0.61 秒</span></div></div><div class="gdelta good">-20.8%</div></div><div class="g"><div class="grow-label">N=64</div><div class="grow-bars"><div class="barline"><span class="blabel">原版/基线</span>
+              <div class="track"><span class="fill base" style="width:47.00%"></span></div>
+              <span class="bval">1.88 秒</span></div><div class="barline"><span class="blabel">优化版</span>
+              <div class="track"><span class="fill opt" style="width:38.00%"></span></div>
+              <span class="bval">1.52 秒</span></div></div><div class="gdelta good">-19.1%</div></div><div class="g"><div class="grow-label">N=100</div><div class="grow-bars"><div class="barline"><span class="blabel">原版/基线</span>
+              <div class="track"><span class="fill base" style="width:90.00%"></span></div>
+              <span class="bval">3.60 秒</span></div><div class="barline"><span class="blabel">优化版</span>
+              <div class="track"><span class="fill opt" style="width:75.25%"></span></div>
+              <span class="bval">3.01 秒</span></div></div><div class="gdelta good">-16.4%</div></div></div>
+      </div>
+<div class="chart-card"><div class="ctitle">API 吞吐</div>
+      <div class="legend"><span class="lg"><i class="base"></i>原版/基线</span><span class="lg"><i class="opt"></i>优化版</span></div><div class="scale">尺度 0 – 2,700.00 req/s</div>
+      <div class="chart-body"><div class="g"><div class="grow-label">N=1</div><div class="grow-bars"><div class="barline"><span class="blabel">原版/基线</span>
+              <div class="track"><span class="fill base" style="width:31.61%"></span></div>
+              <span class="bval">853.60 req/s</span></div><div class="barline"><span class="blabel">优化版</span>
+              <div class="track"><span class="fill opt" style="width:52.99%"></span></div>
+              <span class="bval">1,430.60 req/s</span></div></div><div class="gdelta warn">+67.6%</div></div><div class="g"><div class="grow-label">N=10</div><div class="grow-bars"><div class="barline"><span class="blabel">原版/基线</span>
+              <div class="track"><span class="fill base" style="width:78.77%"></span></div>
+              <span class="bval">2,126.90 req/s</span></div><div class="barline"><span class="blabel">优化版</span>
+              <div class="track"><span class="fill opt" style="width:89.64%"></span></div>
+              <span class="bval">2,420.40 req/s</span></div></div><div class="gdelta warn">+13.8%</div></div><div class="g"><div class="grow-label">N=32</div><div class="grow-bars"><div class="barline"><span class="blabel">原版/基线</span>
+              <div class="track"><span class="fill base" style="width:80.08%"></span></div>
+              <span class="bval">2,162.10 req/s</span></div><div class="barline"><span class="blabel">优化版</span>
+              <div class="track"><span class="fill opt" style="width:91.68%"></span></div>
+              <span class="bval">2,475.30 req/s</span></div></div><div class="gdelta warn">+14.5%</div></div><div class="g"><div class="grow-label">N=64</div><div class="grow-bars"><div class="barline"><span class="blabel">原版/基线</span>
+              <div class="track"><span class="fill base" style="width:82.57%"></span></div>
+              <span class="bval">2,229.30 req/s</span></div><div class="barline"><span class="blabel">优化版</span>
+              <div class="track"><span class="fill opt" style="width:94.61%"></span></div>
+              <span class="bval">2,554.50 req/s</span></div></div><div class="gdelta warn">+14.6%</div></div><div class="g"><div class="grow-label">N=100</div><div class="grow-bars"><div class="barline"><span class="blabel">原版/基线</span>
+              <div class="track"><span class="fill base" style="width:81.83%"></span></div>
+              <span class="bval">2,209.50 req/s</span></div><div class="barline"><span class="blabel">优化版</span>
+              <div class="track"><span class="fill opt" style="width:93.97%"></span></div>
+              <span class="bval">2,537.10 req/s</span></div></div><div class="gdelta warn">+14.8%</div></div></div>
+      </div>
+</div>
+<div class="grid2">
+<div class="chart-card"><div class="ctitle">API 期间服务端 CPU</div>
+      <div class="legend"><span class="lg"><i class="base"></i>原版/基线</span><span class="lg"><i class="opt"></i>优化版</span></div><div class="scale">尺度 0 – 0.28 秒</div>
+      <div class="chart-body"><div class="g"><div class="grow-label">N=1</div><div class="grow-bars"><div class="barline"><span class="blabel">原版/基线</span>
+              <div class="track"><span class="fill base" style="width:1.07%"></span></div>
+              <span class="bval">0.00 秒</span></div><div class="barline"><span class="blabel">优化版</span>
+              <div class="track"><span class="fill opt" style="width:0.80%"></span></div>
+              <span class="bval">0.00 秒</span></div></div><div class="gdelta good">-33.3%</div></div><div class="g"><div class="grow-label">N=10</div><div class="grow-bars"><div class="barline"><span class="blabel">原版/基线</span>
+              <div class="track"><span class="fill base" style="width:8.21%"></span></div>
+              <span class="bval">0.02 秒</span></div><div class="barline"><span class="blabel">优化版</span>
+              <div class="track"><span class="fill opt" style="width:5.36%"></span></div>
+              <span class="bval">0.01 秒</span></div></div><div class="gdelta good">-34.8%</div></div><div class="g"><div class="grow-label">N=32</div><div class="grow-bars"><div class="barline"><span class="blabel">原版/基线</span>
+              <div class="track"><span class="fill base" style="width:26.07%"></span></div>
+              <span class="bval">0.07 秒</span></div><div class="barline"><span class="blabel">优化版</span>
+              <div class="track"><span class="fill opt" style="width:15.71%"></span></div>
+              <span class="bval">0.04 秒</span></div></div><div class="gdelta good">-39.7%</div></div><div class="g"><div class="grow-label">N=64</div><div class="grow-bars"><div class="barline"><span class="blabel">原版/基线</span>
+              <div class="track"><span class="fill base" style="width:55.00%"></span></div>
+              <span class="bval">0.15 秒</span></div><div class="barline"><span class="blabel">优化版</span>
+              <div class="track"><span class="fill opt" style="width:33.21%"></span></div>
+              <span class="bval">0.09 秒</span></div></div><div class="gdelta good">-39.6%</div></div><div class="g"><div class="grow-label">N=100</div><div class="grow-bars"><div class="barline"><span class="blabel">原版/基线</span>
+              <div class="track"><span class="fill base" style="width:90.36%"></span></div>
+              <span class="bval">0.25 秒</span></div><div class="barline"><span class="blabel">优化版</span>
+              <div class="track"><span class="fill opt" style="width:52.50%"></span></div>
+              <span class="bval">0.15 秒</span></div></div><div class="gdelta good">-41.9%</div></div></div>
+      </div>
+<div class="chart-card"><div class="ctitle">进程数</div>
+      <div class="legend"><span class="lg"><i class="base"></i>原版/基线</span><span class="lg"><i class="opt"></i>优化版</span></div><div class="scale">尺度 0 – 101.00 个</div>
+      <div class="chart-body"><div class="g"><div class="grow-label">N=1</div><div class="grow-bars"><div class="barline"><span class="blabel">原版/基线</span>
+              <div class="track"><span class="fill base" style="width:1.98%"></span></div>
+              <span class="bval">2.00 个</span></div><div class="barline"><span class="blabel">优化版</span>
+              <div class="track"><span class="fill opt" style="width:1.98%"></span></div>
+              <span class="bval">2.00 个</span></div></div><div class="gdelta flat">+0.0%</div></div><div class="g"><div class="grow-label">N=10</div><div class="grow-bars"><div class="barline"><span class="blabel">原版/基线</span>
+              <div class="track"><span class="fill base" style="width:10.89%"></span></div>
+              <span class="bval">11.00 个</span></div><div class="barline"><span class="blabel">优化版</span>
+              <div class="track"><span class="fill opt" style="width:1.98%"></span></div>
+              <span class="bval">2.00 个</span></div></div><div class="gdelta good">-81.8%</div></div><div class="g"><div class="grow-label">N=32</div><div class="grow-bars"><div class="barline"><span class="blabel">原版/基线</span>
+              <div class="track"><span class="fill base" style="width:32.67%"></span></div>
+              <span class="bval">33.00 个</span></div><div class="barline"><span class="blabel">优化版</span>
+              <div class="track"><span class="fill opt" style="width:1.98%"></span></div>
+              <span class="bval">2.00 个</span></div></div><div class="gdelta good">-93.9%</div></div><div class="g"><div class="grow-label">N=64</div><div class="grow-bars"><div class="barline"><span class="blabel">原版/基线</span>
+              <div class="track"><span class="fill base" style="width:64.36%"></span></div>
+              <span class="bval">65.00 个</span></div><div class="barline"><span class="blabel">优化版</span>
+              <div class="track"><span class="fill opt" style="width:1.98%"></span></div>
+              <span class="bval">2.00 个</span></div></div><div class="gdelta good">-96.9%</div></div><div class="g"><div class="grow-label">N=100</div><div class="grow-bars"><div class="barline"><span class="blabel">原版/基线</span>
+              <div class="track"><span class="fill base" style="width:100.00%"></span></div>
+              <span class="bval">101.00 个</span></div><div class="barline"><span class="blabel">优化版</span>
+              <div class="track"><span class="fill opt" style="width:1.98%"></span></div>
+              <span class="bval">2.00 个</span></div></div><div class="gdelta good">-98.0%</div></div></div>
+      </div>
+</div>
+<p class="note" style="font-size:12px;color:#64748b">100 并发：cgroup 574.1→102.0 MiB (-82.2%)，RSS 3644.9→136.1 MiB (-96.3%)，API 2210→2537 req/s (+14.8%)，创建 3.60→3.01s，CPU 0.253→0.147s。进程 101→2。</p>
 
 <h2>4. RPI TUI 协同极限（100 个独立 PTY 前端）</h2>
-<div class="card"><h3>cgroup 当前内存（MiB）</h3><div class="charts"><div class="chart-row"><div class="cname">N=1</div>
-          <div class="cbars"><div class="bar"><span class="fill base" style="width:1.0%"></span><span class="val">6.6 MiB</span></div>
-          <div class="bar"><span class="fill opt" style="width:1.0%"></span><span class="val">7.1 MiB</span></div></div>
-          <div class="cdelta warn">+7.6%</div></div><div class="chart-row"><div class="cname">N=10</div>
-          <div class="cbars"><div class="bar"><span class="fill base" style="width:9.2%"></span><span class="val">64.4 MiB</span></div>
-          <div class="bar"><span class="fill opt" style="width:5.9%"></span><span class="val">41.5 MiB</span></div></div>
-          <div class="cdelta good">-35.6%</div></div><div class="chart-row"><div class="cname">N=32</div>
-          <div class="cbars"><div class="bar"><span class="fill base" style="width:29.4%"></span><span class="val">206.1 MiB</span></div>
-          <div class="bar"><span class="fill opt" style="width:17.0%"></span><span class="val">119.2 MiB</span></div></div>
-          <div class="cdelta good">-42.2%</div></div><div class="chart-row"><div class="cname">N=64</div>
-          <div class="cbars"><div class="bar"><span class="fill base" style="width:59.2%"></span><span class="val">414.7 MiB</span></div>
-          <div class="bar"><span class="fill opt" style="width:34.8%"></span><span class="val">243.3 MiB</span></div></div>
-          <div class="cdelta good">-41.3%</div></div><div class="chart-row"><div class="cname">N=100</div>
-          <div class="cbars"><div class="bar"><span class="fill base" style="width:91.9%"></span><span class="val">643.5 MiB</span></div>
-          <div class="bar"><span class="fill opt" style="width:52.0%"></span><span class="val">364.3 MiB</span></div></div>
-          <div class="cdelta good">-43.4%</div></div></div>
-<p class="note">100 实例：RSS 总和 <b>4427.6→1500.4 MiB (-66.1%)</b>，cgroup <b>643.5→364.3 MiB (-43.4%)</b>，进程 200→101。
-cgroup 未达 -50% 的物理原因：100 个独立终端前端进程自身私有匿名内存约 230 MiB 无法跨 PTY 合并；
-前端自身空闲 VmRSS 24.7→14.0 MiB，RssAnon 3.64→2.31 MiB，空闲 CPU 4.2%→2.4%。</p></div>
+<div class="grid2">
+<div class="chart-card"><div class="ctitle">cgroup 当前内存</div>
+      <div class="legend"><span class="lg"><i class="base"></i>原版/基线</span><span class="lg"><i class="opt"></i>优化版</span></div><div class="scale">尺度 0 – 680.00 MiB</div>
+      <div class="chart-body"><div class="g"><div class="grow-label">N=1</div><div class="grow-bars"><div class="barline"><span class="blabel">原版/基线</span>
+              <div class="track"><span class="fill base" style="width:0.97%"></span></div>
+              <span class="bval">6.60 MiB</span></div><div class="barline"><span class="blabel">优化版</span>
+              <div class="track"><span class="fill opt" style="width:1.04%"></span></div>
+              <span class="bval">7.10 MiB</span></div></div><div class="gdelta flat">+7.6%</div></div><div class="g"><div class="grow-label">N=10</div><div class="grow-bars"><div class="barline"><span class="blabel">原版/基线</span>
+              <div class="track"><span class="fill base" style="width:9.47%"></span></div>
+              <span class="bval">64.40 MiB</span></div><div class="barline"><span class="blabel">优化版</span>
+              <div class="track"><span class="fill opt" style="width:6.10%"></span></div>
+              <span class="bval">41.50 MiB</span></div></div><div class="gdelta good">-35.6%</div></div><div class="g"><div class="grow-label">N=32</div><div class="grow-bars"><div class="barline"><span class="blabel">原版/基线</span>
+              <div class="track"><span class="fill base" style="width:30.31%"></span></div>
+              <span class="bval">206.10 MiB</span></div><div class="barline"><span class="blabel">优化版</span>
+              <div class="track"><span class="fill opt" style="width:17.53%"></span></div>
+              <span class="bval">119.20 MiB</span></div></div><div class="gdelta good">-42.2%</div></div><div class="g"><div class="grow-label">N=64</div><div class="grow-bars"><div class="barline"><span class="blabel">原版/基线</span>
+              <div class="track"><span class="fill base" style="width:60.99%"></span></div>
+              <span class="bval">414.70 MiB</span></div><div class="barline"><span class="blabel">优化版</span>
+              <div class="track"><span class="fill opt" style="width:35.78%"></span></div>
+              <span class="bval">243.30 MiB</span></div></div><div class="gdelta good">-41.3%</div></div><div class="g"><div class="grow-label">N=100</div><div class="grow-bars"><div class="barline"><span class="blabel">原版/基线</span>
+              <div class="track"><span class="fill base" style="width:94.63%"></span></div>
+              <span class="bval">643.50 MiB</span></div><div class="barline"><span class="blabel">优化版</span>
+              <div class="track"><span class="fill opt" style="width:53.57%"></span></div>
+              <span class="bval">364.30 MiB</span></div></div><div class="gdelta good">-43.4%</div></div></div>
+      </div>
+<div class="chart-card"><div class="ctitle">进程 RSS 总和</div>
+      <div class="legend"><span class="lg"><i class="base"></i>原版/基线</span><span class="lg"><i class="opt"></i>优化版</span></div><div class="scale">尺度 0 – 4,500.00 MiB</div>
+      <div class="chart-body"><div class="g"><div class="grow-label">N=1</div><div class="grow-bars"><div class="barline"><span class="blabel">原版/基线</span>
+              <div class="track"><span class="fill base" style="width:0.96%"></span></div>
+              <span class="bval">43.30 MiB</span></div><div class="barline"><span class="blabel">优化版</span>
+              <div class="track"><span class="fill opt" style="width:0.99%"></span></div>
+              <span class="bval">44.50 MiB</span></div></div><div class="gdelta flat">+2.8%</div></div><div class="g"><div class="grow-label">N=10</div><div class="grow-bars"><div class="barline"><span class="blabel">原版/基线</span>
+              <div class="track"><span class="fill base" style="width:9.82%"></span></div>
+              <span class="bval">442.00 MiB</span></div><div class="barline"><span class="blabel">优化版</span>
+              <div class="track"><span class="fill opt" style="width:4.02%"></span></div>
+              <span class="bval">180.70 MiB</span></div></div><div class="gdelta good">-59.1%</div></div><div class="g"><div class="grow-label">N=32</div><div class="grow-bars"><div class="barline"><span class="blabel">原版/基线</span>
+              <div class="track"><span class="fill base" style="width:31.22%"></span></div>
+              <span class="bval">1,405.10 MiB</span></div><div class="barline"><span class="blabel">优化版</span>
+              <div class="track"><span class="fill opt" style="width:11.10%"></span></div>
+              <span class="bval">499.30 MiB</span></div></div><div class="gdelta good">-64.5%</div></div><div class="g"><div class="grow-label">N=64</div><div class="grow-bars"><div class="barline"><span class="blabel">原版/基线</span>
+              <div class="track"><span class="fill base" style="width:62.64%"></span></div>
+              <span class="bval">2,819.00 MiB</span></div><div class="barline"><span class="blabel">优化版</span>
+              <div class="track"><span class="fill opt" style="width:21.66%"></span></div>
+              <span class="bval">974.50 MiB</span></div></div><div class="gdelta good">-65.4%</div></div><div class="g"><div class="grow-label">N=100</div><div class="grow-bars"><div class="barline"><span class="blabel">原版/基线</span>
+              <div class="track"><span class="fill base" style="width:98.39%"></span></div>
+              <span class="bval">4,427.60 MiB</span></div><div class="barline"><span class="blabel">优化版</span>
+              <div class="track"><span class="fill opt" style="width:33.34%"></span></div>
+              <span class="bval">1,500.40 MiB</span></div></div><div class="gdelta good">-66.1%</div></div></div>
+      </div>
+</div>
+<div class="grid2">
+<div class="chart-card"><div class="ctitle">进程数</div>
+      <div class="legend"><span class="lg"><i class="base"></i>原版/基线</span><span class="lg"><i class="opt"></i>优化版</span></div><div class="scale">尺度 0 – 200.00 个</div>
+      <div class="chart-body"><div class="g"><div class="grow-label">N=1</div><div class="grow-bars"><div class="barline"><span class="blabel">原版/基线</span>
+              <div class="track"><span class="fill base" style="width:1.00%"></span></div>
+              <span class="bval">2.00 个</span></div><div class="barline"><span class="blabel">优化版</span>
+              <div class="track"><span class="fill opt" style="width:1.00%"></span></div>
+              <span class="bval">2.00 个</span></div></div><div class="gdelta flat">+0.0%</div></div><div class="g"><div class="grow-label">N=10</div><div class="grow-bars"><div class="barline"><span class="blabel">原版/基线</span>
+              <div class="track"><span class="fill base" style="width:10.00%"></span></div>
+              <span class="bval">20.00 个</span></div><div class="barline"><span class="blabel">优化版</span>
+              <div class="track"><span class="fill opt" style="width:5.50%"></span></div>
+              <span class="bval">11.00 个</span></div></div><div class="gdelta good">-45.0%</div></div><div class="g"><div class="grow-label">N=32</div><div class="grow-bars"><div class="barline"><span class="blabel">原版/基线</span>
+              <div class="track"><span class="fill base" style="width:32.00%"></span></div>
+              <span class="bval">64.00 个</span></div><div class="barline"><span class="blabel">优化版</span>
+              <div class="track"><span class="fill opt" style="width:16.50%"></span></div>
+              <span class="bval">33.00 个</span></div></div><div class="gdelta good">-48.4%</div></div><div class="g"><div class="grow-label">N=64</div><div class="grow-bars"><div class="barline"><span class="blabel">原版/基线</span>
+              <div class="track"><span class="fill base" style="width:64.00%"></span></div>
+              <span class="bval">128.00 个</span></div><div class="barline"><span class="blabel">优化版</span>
+              <div class="track"><span class="fill opt" style="width:32.50%"></span></div>
+              <span class="bval">65.00 个</span></div></div><div class="gdelta good">-49.2%</div></div><div class="g"><div class="grow-label">N=100</div><div class="grow-bars"><div class="barline"><span class="blabel">原版/基线</span>
+              <div class="track"><span class="fill base" style="width:100.00%"></span></div>
+              <span class="bval">200.00 个</span></div><div class="barline"><span class="blabel">优化版</span>
+              <div class="track"><span class="fill opt" style="width:50.50%"></span></div>
+              <span class="bval">101.00 个</span></div></div><div class="gdelta good">-49.5%</div></div></div>
+      </div>
+<div class="chart-card"><div class="ctitle">输入期间前端 CPU</div>
+      <div class="legend"><span class="lg"><i class="base"></i>原版/基线</span><span class="lg"><i class="opt"></i>优化版</span></div><div class="scale">尺度 0 – 3.10 秒</div>
+      <div class="chart-body"><div class="g"><div class="grow-label">N=1</div><div class="grow-bars"><div class="barline"><span class="blabel">原版/基线</span>
+              <div class="track"><span class="fill base" style="width:0.80%"></span></div>
+              <span class="bval">0.02 秒</span></div><div class="barline"><span class="blabel">优化版</span>
+              <div class="track"><span class="fill opt" style="width:0.80%"></span></div>
+              <span class="bval">0.02 秒</span></div></div><div class="gdelta flat">+0.0%</div></div><div class="g"><div class="grow-label">N=10</div><div class="grow-bars"><div class="barline"><span class="blabel">原版/基线</span>
+              <div class="track"><span class="fill base" style="width:7.87%"></span></div>
+              <span class="bval">0.24 秒</span></div><div class="barline"><span class="blabel">优化版</span>
+              <div class="track"><span class="fill opt" style="width:7.65%"></span></div>
+              <span class="bval">0.24 秒</span></div></div><div class="gdelta flat">-2.9%</div></div><div class="g"><div class="grow-label">N=32</div><div class="grow-bars"><div class="barline"><span class="blabel">原版/基线</span>
+              <div class="track"><span class="fill base" style="width:26.84%"></span></div>
+              <span class="bval">0.83 秒</span></div><div class="barline"><span class="blabel">优化版</span>
+              <div class="track"><span class="fill opt" style="width:25.58%"></span></div>
+              <span class="bval">0.79 秒</span></div></div><div class="gdelta flat">-4.7%</div></div><div class="g"><div class="grow-label">N=64</div><div class="grow-bars"><div class="barline"><span class="blabel">原版/基线</span>
+              <div class="track"><span class="fill base" style="width:58.32%"></span></div>
+              <span class="bval">1.81 秒</span></div><div class="barline"><span class="blabel">优化版</span>
+              <div class="track"><span class="fill opt" style="width:55.16%"></span></div>
+              <span class="bval">1.71 秒</span></div></div><div class="gdelta flat">-5.4%</div></div><div class="g"><div class="grow-label">N=100</div><div class="grow-bars"><div class="barline"><span class="blabel">原版/基线</span>
+              <div class="track"><span class="fill base" style="width:93.97%"></span></div>
+              <span class="bval">2.91 秒</span></div><div class="barline"><span class="blabel">优化版</span>
+              <div class="track"><span class="fill opt" style="width:89.35%"></span></div>
+              <span class="bval">2.77 秒</span></div></div><div class="gdelta flat">-4.9%</div></div></div>
+      </div>
+</div>
+<div class="chart-card"><div class="ctitle">单个空闲 TUI 前端进程开销（50M 原版 vs 17M 优化版）</div>
+      <div class="legend"><span class="lg"><i class="base"></i>原版</span><span class="lg"><i class="opt"></i>优化</span></div><div class="scale">尺度 0 – 26.00</div>
+      <div class="chart-body"><div class="g"><div class="grow-label">VmRSS MiB</div><div class="grow-bars"><div class="barline"><span class="blabel">原版</span>
+              <div class="track"><span class="fill base" style="width:94.88%"></span></div>
+              <span class="bval">24.67</span></div><div class="barline"><span class="blabel">优化</span>
+              <div class="track"><span class="fill opt" style="width:53.69%"></span></div>
+              <span class="bval">13.96</span></div></div></div><div class="g"><div class="grow-label">RssAnon MiB</div><div class="grow-bars"><div class="barline"><span class="blabel">原版</span>
+              <div class="track"><span class="fill base" style="width:14.00%"></span></div>
+              <span class="bval">3.64</span></div><div class="barline"><span class="blabel">优化</span>
+              <div class="track"><span class="fill opt" style="width:8.88%"></span></div>
+              <span class="bval">2.31</span></div></div></div><div class="g"><div class="grow-label">空闲 CPU %</div><div class="grow-bars"><div class="barline"><span class="blabel">原版</span>
+              <div class="track"><span class="fill base" style="width:16.15%"></span></div>
+              <span class="bval">4.20</span></div><div class="barline"><span class="blabel">优化</span>
+              <div class="track"><span class="fill opt" style="width:9.23%"></span></div>
+              <span class="bval">2.40</span></div></div></div></div>
+      </div>
+<p class="note" style="font-size:12px;color:#64748b">100 实例：RSS 总和 4427.6→1500.4 MiB (-66.1%)，cgroup 643.5→364.3 MiB (-43.4%)，进程 200→101。
+cgroup 未达 -50% 的物理原因：100 个独立终端前端进程自身私有匿名内存约 230 MiB 无法跨 PTY 合并。</p>
 
 <h2>5. 官网博客 1000 Agent 基准复现与三方共享对照</h2>
 <div class="callout warn">
@@ -148,19 +602,109 @@ cgroup 未达 -50% 的物理原因：100 个独立终端前端进程自身私有
 本机 Linux 复现使用 <code>/proc/&lt;pid&gt;/status</code> 的 <code>VmRSS</code>/<code>RssAnon</code> 求和，
 且 host_socket 仅统计 4 个 host daemon，不含 Python 客户端；<b>跨 OS 绝对值不可直接相减</b>，三档同口径内部可比。
 </div>
-<div class="card"><div class="scroll"><table>
-<thead><tr><th>口径</th><th class="num">RSS 中位数 MiB</th><th class="num">Anon 中位数 MiB</th><th class="num">线程</th><th class="num">FD</th><th class="num">进程</th><th class="num">barrier</th><th class="num">放行后</th></tr></thead><tbody>
-<tr><td><b>v0.31.0 原版 · 独立 Mini</b></td><td>21,938.29</td><td>1,727.29</td><td>3,000</td><td>12,000</td><td>1,000</td><td>1.51s</td><td>0.57s</td></tr><tr class="regress"><td><b>1.5.0 优化 · 独立 Mini</b></td><td>24,378.19</td><td>2,530.36</td><td>2,000</td><td>12,000</td><td>1,000</td><td>3.03s</td><td>0.78s</td></tr><tr><td><b>v0.31.0 原版 · 4 共享 Host</b></td><td>394.09</td><td>312.10</td><td>1,008</td><td>4,044</td><td>4</td><td>0.60s</td><td>0.27s</td></tr><tr><td><b>1.5.0 原版 · 4 共享 Host</b></td><td>516.34</td><td>421.32</td><td>1,008</td><td>4,044</td><td>4</td><td>1.70s</td><td>0.35s</td></tr><tr class="opt"><td><b>1.5.0 优化 · 4 共享 Host</b></td><td>278.18</td><td>187.39</td><td>8</td><td>4,044</td><td>4</td><td>0.58s</td><td>0.32s</td></tr>
-</tbody></table></div>
-<p class="note">3 轮中位数，所有组 <code>completed=1000/1000</code>，fixture 0 错误。独立 Mini 回归如实列出：优化版 1.5.0 相对 v0.31.0
-RSS <b>+11.1%</b>、Anon <b>+46.5%</b>（mimalloc purge_delay=0 与进程级共享 Client 在一次性独立 Mini 中放大开销）；
-后续应把进程级缓存/激进 purge 限制到共享 Host daemon。</p>
-<p class="note"><b>1008 线程的来源</b>：原版（v0.31.0 与 1.5.0）每创建一个 Mini/RPC session 就立即创建 1 条 <code>ext-suggest-worker</code> OS 线程；
-4 daemon × (1 主线程 + 1 Tokio worker + 250 <code>ext-suggest-worker</code>) = <b>1008 线程</b>。
-优化版改成懒启动后仅 8 线程（4×2）。</p></div>
+<h3>5.1 独立 Mini 模式（1000 进程，v0.31.0 原版 vs 1.5.0 优化）</h3>
+<div class="grid2">
+<div class="chart-card"><div class="ctitle">RSS 中位数</div>
+      <div class="legend"><span class="lg"><i class="base"></i>v0.31.0 原版</span><span class="lg"><i class="opt"></i>1.5.0 优化</span></div><div class="scale">尺度 0 – 26,000.00 MiB</div>
+      <div class="chart-body"><div class="g"><div class="grow-label">RSS 中位数</div><div class="grow-bars"><div class="barline"><span class="blabel">v0.31.0 原版</span>
+              <div class="track"><span class="fill base" style="width:84.38%"></span></div>
+              <span class="bval">21,938.29 MiB</span></div><div class="barline"><span class="blabel">1.5.0 优化</span>
+              <div class="track"><span class="fill opt" style="width:93.76%"></span></div>
+              <span class="bval">24,378.19 MiB</span></div></div></div></div>
+      </div>
+<div class="chart-card"><div class="ctitle">Anon 中位数</div>
+      <div class="legend"><span class="lg"><i class="base"></i>v0.31.0 原版</span><span class="lg"><i class="opt"></i>1.5.0 优化</span></div><div class="scale">尺度 0 – 2,700.00 MiB</div>
+      <div class="chart-body"><div class="g"><div class="grow-label">Anon 中位数</div><div class="grow-bars"><div class="barline"><span class="blabel">v0.31.0 原版</span>
+              <div class="track"><span class="fill base" style="width:63.97%"></span></div>
+              <span class="bval">1,727.29 MiB</span></div><div class="barline"><span class="blabel">1.5.0 优化</span>
+              <div class="track"><span class="fill opt" style="width:93.72%"></span></div>
+              <span class="bval">2,530.36 MiB</span></div></div></div></div>
+      </div>
+</div>
+<div class="chart-card"><div class="ctitle">线程与 FD（独立 Mini）</div>
+      <div class="legend"><span class="lg"><i class="base"></i>v0.31.0 原版</span><span class="lg"><i class="opt"></i>1.5.0 优化</span></div><div class="scale">尺度 0 – 12,000.00 个</div>
+      <div class="chart-body"><div class="g"><div class="grow-label">线程数</div><div class="grow-bars"><div class="barline"><span class="blabel">v0.31.0 原版</span>
+              <div class="track"><span class="fill base" style="width:25.00%"></span></div>
+              <span class="bval">3,000.00 个</span></div><div class="barline"><span class="blabel">1.5.0 优化</span>
+              <div class="track"><span class="fill opt" style="width:16.67%"></span></div>
+              <span class="bval">2,000.00 个</span></div></div></div><div class="g"><div class="grow-label">FD 数</div><div class="grow-bars"><div class="barline"><span class="blabel">v0.31.0 原版</span>
+              <div class="track"><span class="fill base" style="width:100.00%"></span></div>
+              <span class="bval">12,000.00 个</span></div><div class="barline"><span class="blabel">1.5.0 优化</span>
+              <div class="track"><span class="fill opt" style="width:100.00%"></span></div>
+              <span class="bval">12,000.00 个</span></div></div></div></div>
+      </div>
+<p class="note" style="font-size:12px;color:#64748b">如实报告回归：优化版 1.5.0 独立 Mini 相对 v0.31.0 RSS +11.1%、Anon +46.5%（mimalloc purge_delay=0 与进程级共享 Client 在一次性独立 Mini 中放大开销）；线程 3000→2000。后续应把进程级缓存/激进 purge 限制到共享 Host daemon。</p>
+<h3>5.2 4 共享 Host 模式（1000 Agent，三档同口径）</h3>
+<div class="grid2">
+<div class="chart-card"><div class="ctitle">RSS 中位数</div>
+      <div class="legend"><span class="lg"><i class="base"></i>v0.31.0 原版</span><span class="lg"><i class="stock"></i>1.5.0 原版</span><span class="lg"><i class="opt"></i>1.5.0 优化</span></div><div class="scale">尺度 0 – 550.00 MiB</div>
+      <div class="chart-body"><div class="g"><div class="grow-label">RSS 中位数</div><div class="grow-bars"><div class="barline"><span class="blabel">v0.31.0 原版</span>
+              <div class="track"><span class="fill base" style="width:71.65%"></span></div>
+              <span class="bval">394.09 MiB</span></div><div class="barline"><span class="blabel">1.5.0 原版</span>
+              <div class="track"><span class="fill stock" style="width:93.88%"></span></div>
+              <span class="bval">516.34 MiB</span></div><div class="barline"><span class="blabel">1.5.0 优化</span>
+              <div class="track"><span class="fill opt" style="width:50.58%"></span></div>
+              <span class="bval">278.18 MiB</span></div></div></div></div>
+      </div>
+<div class="chart-card"><div class="ctitle">Anon 中位数</div>
+      <div class="legend"><span class="lg"><i class="base"></i>v0.31.0 原版</span><span class="lg"><i class="stock"></i>1.5.0 原版</span><span class="lg"><i class="opt"></i>1.5.0 优化</span></div><div class="scale">尺度 0 – 450.00 MiB</div>
+      <div class="chart-body"><div class="g"><div class="grow-label">Anon 中位数</div><div class="grow-bars"><div class="barline"><span class="blabel">v0.31.0 原版</span>
+              <div class="track"><span class="fill base" style="width:69.36%"></span></div>
+              <span class="bval">312.10 MiB</span></div><div class="barline"><span class="blabel">1.5.0 原版</span>
+              <div class="track"><span class="fill stock" style="width:93.63%"></span></div>
+              <span class="bval">421.32 MiB</span></div><div class="barline"><span class="blabel">1.5.0 优化</span>
+              <div class="track"><span class="fill opt" style="width:41.64%"></span></div>
+              <span class="bval">187.39 MiB</span></div></div></div></div>
+      </div>
+</div>
+<div class="grid2">
+<div class="chart-card"><div class="ctitle">线程数</div>
+      <div class="legend"><span class="lg"><i class="base"></i>v0.31.0 原版</span><span class="lg"><i class="stock"></i>1.5.0 原版</span><span class="lg"><i class="opt"></i>1.5.0 优化</span></div><div class="scale">尺度 0 – 1,100.00 条</div>
+      <div class="chart-body"><div class="g"><div class="grow-label">线程数</div><div class="grow-bars"><div class="barline"><span class="blabel">v0.31.0 原版</span>
+              <div class="track"><span class="fill base" style="width:91.64%"></span></div>
+              <span class="bval">1,008.00 条</span></div><div class="barline"><span class="blabel">1.5.0 原版</span>
+              <div class="track"><span class="fill stock" style="width:91.64%"></span></div>
+              <span class="bval">1,008.00 条</span></div><div class="barline"><span class="blabel">1.5.0 优化</span>
+              <div class="track"><span class="fill opt" style="width:0.80%"></span></div>
+              <span class="bval">8.00 条</span></div></div></div></div>
+      </div>
+<div class="chart-card"><div class="ctitle">FD 数</div>
+      <div class="legend"><span class="lg"><i class="base"></i>v0.31.0 原版</span><span class="lg"><i class="stock"></i>1.5.0 原版</span><span class="lg"><i class="opt"></i>1.5.0 优化</span></div><div class="scale">尺度 0 – 4,200.00 个</div>
+      <div class="chart-body"><div class="g"><div class="grow-label">FD 数</div><div class="grow-bars"><div class="barline"><span class="blabel">v0.31.0 原版</span>
+              <div class="track"><span class="fill base" style="width:96.29%"></span></div>
+              <span class="bval">4,044.00 个</span></div><div class="barline"><span class="blabel">1.5.0 原版</span>
+              <div class="track"><span class="fill stock" style="width:96.29%"></span></div>
+              <span class="bval">4,044.00 个</span></div><div class="barline"><span class="blabel">1.5.0 优化</span>
+              <div class="track"><span class="fill opt" style="width:96.29%"></span></div>
+              <span class="bval">4,044.00 个</span></div></div></div></div>
+      </div>
+</div>
+<div class="grid2">
+<div class="chart-card"><div class="ctitle">barrier 到达耗时</div>
+      <div class="legend"><span class="lg"><i class="base"></i>v0.31.0 原版</span><span class="lg"><i class="stock"></i>1.5.0 原版</span><span class="lg"><i class="opt"></i>1.5.0 优化</span></div><div class="scale">尺度 0 – 1.90 秒</div>
+      <div class="chart-body"><div class="g"><div class="grow-label">barrier 耗时</div><div class="grow-bars"><div class="barline"><span class="blabel">v0.31.0 原版</span>
+              <div class="track"><span class="fill base" style="width:31.58%"></span></div>
+              <span class="bval">0.60 秒</span></div><div class="barline"><span class="blabel">1.5.0 原版</span>
+              <div class="track"><span class="fill stock" style="width:89.47%"></span></div>
+              <span class="bval">1.70 秒</span></div><div class="barline"><span class="blabel">1.5.0 优化</span>
+              <div class="track"><span class="fill opt" style="width:30.53%"></span></div>
+              <span class="bval">0.58 秒</span></div></div></div></div>
+      </div>
+<div class="chart-card"><div class="ctitle">放行后完成耗时</div>
+      <div class="legend"><span class="lg"><i class="base"></i>v0.31.0 原版</span><span class="lg"><i class="stock"></i>1.5.0 原版</span><span class="lg"><i class="opt"></i>1.5.0 优化</span></div><div class="scale">尺度 0 – 0.40 秒</div>
+      <div class="chart-body"><div class="g"><div class="grow-label">放行后完成</div><div class="grow-bars"><div class="barline"><span class="blabel">v0.31.0 原版</span>
+              <div class="track"><span class="fill base" style="width:67.50%"></span></div>
+              <span class="bval">0.27 秒</span></div><div class="barline"><span class="blabel">1.5.0 原版</span>
+              <div class="track"><span class="fill stock" style="width:87.50%"></span></div>
+              <span class="bval">0.35 秒</span></div><div class="barline"><span class="blabel">1.5.0 优化</span>
+              <div class="track"><span class="fill opt" style="width:80.00%"></span></div>
+              <span class="bval">0.32 秒</span></div></div></div></div>
+      </div>
+</div>
+<p class="note" style="font-size:12px;color:#64748b">3 轮中位数，全部 completed=1000/1000，fixture 0 错误。优化版 vs 1.5.0 原版：RSS 516.34→278.18 MiB (-46.1%)、Anon 421.32→187.39 MiB (-55.5%)、线程 1008→8 (-99.2%)、barrier 1.70→0.58s (-65.9%)。<b>1008 线程来源</b>：原版每 session 立即创建 1 条 <code>ext-suggest-worker</code> OS 线程，4 × (1 主线程 + 1 Tokio worker + 250 worker) = 1008；优化版懒启动后 4×2=8。</p>
 
 <h2>6. 功能验证与线上生效状态</h2>
-<div class="card"><ul>
+<ul>
 <li>已安装并生效：宿主 <code>/home/ubuntu/.cargo/bin/rpi</code> (<code>d353bb0a…</code>)、
 <code>~/.rpi/agent/extensions/rpi-web.so</code> (<code>9e12fd39…</code>)、
 <code>/home/ubuntu/work/tui-preview-541/rpi-tui</code> (<code>46c5ee47…</code>)。</li>
@@ -170,8 +714,7 @@ RSS <b>+11.1%</b>、Anon <b>+46.5%</b>（mimalloc purge_delay=0 与进程级共�
 <li>单元测试：<code>rpi-extcore --lib</code> 619、<code>rpi-httpcore --lib</code> 73、<code>rpi-web --lib</code> 29、
 <code>rpi-cli --test local_host</code> 21、<code>rpi-harness --lib</code> 653（2 项 <code>startup_image</code> 失败在原始基线即存在，与本次改动无关）。</li>
 <li>WorkrPi：若通过 <code>rpi-extcore Service</code> 则替换宿主后自动接入；若直接 spawn <code>rpi --mode rpc</code> 需 <code>RPI_RPC_SHARED_HOST=1</code>；随包自带二进制则不受影响。</li>
-</ul></div>
-
+</ul>
 <div class="foot">数据来源：<code>/tmp/final-results/{host,web,tui}.json</code>、<code>/tmp/fair-compare.json</code>、<code>/tmp/blog-1000-repro.json</code>。
 官网博客：<a href="https://blog.bigfisharc.cn/blog/rpi-host-1000-agent/">《1000 个 Agent 并发，rpi 只用了410.43 MiB 内存》</a>。
 本报告仅本机 alpha 验证，未提交 PR、未做生产发布承诺。</div>
